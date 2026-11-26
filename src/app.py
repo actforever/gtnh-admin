@@ -26,6 +26,7 @@ def create_app() -> Flask:
 
     @app.after_request
     def add_trace_header(response):
+        """将请求标识放入响应头，方便调用方在不解析正文时也能获取。"""
         response.headers["X-Trace-ID"] = get_trace_id()
         return response
 
