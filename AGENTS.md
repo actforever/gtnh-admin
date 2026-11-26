@@ -1,0 +1,59 @@
+# Agent 项目指引
+
+## 范围与技术栈
+
+- redstinger 是独立 HTTP 后端，采用 Python 3.13、uv、Flask、Flask-Smorest、Marshmallow。
+- 新功能按需增加到 `src/` 下的独立模块。MCP 和 AstrBot 协议适配属于其他项目。
+- 初始化仅实现健康检查和共享响应工具。GTNH 管理、第三方客户端、Redis 缓存暂为预留模块；不要把占位声明成已实现功能。
+- 不引入未使用的数据库、Redis 依赖或业务抽象。架构、命令、配置改变时同步更新 README、本文及相关文档。
+
+## 模块与 MVC
+
+- 每个业务模块有独立目录，包含 `api.py`、`service.py`、`model.py`、`schemas.py`。规模增大时可将各层拆成同名包。
+- `api` 是 Controller 层：使用 Flask-Smorest 的 Blueprint 声明端点，调用 Service，集中捕获该次调用实际可能抛出的业务异常，并按异常类型映射到统一响应和合适的 HTTP 状态码。不要吞掉未知异常或返回内部堆栈。
+- `service` 是 Service 层：实现业务逻辑，定义及抛出业务异常；不要依赖 Flask 请求、响应对象。
+- `model` 是 Model 层：声明数据库实体类。没有持久化需求时保持为空，不为分层而添加数据库依赖。
+- `schemas.py` 使用 Marshmallow 的 `Schema`、`fields`、`validate` 等声明输入和输出，按接口契约选择 `INCLUDE` 等未知字段策略；不要对所有请求默认放行未知字段。
+- 用 `bp.arguments` 校验请求，用 `bp.response` 声明返回格式和 OpenAPI 文档。例如：
+
+```python
+@bp.route("/tool/result", methods=["POST"])
+@bp.arguments(ToolResultSchema)
+@bp.response(200, ChatReplyResponseSchema, description="提交工具执行结果")
+def submit_tool_result(arguments):
+    ...
+```
+
+- 公共响应位于 `common/http/schemas.py` 和 `common/http/api_response.py`，统一包含 `code`、`message`、`data`、`trace_id`。具体响应可继承 `ApiResponseSchema` 细化 `data`。
+- 返回 Flask Response 时，Flask-Smorest 不再执行 Schema 序列化；确保运行时输出与声明相符。
+- 缓存代码归 `common/cache.py`，未来使用 Redis；通用工具归 `utils`，第三方 API 封装归 `clients`。
+- 脚本、部署资源、文档分别归根目录 `scripts/`、`deploy/`、`docs/`；Dockerfile 位于 `docker/`。
+
+## 开发与验证
+
+- 使用 Windows 本地 uv，不使用 WSL。
+- 安装：`uv sync --locked --group dev`。
+- 启动：`uv run python src/app.py`。
+- 验证：`uv run pytest`、`uv run ruff check .`、`uv run ruff format --check .`。
+- 针对行为变化添加必要验证；破坏性操作必须有失败和集成测试。
+- 本地不调用 Docker（包括 config）。镜像构建和 Linux/NAS/GTNH 验收由用户在部署环境完成；准确记录未验证内容。
+- 不提交虚拟环境、密钥、环境文件、缓存、日志或 IDE 状态。未来管理接口必须鉴权，不提供通用 shell、任意 RCON 命令或任意路径接口。
+
+## Git 提交规范
+
+- 保留存储库所有者配置的 Git 身份作为提交作者和提交者，不改写全局或本地身份，不用 Codex 身份替代所有者。
+- 在 Codex 协助下创建的每个提交中添加以下 trailer：
+
+```text
+Co-authored-by: Codex <codex@openai.com>
+```
+
+- 提交标题使用 `提交目的: 提交说明` 格式，说明简洁准确。目的包括：
+  - `ftr`：功能提交。
+  - `fix`：修复提交。
+  - `chore`：杂务提交，例如追加日志、添加注释。
+  - `refactor`：重构提交。
+  - `init`：项目或模块初始化提交。
+- 按用户授权分阶段提交，保持每次提交内容内聚。当前初始化先提交 README 和 AGENTS，再提交可运行的项目初始化。
+- 只暂存本次工作相关文件，不覆盖或提交用户已有修改。
+
