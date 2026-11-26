@@ -26,7 +26,7 @@ def submit_tool_result(arguments): ...
 - 公共响应位于 `common/http/schemas.py` 和 `common/http/api_response.py`，统一包含 `code`、`message`、`data`、`trace_id`。具体响应可继承 `ApiResponseSchema` 细化 `data`。
 - 返回 Flask Response 时，Flask-Smorest 不再执行 Schema 序列化；确保运行时输出与声明相符。
 - 业务日志统一使用 `from utils.log import log`，默认控制台输出，`LOG_DIR` 非空才启用文件；应用工厂初始化日志，Flask 异常日志共享 trace ID。不重复捕获并记录同一未处理异常，不记录密钥或敏感请求体。日志配置改变时同步更新 `docs/configuration.md`、`docs/logging.md` 和 `.env.example`。
-- 应用配置由 `utils/config.py` 安全读取根目录 `config.yaml`，路径不能依赖当前工作目录。`app.name` 用于 Flask 名称和 OpenAPI 标题，`app.host`、`app.port` 用于本地 Python 启动入口；容器监听由 Gunicorn 的 `--bind` 决定。新增配置需同步校验、配置文档与镜像打包。
+- 应用配置由 `utils/config.py` 按环境变量 > 根目录 `config.yaml` 合并后校验，变量名使用大写下划线（`APP_NAME`、`APP_HOST`、`APP_PORT`）。文件路径不能依赖当前工作目录。真实 `config.yaml` 由 Git 忽略；仓库维护带注释的 `config.example.yaml`，Docker 只复制示例为容器默认配置。Flask、本地启动、Gunicorn 和健康探针共用配置。新增字段同步覆盖规则、校验、文档和测试，测试不得依赖开发机真实配置。
 - 缓存代码归 `common/cache.py`，未来使用 Redis；通用工具归 `utils`，第三方 API 封装归 `clients`。
 - 脚本、部署资源、文档分别归根目录 `scripts/`、`deploy/`、`docs/`；Dockerfile 位于 `docker/`。
 

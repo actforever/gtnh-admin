@@ -16,4 +16,6 @@ Flask-Smorest 默认 HTTP 错误处理器由应用统一处理器覆盖，保持
 
 日志配置不覆盖 root 或第三方 logger，也不在导入时创建文件。文件日志由 concurrent-log-handler 处理多进程轮转，配置与限制见 [logging.md](logging.md)。
 
-应用配置由 `utils/config.py` 在应用工厂启动时读取项目根目录 `config.yaml`，使用 safe_load 和 Marshmallow 校验，失败时中止启动。配置文件定位与工作目录无关，模块导入不触发加载，也不缓存或热更新。`app.name` 设置 Flask 应用名称和 OpenAPI 标题；`app.host`、`app.port` 控制本地启动入口，Gunicorn 继续使用显式监听参数。
+应用配置由 `utils/config.py` 先用 safe_load 读取项目根目录 `config.yaml`，再覆盖已设置的 `APP_NAME`、`APP_HOST`、`APP_PORT`，最后使用 Marshmallow 校验；无效环境值不会回退到文件。路径与工作目录无关，不在导入时读取，也不缓存或热更新。仓库只维护 `config.example.yaml`，真实配置不跟踪，容器从示例生成默认配置。
+
+`app.name` 设置 Flask 应用名称和 OpenAPI 标题；`app.host`、`app.port` 由本地入口、`docker/gunicorn.conf.py` 和 `health_check/probe.py` 共用。镜像预设 `APP_HOST=0.0.0.0`；探针将通配监听地址转换为对应回环地址，端口跟随配置，使用 HTTPConnection 避免代理环境变量干扰。

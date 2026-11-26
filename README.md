@@ -25,7 +25,8 @@ redstinger/
 ├── pyproject.toml
 ├── uv.lock
 ├── .python-version
-├── config.yaml                   # app.name / app.host / app.port
+├── config.example.yaml           # 带注释的配置示例
+├── config.yaml                   # 本地配置，由示例复制，Git 忽略
 ├── src/
 │   ├── app.py                    # Flask 应用工厂与启动入口
 │   ├── health_check/
@@ -59,10 +60,13 @@ redstinger/
 
 ```powershell
 uv sync --locked --group dev
+if (-not (Test-Path -LiteralPath config.yaml)) {
+    Copy-Item -LiteralPath config.example.yaml -Destination config.yaml
+}
 uv run python src/app.py
 ```
 
-应用名称和本地监听地址从根目录 `config.yaml` 的 `app.name`、`app.host`、`app.port` 读取，修改后重启生效。本地开发服务初始监听 `127.0.0.1:8000`。访问 `GET http://127.0.0.1:8000/health`：
+应用名称和监听地址按环境变量 > 根目录 `config.yaml` 的优先级读取，字段 `app.name`、`app.host`、`app.port` 分别对应 `APP_NAME`、`APP_HOST`、`APP_PORT`，修改后重启生效。本地开发服务初始监听 `127.0.0.1:8000`。访问 `GET http://127.0.0.1:8000/health`：
 
 ```json
 {
@@ -100,7 +104,7 @@ docker build -f docker/Dockerfile -t redstinger:local .
 docker run --rm -p 8000:8000 redstinger:local
 ```
 
-镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn，监听容器的 `0.0.0.0:8000`，由非 root 用户运行。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。
+镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn，默认监听容器的 `0.0.0.0:8000`，由非 root 用户运行。通过 `APP_NAME`、`APP_HOST`、`APP_PORT` 覆盖应用配置，Gunicorn 和健康探针读取同一配置；更改端口时同步调整 `-p` 映射。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。
 
 
 ## 日志

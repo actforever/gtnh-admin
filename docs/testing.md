@@ -17,4 +17,4 @@ uv run ruff format --check .
 
 日志测试覆盖默认控制台、配置目录后的文件分级、字典与惰性格式化、异常堆栈、trace ID 一致性、重复初始化及无效配置。文件操作仅使用 Windows 本地临时目录，不代表 Linux/NAS 上多进程轮转已验收。
 
-配置测试覆盖固定项目路径、非项目工作目录、安全 YAML 加载、缺失文件、字段与端口校验、Flask 名称/OpenAPI 标题及本地入口的监听参数。端口测试替换 Flask.run，不实际监听网络。
+配置测试从 `config.example.yaml` 生成临时文件并隔离 APP_* 环境变量，不依赖本机真实 `config.yaml`。覆盖文件定位、安全加载、字段校验、环境变量优先级和局部回退、Flask 名称/OpenAPI 标题、本地入口、Gunicorn 绑定及健康探针端口。启动和探针测试替换 Flask.run、HTTPConnection，不实际监听网络或执行 Docker。

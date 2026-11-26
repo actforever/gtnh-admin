@@ -9,15 +9,29 @@ docker build -f docker/Dockerfile -t redstinger:local .
 docker run -d --name redstinger --restart unless-stopped -p 8000:8000 redstinger:local
 ```
 
-访问 `http://<NAS地址>:8000/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。OpenAPI 文档位于 `/openapi.json`。镜像已包含 `/app/config.yaml`，用于应用名称及本地入口的主机、端口配置；容器监听仍由 Gunicorn 的 `--bind` 决定。默认无需额外挂载或外部服务；日志配置支持 `LOG_LEVEL` 和 `LOG_DIR`，见 [配置说明](configuration.md)。默认控制台输出，启用文件日志时的目录权限和挂载方式见 [日志说明](logging.md)。
+默认访问 `http://<NAS地址>:8000/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。OpenAPI 文档位于 `/openapi.json`。
 
-基础镜像使用 Docker Hub 官方 `docker.io/library/python:3.13-slim`。通过 `python -m pip install --no-cache-dir uv==0.12.19` 安装固定版本 uv，再读取 `uv.lock` 安装生产依赖；不安装 pytest、Ruff。Linux 环境自动安装 Gunicorn，Windows 本地开发无需 Gunicorn。构建会新建 Linux 虚拟环境，不复制本机 `.venv`。
+配置优先级是环境变量 > `/app/config.yaml`。镜像仅将仓库的 `config.example.yaml` 复制为默认配置，不包含开发机真实 `config.yaml`；默认预设 `APP_HOST=0.0.0.0`。自定义名称和端口可改用下面的启动命令：
 
-`.dockerignore` 使用白名单，仅允许 Dockerfile、依赖声明、README、config.yaml 与源代码进入构建上下文，并排除源码中的缓存、环境文件和日志。镜像只复制运行所需源码、应用配置与项目元数据。
+```sh
+docker run -d --name redstinger --restart unless-stopped \
+  -e APP_NAME=redstinger-nas -e APP_PORT=9000 \
+  -p 9000:9000 redstinger:local
+```
 
-容器以 UID 10001 的非 root 用户运行，Gunicorn 加载 `app:create_app()` 并监听 `0.0.0.0:8000`。访问日志和错误日志输出到标准输出/错误。Flask 内置开发服务器只用于本地开发。
+Gunicorn 和健康探针都通过同一个加载器读取 `APP_HOST`、`APP_PORT`，不再固定端口。修改容器端口后必须同步调整 `-p` 右侧的容器端口；Dockerfile 的 `EXPOSE 8000` 仅描述默认端口。若更改主机地址，请保持它能接收所需的容器外连接。
 
-容器内置健康检查，每 30 秒调用本机 `/health`，超时 5 秒，连续失败 3 次标记为 unhealthy，启动宽限期 10 秒。该检查只验证 HTTP 服务存活；Docker 的 unhealthy 状态不会自行触发重启。
+也可用 Docker 的 `--env-file` 读取自行准备的环境文件，变量见 `.env.example`；应用本身不自动读取 `.env`。文件配置可用只读挂载覆盖 `/app/config.yaml`，环境变量仍优先。日志配置和挂载见 [配置说明](configuration.md) 与 [日志说明](logging.md)。
+
+## 镜像与运行约定
+
+基础镜像来自 Docker Hub 官方 `docker.io/library/python:3.13-slim`。通过 `python -m pip install --no-cache-dir uv==0.12.19` 安装固定版本 uv，再读取 `uv.lock` 安装生产依赖，不安装 pytest、Ruff。构建时新建 Linux 虚拟环境，不复制本机 `.venv`。
+
+`.dockerignore` 仅放行 Dockerfile、Gunicorn 配置、依赖声明、README、config.example.yaml 和源码，并排除源码中的缓存、环境文件和日志。真实 `config.yaml` 不进入构建上下文。
+
+容器以 UID 10001 的非 root 用户运行，工作目录为 `/app`，`PYTHONPATH=/app/src` 让 Gunicorn 配置、应用和健康探针共享源码导入路径。Gunicorn 使用 `/app/gunicorn.conf.py` 加载绑定配置，通过 `app:create_app()` 创建应用，默认监听 `0.0.0.0:8000`。访问和错误日志输出到标准输出/错误；Flask 内置开发服务器仅用于本地开发。
+
+健康检查每 30 秒调用配置主机和端口的 `/health`；通配地址 `0.0.0.0`、`::` 分别转为 `127.0.0.1`、`::1`。HTTP 请求超时为 3 秒，Docker 检查超时为 5 秒，连续失败 3 次标记 unhealthy，启动宽限期 10 秒。检查只验证 HTTP 服务存活，unhealthy 状态不会自行触发 Docker 重启。
 
 ## 检查与停止
 
@@ -28,10 +42,10 @@ docker stop redstinger
 docker rm redstinger
 ```
 
-停止时 Docker 将信号发送给 Gunicorn；容器不保存业务数据。当前检查范围不包含真实 GTNH 或 Redis，后续模块接入时需要增加相应配置、数据持久化与隔离验收方案。
+停止时 Docker 将信号发送给 Gunicorn；容器不保存业务数据。后续接入 GTNH 或 Redis 时补充持久化及隔离验收方案。
 
 ## 验证范围
 
-已在 Windows 本地使用 Python 3.13 验证 Flask 接口、OpenAPI、统一响应和应用入口。未在本机执行 Docker 或 WSL，也未构建、运行该镜像；以上容器命令需由用户在 Linux/NAS 上验证。基础 Python 镜像使用可更新的 3.13 标签，依赖由锁文件固定；若要求镜像逐位可复现，需要另外固定镜像 digest。
+已通过 Windows 本地测试验证配置合并、Gunicorn 绑定配置计算、健康探针参数及原有 Flask 接口。未在本机执行 Docker、WSL 或 Linux Gunicorn；镜像构建及实际端口映射需要在 Linux/NAS 验证。
 
-构建只拉取 Docker Hub 的 Python 镜像，不依赖 uv 镜像或 GHCR；安装 uv 和项目依赖仍需访问 Python 包索引。安装方式参考 [uv 官方 PyPI 安装说明](https://docs.astral.sh/uv/getting-started/installation/#pypi)。
+基础 Python 镜像使用可更新的 3.13 标签；若要求镜像逐位可复现，需要额外固定镜像 digest。构建只拉取 Docker Hub 的 Python 镜像，安装 uv 和依赖仍需访问 Python 包索引。安装方式参考 [uv 官方 PyPI 安装说明](https://docs.astral.sh/uv/getting-started/installation/#pypi)。

@@ -1,10 +1,11 @@
 **
 !docker/
 !docker/Dockerfile
+!docker/gunicorn.conf.py
 !pyproject.toml
 !uv.lock
 !README.md
-!config.yaml
+!config.example.yaml
 !src/
 !src/**
 **/__pycache__/
