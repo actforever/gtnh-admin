@@ -1,6 +1,6 @@
-FROM python:3.13-slim
+FROM docker.io/library/python:3.13-slim
 
-COPY --from=ghcr.io/astral-sh/uv:0.12.19 /uv /usr/local/bin/uv
+RUN python -m pip install --no-cache-dir uv==0.12.19
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

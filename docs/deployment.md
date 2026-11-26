@@ -11,7 +11,7 @@ docker run -d --name redstinger --restart unless-stopped -p 8000:8000 redstinger
 
 访问 `http://<NAS地址>:8000/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。OpenAPI 文档位于 `/openapi.json`。默认无需额外挂载或外部服务；日志配置支持 `LOG_LEVEL` 和 `LOG_DIR`，见 [配置说明](configuration.md)。默认控制台输出，启用文件日志时的目录权限和挂载方式见 [日志说明](logging.md)。
 
-镜像基于 `python:3.13-slim`，通过固定版本 uv 读取 `uv.lock` 并安装生产依赖；不安装 pytest、Ruff。Linux 环境自动安装 Gunicorn，Windows 本地开发无需 Gunicorn。构建会新建 Linux 虚拟环境，不复制本机 `.venv`。
+基础镜像使用 Docker Hub 官方 `docker.io/library/python:3.13-slim`。通过 `python -m pip install --no-cache-dir uv==0.12.19` 安装固定版本 uv，再读取 `uv.lock` 安装生产依赖；不安装 pytest、Ruff。Linux 环境自动安装 Gunicorn，Windows 本地开发无需 Gunicorn。构建会新建 Linux 虚拟环境，不复制本机 `.venv`。
 
 `.dockerignore` 使用白名单，仅允许 Dockerfile、依赖声明、README 与源代码进入构建上下文，并排除源码中的缓存、环境文件和日志。镜像只复制运行所需源码与项目元数据。
 
@@ -34,4 +34,4 @@ docker rm redstinger
 
 已在 Windows 本地使用 Python 3.13 验证 Flask 接口、OpenAPI、统一响应和应用入口。未在本机执行 Docker 或 WSL，也未构建、运行该镜像；以上容器命令需由用户在 Linux/NAS 上验证。基础 Python 镜像使用可更新的 3.13 标签，依赖由锁文件固定；若要求镜像逐位可复现，需要另外固定镜像 digest。
 
-uv 的镜像拷贝、版本固定和锁文件安装方式参考 [uv 官方 Docker 指南](https://docs.astral.sh/uv/guides/integration/docker/)。
+构建只拉取 Docker Hub 的 Python 镜像，不依赖 uv 镜像或 GHCR；安装 uv 和项目依赖仍需访问 Python 包索引。安装方式参考 [uv 官方 PyPI 安装说明](https://docs.astral.sh/uv/getting-started/installation/#pypi)。

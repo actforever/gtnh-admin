@@ -36,6 +36,7 @@ def submit_tool_result(arguments): ...
 - 启动：`uv run python src/app.py`。
 - 验证：`uv run pytest`、`uv run ruff check .`、`uv run ruff format --check .`。
 - 针对行为变化添加必要验证；破坏性操作必须有失败和集成测试。
+- 容器使用 Docker Hub 官方 Python 基础镜像，通过 pip 安装固定版本 uv，不引用 GHCR 镜像。
 - 本地不调用 Docker（包括 config）。镜像构建和 Linux/NAS/GTNH 验收由用户在部署环境完成；准确记录未验证内容。
 - 不提交虚拟环境、密钥、环境文件、缓存、日志或 IDE 状态。未来管理接口必须鉴权，不提供通用 shell、任意 RCON 命令或任意路径接口。
 
