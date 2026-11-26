@@ -79,7 +79,7 @@ uv run ruff format --check .
 
 ## 统一响应与模块约定
 
-- 所有 HTTP 响应使用 `code`、`message`、`data`、`trace_id`；`data` 是对象或 `null`，成功业务码为 `0`。
+- 业务 API 的 JSON 响应使用 `code`、`message`、`data`、`trace_id`；`data` 是对象或 `null`，成功业务码为 `0`。
 - `common/http/schemas.py` 提供 `ApiResponseSchema`。模块可继承该模型，为 `data` 声明更具体的响应结构。
 - `common/http/api_response.py` 提供 `ok`、`fail`、`error`、`unauthenticated`、`page`；HTTP 状态码与业务码分别表达传输和业务结果。
 - 每个请求生成独立 trace ID，在响应正文和 `X-Trace-ID` 响应头中保持一致。

@@ -1,0 +1,16 @@
+# 本地验证
+
+在项目根目录使用 Windows 本地 uv：
+
+```powershell
+uv sync --locked --group dev
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+```
+
+测试使用 Flask test client，覆盖健康检查、独立 trace ID 与响应头一致性、OpenAPI 响应定义、404/405、请求校验 422、500 隐藏异常详情，以及共享响应的日期转换与分页结构。不依赖 GTNH、AstrBot、数据库、Redis 或 Docker。
+
+启动验证：`uv run python src/app.py`，然后访问 `http://127.0.0.1:8000/health`。
+
+本地测试不代表 Linux 镜像已构建，也不代表真实 GTNH 管理验收完成。容器构建、启动和停止在 Linux/NAS 完成。后续引入破坏性操作时，必须在隔离服务端和真实备份上补充失败恢复与集成测试。

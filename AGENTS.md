@@ -20,8 +20,7 @@
 @bp.route("/tool/result", methods=["POST"])
 @bp.arguments(ToolResultSchema)
 @bp.response(200, ChatReplyResponseSchema, description="提交工具执行结果")
-def submit_tool_result(arguments):
-    ...
+def submit_tool_result(arguments): ...
 ```
 
 - 公共响应位于 `common/http/schemas.py` 和 `common/http/api_response.py`，统一包含 `code`、`message`、`data`、`trace_id`。具体响应可继承 `ApiResponseSchema` 细化 `data`。

@@ -1,0 +1,52 @@
+"""Flask 应用工厂及本地启动入口。"""
+
+from flask import Flask
+from flask_smorest import Api
+from werkzeug.exceptions import HTTPException
+
+from common.http.api_response import error
+from common.http.schemas import ApiResponseSchema
+from health_check.api import bp as health_check_bp
+from utils.trace_context import get_trace_id
+
+
+def create_app() -> Flask:
+    app = Flask(__name__)
+    app.config.update(
+        API_TITLE="redstinger",
+        API_VERSION="v1",
+        OPENAPI_VERSION="3.0.3",
+        OPENAPI_URL_PREFIX="/",
+        OPENAPI_JSON_PATH="openapi.json",
+    )
+    api = Api()
+    api.ERROR_SCHEMA = ApiResponseSchema
+    api.init_app(app)
+    api.register_blueprint(health_check_bp)
+
+    @app.after_request
+    def add_trace_header(response):
+        response.headers["X-Trace-ID"] = get_trace_id()
+        return response
+
+    @app.errorhandler(HTTPException)
+    def handle_http_error(exc):
+        # 保留 405 的 Allow 等原始头，仅替换错误正文。
+        response = exc.get_response()
+        status = exc.code or 500
+        details = getattr(exc, "data", {}) or {}
+        validation_errors = details.get("errors", details.get("messages"))
+        data = {"errors": validation_errors} if validation_errors else None
+        if status >= 500:
+            message, data = "服务器内部错误", None
+        else:
+            message = details.get("message", exc.description)
+        response.set_data(app.json.dumps(error(status, message, data)))
+        response.content_type = "application/json"
+        return response
+
+    return app
+
+
+if __name__ == "__main__":
+    create_app().run(host="127.0.0.1", port=8000)
