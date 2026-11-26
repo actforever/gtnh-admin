@@ -25,6 +25,7 @@ def submit_tool_result(arguments): ...
 
 - 公共响应位于 `common/http/schemas.py` 和 `common/http/api_response.py`，统一包含 `code`、`message`、`data`、`trace_id`。具体响应可继承 `ApiResponseSchema` 细化 `data`。
 - 返回 Flask Response 时，Flask-Smorest 不再执行 Schema 序列化；确保运行时输出与声明相符。
+- 业务日志统一使用 `from utils.log import log`，默认控制台输出，`LOG_DIR` 非空才启用文件；应用工厂初始化日志，Flask 异常日志共享 trace ID。不重复捕获并记录同一未处理异常，不记录密钥或敏感请求体。日志配置改变时同步更新 `docs/configuration.md`、`docs/logging.md` 和 `.env.example`。
 - 缓存代码归 `common/cache.py`，未来使用 Redis；通用工具归 `utils`，第三方 API 封装归 `clients`。
 - 脚本、部署资源、文档分别归根目录 `scripts/`、`deploy/`、`docs/`；Dockerfile 位于 `docker/`。
 

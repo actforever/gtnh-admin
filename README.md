@@ -10,7 +10,7 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 | --- | --- | --- |
 | `gtnh_management` | 管理 GTNH 服务端：启动、停止、备份、查询状态、添加白名单等 | 预留模块，后续逐项实现 |
 | `health_check` | 提供 HTTP 健康检查 | 实现 `GET /health` |
-| `utils` | 全项目共用工具 | 请求 trace ID |
+| `utils` | 全项目共用工具 | 请求 trace ID 与日志器 |
 | `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 |
 | `clients` | 第三方 API 客户端封装 | 预留模块 |
 
@@ -39,7 +39,9 @@ redstinger/
 │   │   │   └── api_response.py   # ok / fail / error / page 等
 │   │   └── cache.py              # 缓存模块，未来接入 Redis
 │   ├── utils/
-│   │   └── trace_context.py
+│   │   ├── trace_context.py
+│   │   ├── log.py                # 日志实例与初始化
+│   │   └── logger.py             # 带 trace ID 的日志格式
 │   └── clients/
 ├── scripts/                     # Python / JS / sh / PowerShell 脚本
 ├── deploy/                      # 部署资源
@@ -98,3 +100,9 @@ docker run --rm -p 8000:8000 redstinger:local
 
 镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn，监听容器的 `0.0.0.0:8000`，由非 root 用户运行。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。
 
+
+## 日志
+
+业务代码使用 `from utils.log import log`，支持 `log.info("状态：%s", status)`、字典消息及 `log.exception("操作失败")`。日志自动带上当前请求的 trace ID，Flask 未处理异常使用同一日志器。
+
+默认输出到控制台；通过 `LOG_LEVEL` 设置最低级别，配置 `LOG_DIR` 后增加按天轮转的文件日志。`.env.example` 提供变量示例，应用不会自动读取 `.env`。详情见 [日志说明](docs/logging.md) 和 [配置说明](docs/configuration.md)。

@@ -11,3 +11,7 @@
 Flask-Smorest 默认 HTTP 错误处理器由应用统一处理器覆盖，保持 404、405、422 等错误的响应结构，并保留 `Allow` 等协议头。未处理异常交由 Flask 记录日志并转换为 500，响应不暴露异常详情。请求校验详情放在 `data.errors`。
 
 `GET /openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构。当前仅有 `GET /health`，报告进程存活；GTNH、缓存和客户端集成均未实现。增加管理能力时须同时设计认证、权限与故障恢复。
+
+日志入口为 `utils/log.py` 的原生 `log` 实例。应用工厂启动时配置控制台及可选文件 handler，并让 Flask `app.logger` 共享此实例。`utils/logger.py` 的格式化器注入请求 trace ID，因此未处理异常的日志和 API 错误响应可以关联。无请求上下文的日志使用 `-`，不生成虚假的请求标识。
+
+日志配置不覆盖 root 或第三方 logger，也不在导入时创建文件。文件日志由 concurrent-log-handler 处理多进程轮转，配置与限制见 [logging.md](logging.md)。

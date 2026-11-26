@@ -9,7 +9,7 @@ docker build -f docker/Dockerfile -t redstinger:local .
 docker run -d --name redstinger --restart unless-stopped -p 8000:8000 redstinger:local
 ```
 
-访问 `http://<NAS地址>:8000/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。OpenAPI 文档位于 `/openapi.json`。当前没有业务配置变量、挂载目录或外部依赖。
+访问 `http://<NAS地址>:8000/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。OpenAPI 文档位于 `/openapi.json`。默认无需额外挂载或外部服务；日志配置支持 `LOG_LEVEL` 和 `LOG_DIR`，见 [配置说明](configuration.md)。默认控制台输出，启用文件日志时的目录权限和挂载方式见 [日志说明](logging.md)。
 
 镜像基于 `python:3.13-slim`，通过固定版本 uv 读取 `uv.lock` 并安装生产依赖；不安装 pytest、Ruff。Linux 环境自动安装 Gunicorn，Windows 本地开发无需 Gunicorn。构建会新建 Linux 虚拟环境，不复制本机 `.venv`。
 

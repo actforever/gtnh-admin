@@ -7,11 +7,14 @@ from werkzeug.exceptions import HTTPException
 from common.http.api_response import error
 from common.http.schemas import ApiResponseSchema
 from health_check.api import bp as health_check_bp
+from utils.log import configure_logging, log
 from utils.trace_context import get_trace_id
 
 
 def create_app() -> Flask:
+    configure_logging()
     app = Flask(__name__)
+    app.logger = log
     app.config.update(
         API_TITLE="redstinger",
         API_VERSION="v1",
