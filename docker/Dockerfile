@@ -13,6 +13,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --locked --no-dev --no-install-project --no-cache
 
+COPY config.yaml ./config.yaml
 COPY src ./src
 
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin redstinger

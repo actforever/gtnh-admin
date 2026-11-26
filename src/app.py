@@ -7,16 +7,21 @@ from werkzeug.exceptions import HTTPException
 from common.http.api_response import error
 from common.http.schemas import ApiResponseSchema
 from health_check.api import bp as health_check_bp
+from utils.config import load_config
 from utils.log import configure_logging, log
 from utils.trace_context import get_trace_id
 
 
 def create_app() -> Flask:
+    settings = load_config()["app"]
     configure_logging()
     app = Flask(__name__)
+    app.name = settings["name"]
     app.logger = log
     app.config.update(
-        API_TITLE="redstinger",
+        API_TITLE=settings["name"],
+        APP_HOST=settings["host"],
+        APP_PORT=settings["port"],
         API_VERSION="v1",
         OPENAPI_VERSION="3.0.3",
         OPENAPI_URL_PREFIX="/",
@@ -53,4 +58,5 @@ def create_app() -> Flask:
 
 
 if __name__ == "__main__":
-    create_app().run(host="127.0.0.1", port=8000)
+    app = create_app()
+    app.run(host=app.config["APP_HOST"], port=app.config["APP_PORT"])

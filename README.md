@@ -25,6 +25,7 @@ redstinger/
 ├── pyproject.toml
 ├── uv.lock
 ├── .python-version
+├── config.yaml                   # app.name / app.host / app.port
 ├── src/
 │   ├── app.py                    # Flask 应用工厂与启动入口
 │   ├── health_check/
@@ -39,6 +40,7 @@ redstinger/
 │   │   │   └── api_response.py   # ok / fail / error / page 等
 │   │   └── cache.py              # 缓存模块，未来接入 Redis
 │   ├── utils/
+│   │   ├── config.py             # 加载根目录 config.yaml
 │   │   ├── trace_context.py
 │   │   ├── log.py                # 日志实例与初始化
 │   │   └── logger.py             # 带 trace ID 的日志格式
@@ -60,7 +62,7 @@ uv sync --locked --group dev
 uv run python src/app.py
 ```
 
-本地开发服务默认监听 `127.0.0.1:8000`。访问 `GET http://127.0.0.1:8000/health`：
+应用名称和本地监听地址从根目录 `config.yaml` 的 `app.name`、`app.host`、`app.port` 读取，修改后重启生效。本地开发服务初始监听 `127.0.0.1:8000`。访问 `GET http://127.0.0.1:8000/health`：
 
 ```json
 {

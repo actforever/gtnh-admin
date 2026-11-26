@@ -9,11 +9,11 @@ docker build -f docker/Dockerfile -t redstinger:local .
 docker run -d --name redstinger --restart unless-stopped -p 8000:8000 redstinger:local
 ```
 
-访问 `http://<NAS地址>:8000/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。OpenAPI 文档位于 `/openapi.json`。默认无需额外挂载或外部服务；日志配置支持 `LOG_LEVEL` 和 `LOG_DIR`，见 [配置说明](configuration.md)。默认控制台输出，启用文件日志时的目录权限和挂载方式见 [日志说明](logging.md)。
+访问 `http://<NAS地址>:8000/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。OpenAPI 文档位于 `/openapi.json`。镜像已包含 `/app/config.yaml`，用于应用名称及本地入口的主机、端口配置；容器监听仍由 Gunicorn 的 `--bind` 决定。默认无需额外挂载或外部服务；日志配置支持 `LOG_LEVEL` 和 `LOG_DIR`，见 [配置说明](configuration.md)。默认控制台输出，启用文件日志时的目录权限和挂载方式见 [日志说明](logging.md)。
 
 基础镜像使用 Docker Hub 官方 `docker.io/library/python:3.13-slim`。通过 `python -m pip install --no-cache-dir uv==0.12.19` 安装固定版本 uv，再读取 `uv.lock` 安装生产依赖；不安装 pytest、Ruff。Linux 环境自动安装 Gunicorn，Windows 本地开发无需 Gunicorn。构建会新建 Linux 虚拟环境，不复制本机 `.venv`。
 
-`.dockerignore` 使用白名单，仅允许 Dockerfile、依赖声明、README 与源代码进入构建上下文，并排除源码中的缓存、环境文件和日志。镜像只复制运行所需源码与项目元数据。
+`.dockerignore` 使用白名单，仅允许 Dockerfile、依赖声明、README、config.yaml 与源代码进入构建上下文，并排除源码中的缓存、环境文件和日志。镜像只复制运行所需源码、应用配置与项目元数据。
 
 容器以 UID 10001 的非 root 用户运行，Gunicorn 加载 `app:create_app()` 并监听 `0.0.0.0:8000`。访问日志和错误日志输出到标准输出/错误。Flask 内置开发服务器只用于本地开发。
 
