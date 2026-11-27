@@ -47,6 +47,7 @@ redstinger/
 │   │   └── logger.py             # 带 trace ID 的日志格式
 │   └── clients/
 ├── scripts/                     # Python / JS / sh / PowerShell 脚本
+│   └── build.sh                 # 通过 PROXY_HOST 配置构建代理
 ├── deploy/                      # 部署资源
 ├── docker/
 │   └── Dockerfile
@@ -103,6 +104,8 @@ uv run ruff format --check .
 docker build -f docker/Dockerfile -t redstinger:local .
 docker run --rm -p 8000:8000 redstinger:local
 ```
+
+需要代理构建时，先填写 `scripts/build.sh` 中的 `PROXY_HOST`，再执行 `sh scripts/build.sh`。
 
 镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn，默认监听容器的 `0.0.0.0:8000`，由非 root 用户运行。通过 `APP_NAME`、`APP_HOST`、`APP_PORT` 覆盖应用配置，Gunicorn 和健康探针读取同一配置；更改端口时同步调整 `-p` 映射。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。
 
