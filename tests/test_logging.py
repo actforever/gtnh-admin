@@ -106,15 +106,21 @@ def test_request_logs_match_response_trace_ids(capsys, monkeypatch):
     monkeypatch.setattr("health_check.service.get_status", logged_status)
     client = create_app().test_client()
     traces = []
-    for _ in range(2):
-        response = client.get("/health")
-        trace_id = response.get_json()["trace_id"]
-        assert response.headers["X-Trace-ID"] == trace_id
+    for incoming in (None, "upstream-A_1", "upstream-B.2", "bad|forged"):
+        headers = {"X-Trace-ID": incoming} if incoming is not None else {}
+        response = client.get("/health", headers=headers)
+        trace_id = response.headers["X-Trace-ID"]
+        assert "trace_id" not in response.get_json()
         output = capsys.readouterr().err
         assert output.count("health request") == 1
-        assert trace_id in output
+        assert f"trace_id:{trace_id}|" in output
+        if incoming in ("upstream-A_1", "upstream-B.2"):
+            assert trace_id == incoming
+        elif incoming is not None:
+            assert trace_id != incoming
+            assert incoming not in output
         traces.append(trace_id)
-    assert traces[0] != traces[1]
+    assert len(set(traces)) == len(traces)
 
 
 def test_flask_unhandled_exception_logs_stack_and_response_trace(capsys, monkeypatch):
@@ -124,12 +130,16 @@ def test_flask_unhandled_exception_logs_stack_and_response_trace(capsys, monkeyp
     monkeypatch.setattr("health_check.service.get_status", broken_status)
     app = create_app()
     app.config.update(TESTING=True, PROPAGATE_EXCEPTIONS=False)
-    response = app.test_client().get("/health")
+    response = app.test_client().get(
+        "/health", headers={"X-Trace-ID": "upstream-error-500"}
+    )
     output = capsys.readouterr().err
     assert response.status_code == 500
     assert "Traceback (most recent call last):" in output
     assert output.count("RuntimeError: private logging failure") == 1
-    assert response.get_json()["trace_id"] in output
+    assert response.headers["X-Trace-ID"] == "upstream-error-500"
+    assert "trace_id:upstream-error-500|" in output
+    assert "trace_id" not in response.get_json()
     assert "private logging failure" not in response.get_data(as_text=True)
 
 

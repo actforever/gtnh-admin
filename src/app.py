@@ -5,7 +5,7 @@ from flask_smorest import Api
 from werkzeug.exceptions import HTTPException
 
 from common.http.api_response import error
-from common.http.schemas import ApiResponseSchema
+from common.http.schemas import TRACE_ID_HEADERS, ApiResponseSchema
 from health_check.api import bp as health_check_bp
 from utils.config import load_config
 from utils.log import configure_logging, log
@@ -30,11 +30,21 @@ def create_app() -> Flask:
     api = Api()
     api.ERROR_SCHEMA = ApiResponseSchema
     api.init_app(app)
+    # 在 Blueprint 引用前补充默认错误响应的追踪头文档。
+    api.spec.components.response(
+        api.DEFAULT_ERROR_RESPONSE_NAME,
+        {
+            "description": "HTTP 错误响应",
+            "content": {"application/json": {"schema": ApiResponseSchema}},
+            "headers": TRACE_ID_HEADERS,
+        },
+        lazy=True,
+    )
     api.register_blueprint(health_check_bp)
 
     @app.after_request
     def add_trace_header(response):
-        """将请求标识放入响应头，方便调用方在不解析正文时也能获取。"""
+        """统一返回当前请求的追踪头，响应正文不包含 trace_id。"""
         response.headers["X-Trace-ID"] = get_trace_id()
         return response
 

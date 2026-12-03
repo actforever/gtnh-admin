@@ -9,34 +9,50 @@ from health_check.schemas import HealthCheckResponseSchema
 
 
 def test_health_and_request_trace_ids(client):
-    first = client.get("/health", headers={"X-Trace-ID": "untrusted"})
+    first = client.get("/health")
     second = client.get("/health")
     assert first.status_code == 200
     body = first.get_json()
     assert body["code"] == 0
     assert body["message"] == "ok"
     assert body["data"] == {"status": "ok"}
+    assert set(body) == {"code", "message", "data"}
     assert HealthCheckResponseSchema().validate(body) == {}
-    assert UUID(body["trace_id"]).hex == body["trace_id"]
-    assert body["trace_id"] == first.headers["X-Trace-ID"]
-    assert body["trace_id"] != second.get_json()["trace_id"]
+    trace_id = first.headers["X-Trace-ID"]
+    assert UUID(trace_id).hex == trace_id
+    assert trace_id != second.headers["X-Trace-ID"]
 
 
 def test_openapi_matches_health_response(client):
     response = client.get("/openapi.json")
     assert response.status_code == 200
     spec = response.get_json()
-    schema_ref = spec["paths"]["/health"]["get"]["responses"]["200"]["content"][
-        "application/json"
-    ]["schema"]["$ref"]
-    schema = spec["components"]["schemas"][schema_ref.rsplit("/", 1)[1]]
-    assert set(schema["properties"]) == {"code", "message", "data", "trace_id"}
-    assert "trace_id" in schema["required"]
-    default_ref = spec["paths"]["/health"]["get"]["responses"]["default"]["$ref"]
-    default_response = spec["components"]["responses"][default_ref.rsplit("/", 1)[1]]
-    error_ref = default_response["content"]["application/json"]["schema"]["$ref"]
-    error_schema = spec["components"]["schemas"][error_ref.rsplit("/", 1)[1]]
-    assert set(error_schema["properties"]) == {"code", "message", "data", "trace_id"}
+
+    def resolve(node):
+        if "$ref" not in node:
+            return node
+        result = spec
+        for key in node["$ref"].split("/")[1:]:
+            result = result[key]
+        return result
+
+    operation = spec["paths"]["/health"]["get"]
+    request_header = next(
+        parameter
+        for parameter in operation["parameters"]
+        if parameter["in"] == "header" and parameter["name"] == "X-Trace-ID"
+    )
+    assert not request_header.get("required", False)
+    assert request_header["schema"]["type"] == "string"
+    assert request_header["description"]
+    for status in ("200", "default"):
+        documented_response = resolve(operation["responses"][status])
+        schema = resolve(documented_response["content"]["application/json"]["schema"])
+        assert set(schema["properties"]) == {"code", "message", "data"}
+        assert "trace_id" not in schema.get("required", [])
+        response_header = resolve(documented_response["headers"]["X-Trace-ID"])
+        assert response_header["schema"]["type"] == "string"
+        assert response_header["description"]
 
 
 def test_http_errors_keep_envelope_and_protocol_headers(client):
@@ -44,12 +60,14 @@ def test_http_errors_keep_envelope_and_protocol_headers(client):
         ("/missing", "GET", 404),
         ("/health", "POST", 405),
     ]:
-        response = client.open(path, method=method)
+        trace_id = f"upstream-error-{status}"
+        response = client.open(path, method=method, headers={"X-Trace-ID": trace_id})
         body = response.get_json()
         assert response.status_code == status
         assert body["code"] == status
         assert ApiResponseSchema().validate(body) == {}
-        assert body["trace_id"] == response.headers["X-Trace-ID"]
+        assert set(body) == {"code", "message", "data"}
+        assert response.headers["X-Trace-ID"] == trace_id
         if status == 405:
             assert "GET" in response.headers["Allow"]
 
@@ -66,12 +84,17 @@ def test_validation_errors_are_wrapped(app):
         return ok(arguments)
 
     app.register_blueprint(bp)
-    response = app.test_client().post("/validate", json={"count": "invalid"})
+    response = app.test_client().post(
+        "/validate",
+        json={"count": "invalid"},
+        headers={"X-Trace-ID": "validation-422"},
+    )
     assert response.status_code == 422
     body = response.get_json()
     assert body["code"] == 422
     assert body["data"]["errors"]["json"]["count"]
-    assert body["trace_id"] == response.headers["X-Trace-ID"]
+    assert "trace_id" not in body
+    assert response.headers["X-Trace-ID"] == "validation-422"
 
 
 def test_unexpected_error_does_not_expose_details(app, monkeypatch):
@@ -87,4 +110,6 @@ def test_unexpected_error_does_not_expose_details(app, monkeypatch):
     assert body["message"] == "服务器内部错误"
     assert body["data"] is None
     assert "private detail" not in response.get_data(as_text=True)
-    assert body["trace_id"] == response.headers["X-Trace-ID"]
+    assert "trace_id" not in body
+    trace_id = response.headers["X-Trace-ID"]
+    assert UUID(trace_id).hex == trace_id

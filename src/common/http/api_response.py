@@ -5,8 +5,6 @@ from typing import Any
 
 from flask import Response, jsonify
 
-from utils.trace_context import get_trace_id
-
 
 def _json_safe(value: Any) -> Any:
     if isinstance(value, (datetime, date)):
@@ -23,7 +21,6 @@ def error(code: int, message: str, data: dict | None = None) -> dict:
         "code": code,
         "message": message,
         "data": _json_safe(data),
-        "trace_id": get_trace_id(),
     }
 
 
@@ -33,7 +30,6 @@ def ok(data: dict | None = None, code: int = 0, message: str = "ok") -> Response
             "code": code,
             "message": message,
             "data": _json_safe(data),
-            "trace_id": get_trace_id(),
         }
     )
 

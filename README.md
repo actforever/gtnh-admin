@@ -73,8 +73,7 @@ uv run python src/app.py
 {
   "code": 0,
   "message": "ok",
-  "data": {"status": "ok"},
-  "trace_id": "每次请求生成的追踪标识"
+  "data": {"status": "ok"}
 }
 ```
 
@@ -88,10 +87,10 @@ uv run ruff format --check .
 
 ## 统一响应与模块约定
 
-- 业务 API 的 JSON 响应使用 `code`、`message`、`data`、`trace_id`；`data` 是对象或 `null`，成功业务码为 `0`。
+- 业务 API 的 JSON 响应使用 `code`、`message`、`data`；`data` 是对象或 `null`，成功业务码为 `0`。
 - `common/http/schemas.py` 提供 `ApiResponseSchema`。模块可继承该模型，为 `data` 声明更具体的响应结构。
 - `common/http/api_response.py` 提供 `ok`、`fail`、`error`、`unauthenticated`、`page`；HTTP 状态码与业务码分别表达传输和业务结果。
-- 每个请求生成独立 trace ID，在响应正文和 `X-Trace-ID` 响应头中保持一致。
+- 追踪标识仅通过 `X-Trace-ID` 请求头和响应头传递，不放入响应正文。有效入站 ID 原样复用，缺失或无效时生成 UUID；日志使用同一 ID。未来调用下游服务时显式传入此请求头，详见 [日志与追踪约定](docs/logging.md)。
 - 每个业务模块按 `api → service → model` 分层。Controller 负责参数、业务异常到 HTTP 响应的映射；Service 负责业务逻辑并定义和抛出业务异常；Model 负责数据库实体。
 - `common/cache.py` 目前仅保留模块位置，未来使用 Redis；初始化阶段无 Redis 依赖或伪缓存实现。
 - GTNH 管理接口后续实施时必须补齐鉴权及破坏性操作的确认、失败恢复与集成验证。

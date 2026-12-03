@@ -4,7 +4,9 @@
 
 请求依次进入 `api.py` Controller、`service.py` 业务层以及有持久化需求时的 `model.py` 实体层。每个模块通过 `schemas.py` 声明接口模型。健康检查无请求体、数据库和业务异常，因此没有无意义的参数 Schema、数据库实体或异常类；后续服务产生业务异常时，在该模块 Controller 捕获并映射响应。
 
-共享响应包含业务码、消息、对象或空值数据和 trace ID。服务端按请求生成 trace ID，并在正文与 `X-Trace-ID` 响应头中复用，不信任客户端传入的追踪值。无请求上下文时，字典响应工具独立生成标识。
+共享响应正文仅包含业务码、消息、对象或空值数据。追踪标识使用 `X-Trace-ID` 请求/响应头：复用格式有效的上游值，缺失或无效时生成 UUID，并在请求自身的 environ 中缓存；复用应用上下文也不会串用请求 ID。格式为 1 至 128 个 ASCII 字符，首字符为字母或数字，其余允许字母、数字、点、下划线和连字符。追踪头不能用于身份、权限或幂等判断。
+
+所有经过 Flask 响应处理的请求，包括成功和 HTTP 错误响应，都返回 `X-Trace-ID`。业务日志保留同一 ID，统一响应工具不再生成或返回该字段。未来下游客户端通过请求头显式传递 `get_trace_id()`；当前尚无出站客户端或后台任务的自动传播机制，约定见 [logging.md](logging.md)。
 
 `ok`/`fail` 返回 Flask Response，Flask-Smorest 的响应 Schema 此时只提供文档，不再次序列化运行时数据。测试应校验响应符合 Schema。日期和时间转换为 ISO 8601 字符串；没有 MongoDB 依赖，不支持 ObjectId 转换。
 
@@ -12,7 +14,7 @@ Flask-Smorest 默认 HTTP 错误处理器由应用统一处理器覆盖，保持
 
 `GET /openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构。当前仅有 `GET /health`，报告进程存活；GTNH、缓存和客户端集成均未实现。增加管理能力时须同时设计认证、权限与故障恢复。
 
-日志入口为 `utils/log.py` 的原生 `log` 实例。应用工厂启动时配置控制台及可选文件 handler，并让 Flask `app.logger` 共享此实例。`utils/logger.py` 的格式化器注入请求 trace ID，因此未处理异常的日志和 API 错误响应可以关联。无请求上下文的日志使用 `-`，不生成虚假的请求标识。
+日志入口为 `utils/log.py` 的原生 `log` 实例。应用工厂启动时配置控制台及可选文件 handler，并让 Flask `app.logger` 共享此实例。`utils/logger.py` 的格式化器注入请求 trace ID，因此未处理异常的日志和 API 错误响应头可以关联。无请求上下文的日志使用 `-`，不生成虚假的请求标识。
 
 日志配置不覆盖 root 或第三方 logger，也不在导入时创建文件。文件日志由 concurrent-log-handler 处理多进程轮转，配置与限制见 [logging.md](logging.md)。
 

@@ -13,7 +13,7 @@ from utils.trace_context import get_trace_id
 class TraceFormatter(logging.Formatter):
     """输出 UTC 时间、级别、请求标识和调用位置，保留原生异常堆栈。
 
-    请求内的 trace_id 与 API 响应一致；请求外使用 "-"，避免为每条
+    请求内的 trace_id 与 X-Trace-ID 响应头一致；请求外使用 "-"，避免为每条
     后台日志生成没有请求关联意义的 UUID。字典消息以中文 JSON 输出。
     """
 
