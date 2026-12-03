@@ -8,6 +8,7 @@ import app as app_module
 from utils import config
 
 DEFAULT_APP = {"name": "redstinger", "host": "127.0.0.1", "port": 8000}
+EXPECTED_APP = {**DEFAULT_APP, "docs": {"enabled": True}}
 DEFAULT_GTNH = {
     "rcon_host": "127.0.0.1",
     "rcon_port": 25575,
@@ -136,7 +137,12 @@ def test_environment_overrides_each_yaml_field(config_file, monkeypatch):
     monkeypatch.setenv("APP_HOST", "0.0.0.0")
     monkeypatch.setenv("APP_PORT", "9123")
     assert config.load_config() == {
-        "app": {"name": "environment app", "host": "0.0.0.0", "port": 9123},
+        "app": {
+            **EXPECTED_APP,
+            "name": "environment app",
+            "host": "0.0.0.0",
+            "port": 9123,
+        },
         "gtnh": DEFAULT_GTNH,
     }
 
@@ -145,7 +151,7 @@ def test_partial_environment_keeps_other_yaml_values(config_file, monkeypatch):
     write_config(config_file, name="yaml app", host="127.0.0.2", port=8123)
     monkeypatch.setenv("APP_PORT", "9123")
     assert config.load_config() == {
-        "app": {"name": "yaml app", "host": "127.0.0.2", "port": 9123},
+        "app": {**EXPECTED_APP, "name": "yaml app", "host": "127.0.0.2", "port": 9123},
         "gtnh": DEFAULT_GTNH,
     }
 
@@ -175,7 +181,7 @@ def test_valid_environment_replaces_invalid_yaml_field_values(config_file, monke
     write_config(config_file, name=123, host=None, port="invalid")
     for name, value in DEFAULT_APP.items():
         monkeypatch.setenv(f"APP_{name.upper()}", str(value))
-    assert config.load_config() == {"app": DEFAULT_APP, "gtnh": DEFAULT_GTNH}
+    assert config.load_config() == {"app": EXPECTED_APP, "gtnh": DEFAULT_GTNH}
 
 
 @pytest.mark.parametrize("text", ["{}", "app: {}", "app:\n  name: yaml app"])
@@ -183,7 +189,7 @@ def test_environment_can_supply_missing_fields(config_file, monkeypatch, text):
     config_file.write_text(text, encoding="utf-8")
     for name, value in DEFAULT_APP.items():
         monkeypatch.setenv(f"APP_{name.upper()}", str(value))
-    assert config.load_config() == {"app": DEFAULT_APP, "gtnh": DEFAULT_GTNH}
+    assert config.load_config() == {"app": EXPECTED_APP, "gtnh": DEFAULT_GTNH}
 
 
 def test_environment_is_reread_on_each_load(monkeypatch):
@@ -200,7 +206,7 @@ def test_unknown_environment_names_do_not_enter_config(monkeypatch):
     monkeypatch.setenv("APP_DEBUG", "true")
     monkeypatch.setenv("GTNH_RCON_PORRT", "25576")
     monkeypatch.setenv("GTNH_DEBUG", "true")
-    assert config.load_config() == {"app": DEFAULT_APP, "gtnh": DEFAULT_GTNH}
+    assert config.load_config() == {"app": EXPECTED_APP, "gtnh": DEFAULT_GTNH}
 
 
 @pytest.mark.parametrize("include_gtnh", [False, True])
@@ -209,7 +215,7 @@ def test_legacy_config_and_empty_gtnh_use_defaults(config_file, include_gtnh):
     if include_gtnh:
         settings["gtnh"] = {}
     config_file.write_text(json.dumps(settings), encoding="utf-8")
-    assert config.load_config() == {"app": DEFAULT_APP, "gtnh": DEFAULT_GTNH}
+    assert config.load_config() == {"app": EXPECTED_APP, "gtnh": DEFAULT_GTNH}
 
 
 def test_gtnh_yaml_fields_and_partial_environment(config_file, monkeypatch):
@@ -343,3 +349,73 @@ def test_gtnh_environment_is_reread_on_each_load(monkeypatch):
     assert (
         config.load_config()["gtnh"]["rcon_password"] == DEFAULT_GTNH["rcon_password"]
     )
+
+
+@pytest.mark.parametrize("include_docs", [False, True])
+def test_missing_or_empty_docs_defaults_to_enabled(config_file, include_docs):
+    write_config(config_file, **({"docs": {}} if include_docs else {}))
+    assert config.load_config()["app"] == EXPECTED_APP
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_docs_enabled_accepts_yaml_booleans(config_file, enabled):
+    write_config(config_file, docs={"enabled": enabled})
+    assert config.load_config()["app"]["docs"]["enabled"] is enabled
+
+
+@pytest.mark.parametrize("value", [0, 1, 1.0, "true", "false", None, [], {}])
+def test_docs_enabled_rejects_non_boolean_yaml(config_file, value):
+    write_config(config_file, docs={"enabled": value})
+    with pytest.raises(config.ConfigError):
+        config.load_config()
+
+
+@pytest.mark.parametrize("value", [None, False, [], "invalid", 0])
+def test_docs_requires_mapping_even_with_environment(config_file, monkeypatch, value):
+    write_config(config_file, docs=value)
+    monkeypatch.setenv("APP_DOCS_ENABLED", "true")
+    with pytest.raises(config.ConfigError):
+        config.load_config()
+
+
+def test_unknown_docs_fields_are_rejected(config_file):
+    write_config(config_file, docs={"enabeld": False})
+    with pytest.raises(config.ConfigError):
+        config.load_config()
+
+
+@pytest.mark.parametrize(
+    ("yaml_enabled", "env_value", "expected"),
+    [
+        (False, "true", True),
+        (True, "false", False),
+        (False, "TRUE", True),
+        (True, "FaLsE", False),
+    ],
+)
+def test_docs_environment_overrides_yaml(
+    config_file, monkeypatch, yaml_enabled, env_value, expected
+):
+    write_config(config_file, docs={"enabled": yaml_enabled})
+    monkeypatch.setenv("APP_DOCS_ENABLED", env_value)
+    assert config.load_config()["app"]["docs"]["enabled"] is expected
+
+
+def test_docs_environment_can_replace_invalid_yaml_value(config_file, monkeypatch):
+    write_config(config_file, docs={"enabled": "invalid"})
+    monkeypatch.setenv("APP_DOCS_ENABLED", "false")
+    assert config.load_config()["app"]["docs"]["enabled"] is False
+
+
+@pytest.mark.parametrize("value", ["1", "0", "yes", "no", "", " ", " true", "false "])
+def test_invalid_docs_environment_does_not_fall_back(config_file, monkeypatch, value):
+    write_config(config_file, docs={"enabled": True})
+    monkeypatch.setenv("APP_DOCS_ENABLED", value)
+    with pytest.raises(config.ConfigError):
+        config.load_config()
+
+
+def test_docs_environment_supplies_missing_section(config_file, monkeypatch):
+    write_config(config_file)
+    monkeypatch.setenv("APP_DOCS_ENABLED", "false")
+    assert config.load_config()["app"]["docs"] == {"enabled": False}

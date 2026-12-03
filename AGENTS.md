@@ -65,6 +65,7 @@ Co-authored-by: Codex <codex@openai.com>
 
 ## GTNH 在线查询
 
+- 文档开关为嵌套配置 `app.docs.enabled`，环境变量为 `APP_DOCS_ENABLED`，默认开启；关闭时同时停用 Swagger UI 和 OpenAPI JSON，业务接口和健康探针不受影响，修改后需重启。
 - 所有 Blueprint 在应用工厂统一添加 `/api/v1` 前缀，健康检查为 `/api/v1/health`，OpenAPI 为 `/api/v1/openapi.json`，Swagger UI 为 `/api/v1/docs`；界面由现有 Schema 与 Blueprint 自动生成，端点 docstring 提供摘要，不另外维护接口列表；变更路径时同步健康探针、文档和测试。
 - `GET /api/v1/gtnh/players` 调用 `gtnh_admin/service/rcon_service.py`，通过 mctools 执行固定 `list`；连接设置来自已加载的 `gtnh` 配置，不接受调用者指定目标、凭据或命令。
 - 每次请求独立连接并关闭，无自动重试；RCON 密码为空返回业务码 1001 / HTTP 503，不阻止 HTTP 健康检查。服务端登录失败是上游错误，与未来的 HTTP 调用者鉴权无关。

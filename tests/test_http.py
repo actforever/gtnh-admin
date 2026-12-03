@@ -3,6 +3,7 @@ from uuid import UUID
 from flask_smorest import Blueprint
 from marshmallow import Schema, fields
 
+from app import create_app
 from common.http.api_response import ok
 from common.http.schemas import ApiResponseSchema
 from health_check.schemas import HealthCheckResponseSchema
@@ -121,3 +122,28 @@ def test_unexpected_error_does_not_expose_details(app, monkeypatch):
     assert "trace_id" not in body
     trace_id = response.headers["X-Trace-ID"]
     assert UUID(trace_id).hex == trace_id
+
+
+def test_enabled_documentation_exposes_ui_and_api_schema(client):
+    response = client.get("/api/v1/docs")
+    assert response.status_code == 200
+    assert response.mimetype == "text/html"
+    assert "/api/v1/openapi.json" in response.get_data(as_text=True)
+    spec_response = client.get("/api/v1/openapi.json")
+    assert spec_response.status_code == 200
+    assert {"/api/v1/health", "/api/v1/gtnh/players"} <= set(
+        spec_response.get_json()["paths"]
+    )
+
+
+def test_disabled_documentation_keeps_api_routes_available(monkeypatch):
+    monkeypatch.setenv("APP_DOCS_ENABLED", "false")
+    client = create_app().test_client()
+    for path in ("/api/v1/docs", "/api/v1/openapi.json"):
+        response = client.get(path)
+        assert response.status_code == 404
+        assert ApiResponseSchema().validate(response.get_json()) == {}
+    assert client.get("/api/v1/health").status_code == 200
+    players = client.get("/api/v1/gtnh/players")
+    assert players.status_code == 503
+    assert players.get_json()["code"] == 1001

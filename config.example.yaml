@@ -7,6 +7,9 @@ app:
   host: 127.0.0.1
   # APP_PORT：HTTP 监听端口。
   port: 8000
+  docs:
+    # APP_DOCS_ENABLED：是否开启接口文档。
+    enabled: true
 
 gtnh:
   # GTNH_RCON_HOST：RCON 服务地址。

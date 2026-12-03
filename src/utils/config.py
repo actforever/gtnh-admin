@@ -18,7 +18,12 @@ def _not_blank(value: str) -> None:
         raise ValidationError("不能为空或仅包含空白")
 
 
+class _DocsSchema(Schema):
+    enabled = fields.Boolean(load_default=True)
+
+
 class _AppSchema(Schema):
+    docs = fields.Nested(_DocsSchema, required=True)
     name = fields.String(required=True, validate=_not_blank)
     host = fields.String(required=True, validate=validate.Regexp(r"\A\S+\Z"))
     port = fields.Integer(
@@ -49,6 +54,7 @@ def load_config() -> dict:
 
     环境变量未设置才回退到文件；端口和 RCON 超时先按十进制转换为整数。
     合并后统一校验，因此环境变量可补齐缺失字段或替换文件中的无效值。
+    app.docs.enabled 默认开启，环境变量仅接受 true/false（忽略大小写）。
     gtnh 字段缺失时使用默认值；空密码保留为空字符串。
 
     文件必须存在且包含有效 YAML 映射，未知配置字段仍视为错误。
@@ -80,6 +86,16 @@ def load_config() -> dict:
                     except ValueError as exc:
                         raise ConfigError(f"{env_name} 必须是十进制整数") from exc
                 settings[field] = value
+    docs = data["app"].setdefault("docs", {})
+    if not isinstance(docs, dict):
+        raise ConfigError("config.yaml 的 app.docs 必须为映射")
+    if "APP_DOCS_ENABLED" in os.environ:
+        value = os.environ["APP_DOCS_ENABLED"].lower()
+        if value not in ("true", "false"):
+            raise ConfigError("APP_DOCS_ENABLED 必须是 true 或 false")
+        docs["enabled"] = value == "true"
+    if "enabled" in docs and not isinstance(docs["enabled"], bool):
+        raise ConfigError("app.docs.enabled 必须为布尔值")
     try:
         return _ConfigSchema().load(data)
     except ValidationError as exc:
