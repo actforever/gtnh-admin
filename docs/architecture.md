@@ -12,12 +12,16 @@
 
 Flask-Smorest 默认 HTTP 错误处理器由应用统一处理器覆盖，保持 404、405、422 等错误的响应结构，并保留 `Allow` 等协议头。未处理异常交由 Flask 记录日志并转换为 500，响应不暴露异常详情。请求校验详情放在 `data.errors`。
 
-`GET /openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构。当前仅有 `GET /health`，报告进程存活；GTNH 管理模块 `gtnh_admin`、缓存和客户端集成均未实现。增加管理能力时须同时设计认证、权限与故障恢复。
+`GET /api/v1/openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构。所有接口统一使用 `/api/v1`；`GET /api/v1/health` 报告进程存活，`GET /api/v1/gtnh/players` 查询在线玩家。旧的无版本地址不再保留。当前 HTTP 接口按用户要求公开，后续统一实现鉴权。
+
+GTNH Controller 调用 `gtnh_admin/service/rcon_service.py`，后者接收应用启动时加载的 `gtnh` 配置，使用 mctools 1.4.1 为每次请求创建独立 RCON 连接，登录后仅执行固定 `list` 命令，结束时关闭连接。服务层定义业务异常，Controller 分别映射业务码与 HTTP 状态；不自动重试，也不接受调用者传入地址、密码或命令。当前不使用数据库。
+
+Service 将原版英文旧格式和新版格式解析为在线人数、人数上限、玩家名列表，兼容颜色码和换行；空列表必须有明确的零人数回复。未知文本、名单数量不符或非法用户名视为上游错误，不返回伪造的空列表。模组改变格式或语言时需根据实际回复新增解析与测试。RCON 协议没有 HTTP 请求头，因此不发送 X-Trace-ID 给 RCON 服务端。
 
 日志入口为 `utils/log.py` 的原生 `log` 实例。应用工厂启动时配置控制台及可选文件 handler，并让 Flask `app.logger` 共享此实例。`utils/logger.py` 的格式化器注入请求 trace ID，因此未处理异常的日志和 API 错误响应头可以关联。无请求上下文的日志使用 `-`，不生成虚假的请求标识。
 
 日志配置不覆盖 root 或第三方 logger，也不在导入时创建文件。文件日志由 concurrent-log-handler 处理多进程轮转，配置与限制见 [logging.md](logging.md)。
 
-应用配置由 `utils/config.py` 先用 safe_load 读取项目根目录 `config.yaml`，再覆盖已设置的 `APP_NAME`、`APP_HOST`、`APP_PORT`，最后使用 Marshmallow 校验；无效环境值不会回退到文件。路径与工作目录无关，不在导入时读取，也不缓存或热更新。仓库只维护 `config.example.yaml`，真实配置不跟踪，容器从示例生成默认配置。
+应用配置由 `utils/config.py` 先用 safe_load 读取项目根目录 `config.yaml`，再覆盖已设置的 `APP_*`、`GTNH_*`，最后使用 Marshmallow 校验；无效环境值不会回退到文件。路径与工作目录无关，不在导入时读取，也不缓存或热更新。仓库只维护 `config.example.yaml`，真实配置不跟踪，容器从示例生成默认配置。
 
 `app.name` 设置 Flask 应用名称和 OpenAPI 标题；`app.host`、`app.port` 由本地入口、`docker/gunicorn.conf.py` 和 `health_check/probe.py` 共用。镜像预设 `APP_HOST=0.0.0.0`；探针将通配监听地址转换为对应回环地址，端口跟随配置，使用 HTTPConnection 避免代理环境变量干扰。

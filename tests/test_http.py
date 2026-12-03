@@ -9,8 +9,8 @@ from health_check.schemas import HealthCheckResponseSchema
 
 
 def test_health_and_request_trace_ids(client):
-    first = client.get("/health")
-    second = client.get("/health")
+    first = client.get("/api/v1/health")
+    second = client.get("/api/v1/health")
     assert first.status_code == 200
     body = first.get_json()
     assert body["code"] == 0
@@ -23,10 +23,18 @@ def test_health_and_request_trace_ids(client):
     assert trace_id != second.headers["X-Trace-ID"]
 
 
+def test_legacy_urls_are_not_registered(client):
+    for path in ("/health", "/openapi.json"):
+        response = client.get(path)
+        assert response.status_code == 404
+        assert ApiResponseSchema().validate(response.get_json()) == {}
+
+
 def test_openapi_matches_health_response(client):
-    response = client.get("/openapi.json")
+    response = client.get("/api/v1/openapi.json")
     assert response.status_code == 200
     spec = response.get_json()
+    assert all(path.startswith("/api/v1/") for path in spec["paths"])
 
     def resolve(node):
         if "$ref" not in node:
@@ -36,7 +44,7 @@ def test_openapi_matches_health_response(client):
             result = result[key]
         return result
 
-    operation = spec["paths"]["/health"]["get"]
+    operation = spec["paths"]["/api/v1/health"]["get"]
     request_header = next(
         parameter
         for parameter in operation["parameters"]
@@ -58,7 +66,7 @@ def test_openapi_matches_health_response(client):
 def test_http_errors_keep_envelope_and_protocol_headers(client):
     for path, method, status in [
         ("/missing", "GET", 404),
-        ("/health", "POST", 405),
+        ("/api/v1/health", "POST", 405),
     ]:
         trace_id = f"upstream-error-{status}"
         response = client.open(path, method=method, headers={"X-Trace-ID": trace_id})
@@ -103,7 +111,7 @@ def test_unexpected_error_does_not_expose_details(app, monkeypatch):
 
     monkeypatch.setattr("health_check.service.get_status", broken_status)
     app.config["PROPAGATE_EXCEPTIONS"] = False
-    response = app.test_client().get("/health")
+    response = app.test_client().get("/api/v1/health")
     body = response.get_json()
     assert response.status_code == 500
     assert body["code"] == 500

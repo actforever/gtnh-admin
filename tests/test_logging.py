@@ -108,7 +108,7 @@ def test_request_logs_match_response_trace_ids(capsys, monkeypatch):
     traces = []
     for incoming in (None, "upstream-A_1", "upstream-B.2", "bad|forged"):
         headers = {"X-Trace-ID": incoming} if incoming is not None else {}
-        response = client.get("/health", headers=headers)
+        response = client.get("/api/v1/health", headers=headers)
         trace_id = response.headers["X-Trace-ID"]
         assert "trace_id" not in response.get_json()
         output = capsys.readouterr().err
@@ -131,7 +131,7 @@ def test_flask_unhandled_exception_logs_stack_and_response_trace(capsys, monkeyp
     app = create_app()
     app.config.update(TESTING=True, PROPAGATE_EXCEPTIONS=False)
     response = app.test_client().get(
-        "/health", headers={"X-Trace-ID": "upstream-error-500"}
+        "/api/v1/health", headers={"X-Trace-ID": "upstream-error-500"}
     )
     output = capsys.readouterr().err
     assert response.status_code == 500

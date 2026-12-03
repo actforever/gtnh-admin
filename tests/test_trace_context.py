@@ -8,7 +8,7 @@ from utils.trace_context import get_trace_id
 
 @pytest.mark.parametrize("incoming", ["a", "0", "A9._-trace", "A" + "._-" * 42 + "z"])
 def test_valid_incoming_trace_ids_are_preserved(client, incoming):
-    response = client.get("/health", headers={"x-trace-id": incoming})
+    response = client.get("/api/v1/health", headers={"x-trace-id": incoming})
     assert response.headers["X-Trace-ID"] == incoming
     assert "trace_id" not in response.get_json()
 
@@ -31,7 +31,7 @@ def test_valid_incoming_trace_ids_are_preserved(client, incoming):
     ],
 )
 def test_invalid_incoming_trace_ids_are_replaced(client, incoming):
-    response = client.get("/health", headers={"X-Trace-ID": incoming})
+    response = client.get("/api/v1/health", headers={"X-Trace-ID": incoming})
     trace_id = response.headers["X-Trace-ID"]
     assert trace_id != incoming
     assert UUID(trace_id).hex == trace_id
@@ -75,9 +75,9 @@ def test_calls_without_request_context_get_independent_ids():
 
 def test_response_trace_id_can_be_forwarded_to_another_client(app):
     upstream, downstream = app.test_client(), app.test_client()
-    first = upstream.get("/health")
+    first = upstream.get("/api/v1/health")
     second = downstream.get(
-        "/health", headers={"X-Trace-ID": first.headers["X-Trace-ID"]}
+        "/api/v1/health", headers={"X-Trace-ID": first.headers["X-Trace-ID"]}
     )
     assert second.headers["X-Trace-ID"] == first.headers["X-Trace-ID"]
     assert "trace_id" not in first.get_json()

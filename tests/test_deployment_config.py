@@ -31,7 +31,7 @@ def test_gunicorn_and_probe_follow_environment(monkeypatch, host, bind, probe_ho
     monkeypatch.setattr(probe, "HTTPConnection", connection_factory)
     probe.check_health()
     connection_factory.assert_called_once_with(probe_host, 9123, timeout=3)
-    connection.request.assert_called_once_with("GET", "/health")
+    connection.request.assert_called_once_with("GET", "/api/v1/health")
     connection.close.assert_called_once_with()
 
 

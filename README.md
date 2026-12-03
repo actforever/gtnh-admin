@@ -8,13 +8,13 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 
 | 模块 | 用途 | 初始化范围 |
 | --- | --- | --- |
-| `gtnh_admin` | 管理 GTNH 服务端：启动、停止、备份、查询状态、添加白名单等 | 预留模块，后续逐项实现 |
-| `health_check` | 提供 HTTP 健康检查 | 实现 `GET /health` |
+| `gtnh_admin` | 管理 GTNH 服务端 | 已实现 RCON 在线玩家查询，其余能力后续增加 |
+| `health_check` | 提供 HTTP 健康检查 | 实现 `GET /api/v1/health` |
 | `utils` | 全项目共用工具 | 请求 trace ID 与日志器 |
 | `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 |
 | `clients` | 第三方 API 客户端封装 | 预留模块 |
 
-健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。初始化阶段不连接这些外部服务，也不提供服务器管理操作。
+健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。GTNH 在线玩家接口按请求连接配置的 RCON 服务；启动、停止、备份、白名单管理尚未实现。
 
 ## 目录结构
 
@@ -34,7 +34,12 @@ redstinger/
 │   │   ├── schemas.py            # Marshmallow 请求/响应模型
 │   │   ├── service.py            # Service：业务逻辑与业务异常
 │   │   └── model.py              # Model：数据库实体；当前无实体
-│   ├── gtnh_admin/               # GTNH 功能模块，待实现
+│   ├── gtnh_admin/
+│   │   ├── api.py                # 在线玩家查询接口
+│   │   ├── schemas.py            # 玩家列表响应模型
+│   │   ├── model.py              # 暂无数据库实体
+│   │   └── service/
+│   │       └── rcon_service.py   # RCON 连接、list 命令与结果解析
 │   ├── common/
 │   │   ├── http/
 │   │   │   ├── schemas.py        # ApiResponseSchema
@@ -67,7 +72,7 @@ if (-not (Test-Path -LiteralPath config.yaml)) {
 uv run python src/app.py
 ```
 
-应用名称和监听地址按环境变量 > 根目录 `config.yaml` 的优先级读取，字段 `app.name`、`app.host`、`app.port` 分别对应 `APP_NAME`、`APP_HOST`、`APP_PORT`，修改后重启生效。本地开发服务初始监听 `127.0.0.1:8000`。访问 `GET http://127.0.0.1:8000/health`：
+应用名称和监听地址按环境变量 > 根目录 `config.yaml` 的优先级读取，字段 `app.name`、`app.host`、`app.port` 分别对应 `APP_NAME`、`APP_HOST`、`APP_PORT`，修改后重启生效。本地开发服务初始监听 `127.0.0.1:8000`。访问 `GET http://127.0.0.1:8000/api/v1/health`：
 
 ```json
 {
@@ -77,7 +82,7 @@ uv run python src/app.py
 }
 ```
 
-OpenAPI 文档位于 `GET /openapi.json`。使用 Flask-Smorest 的 `Blueprint`，配合 `bp.arguments`、`bp.response` 和模块内的 `schemas.py` 声明接口契约。
+OpenAPI 文档位于 `GET /api/v1/openapi.json`。使用 Flask-Smorest 的 `Blueprint`，配合 `bp.arguments`、`bp.response` 和模块内的 `schemas.py` 声明接口契约。
 
 ```powershell
 uv run pytest
@@ -93,7 +98,7 @@ uv run ruff format --check .
 - 追踪标识仅通过 `X-Trace-ID` 请求头和响应头传递，不放入响应正文。有效入站 ID 原样复用，缺失或无效时生成 UUID；日志使用同一 ID。未来调用下游服务时显式传入此请求头，详见 [日志与追踪约定](docs/logging.md)。
 - 每个业务模块按 `api → service → model` 分层。Controller 负责参数、业务异常到 HTTP 响应的映射；Service 负责业务逻辑并定义和抛出业务异常；Model 负责数据库实体。
 - `common/cache.py` 目前仅保留模块位置，未来使用 Redis；初始化阶段无 Redis 依赖或伪缓存实现。
-- GTNH 管理接口后续实施时必须补齐鉴权及破坏性操作的确认、失败恢复与集成验证。
+- 当前所有 HTTP 接口均公开，后续统一引入接口鉴权；RCON 密码仅用于后端连接服务端。新增破坏性操作时补齐确认、失败恢复与集成验证。
 
 ## 容器部署
 
@@ -114,3 +119,31 @@ docker run --rm -p 8000:8000 redstinger:local
 业务代码使用 `from utils.log import log`，支持 `log.info("状态：%s", status)`、字典消息及 `log.exception("操作失败")`。日志自动带上当前请求的 trace ID，Flask 未处理异常使用同一日志器。
 
 默认输出到控制台；通过 `LOG_LEVEL` 设置最低级别，配置 `LOG_DIR` 后增加按天轮转的文件日志。`.env.example` 提供变量示例，应用不会自动读取 `.env`。详情见 [日志说明](docs/logging.md) 和 [配置说明](docs/configuration.md)。
+
+## 查询 GTNH 在线玩家
+
+在 `config.yaml` 配置 `gtnh.rcon_host`、`rcon_port`、`rcon_password`、`rcon_timeout`，对应 `GTNH_RCON_*` 环境变量优先；字段和默认值见 [配置说明](docs/configuration.md)。RCON 密码留空时仅禁用该查询，不影响 HTTP 启动和健康检查。
+
+调用 `GET /api/v1/gtnh/players`，当前不需要接口鉴权，也不接受连接参数或自定义命令。成功示例：
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "online_count": 2,
+    "max_players": 20,
+    "players": ["Steve", "Alex"]
+  }
+}
+```
+
+| 业务码 | HTTP 状态 | 含义 |
+| --- | --- | --- |
+| 1001 | 503 | 未配置 RCON 密码 |
+| 1002 | 502 | RCON 登录失败 |
+| 1003 | 502 | 连接失败或中断 |
+| 1004 | 504 | 网络操作超时 |
+| 1005 | 502 | 回复或玩家列表格式无效 |
+
+错误正文仍为 `code`、`message`、`data`，追踪标识位于 `X-Trace-ID` 响应头。当前解析原版英文 `list` 回复，模组或语言修改的格式需按实际输出适配；实际 GTNH/NAS 连接验收见 [部署说明](docs/deployment.md)。

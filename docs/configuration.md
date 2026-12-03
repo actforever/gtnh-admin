@@ -19,6 +19,11 @@ app:
   name: redstinger
   host: 127.0.0.1
   port: 8000
+gtnh:
+  rcon_host: 127.0.0.1
+  rcon_port: 25575
+  rcon_password: ""
+  rcon_timeout: 5
 ```
 
 | 配置字段 | 环境变量 | 示例值 | 说明 |
@@ -26,10 +31,14 @@ app:
 | `app.name` | `APP_NAME` | `redstinger` | 非空白字符串，用于 Flask 应用名称和 OpenAPI 标题。 |
 | `app.host` | `APP_HOST` | `127.0.0.1` | 不含空白的监听主机地址，本地入口和 Gunicorn 共用。IPv6 使用不带方括号的地址，如 `::`。 |
 | `app.port` | `APP_PORT` | `8000` | 1 至 65535 的整数，本地入口、Gunicorn 和容器健康探针共用。 |
+| `gtnh.rcon_host` | `GTNH_RCON_HOST` | `127.0.0.1` | RCON IPv4 地址或可解析为 IPv4 的主机名，不含空白。 |
+| `gtnh.rcon_port` | `GTNH_RCON_PORT` | `25575` | RCON 端口，1 至 65535 的整数。 |
+| `gtnh.rcon_password` | `GTNH_RCON_PASSWORD` | 空 | 原样使用的服务端密码；空值禁用玩家查询，不影响健康检查。 |
+| `gtnh.rcon_timeout` | `GTNH_RCON_TIMEOUT` | `5` | 每次 socket 操作超时秒数，正整数；不是整个请求的总时限。 |
 
-只覆盖已设置的环境变量，其余字段读取文件；设置为空或无效值会报错，不会悄悄回退。环境变量的 `APP_PORT` 以十进制整数解析，YAML 中的端口仍必须是整数，不能使用字符串或布尔值。
+只覆盖已设置的环境变量，其余字段读取文件；无效值会报错，不会悄悄回退。`GTNH_RCON_PASSWORD` 允许空值并覆盖文件中的密码，此时玩家查询返回未配置错误。端口和 RCON 超时的环境变量以十进制整数解析，YAML 中必须使用整数，不能使用字符串或布尔值。
 
-先覆盖字段再统一校验，因此环境变量能补齐文件中缺失的字段，或替换同字段的无效值。合并后三个字段均必填，未知文件字段会报错；无关环境变量不参与配置。文件仍必须存在且内容为合法 YAML 映射，文件语法错误或 `app` 不是映射时不会被环境变量掩盖。错误以 `ConfigError` 中止启动。
+先覆盖字段再统一校验，因此环境变量能补齐文件中缺失的字段，或替换同字段的无效值。`app` 三个字段均必填；`gtnh` 节或其字段缺失时使用表中的默认值，兼容已有的仅含 `app` 配置文件。未知文件字段会报错，无关环境变量不参与配置。文件仍必须存在且内容为合法 YAML 映射，文件语法错误或 `app`、`gtnh` 不是映射时不会被环境变量掩盖。错误以 `ConfigError` 中止启动。
 
 ```python
 from utils.config import load_config
@@ -59,6 +68,6 @@ Docker 只将 `config.example.yaml` 复制为镜像的 `/app/config.yaml`，不�
 | `LOG_LEVEL` | `INFO` | 日志最低级别：DEBUG、INFO、WARNING、ERROR、CRITICAL，大小写不敏感。无效值使启动失败。 |
 | `LOG_DIR` | 空 | 空值仅输出控制台；非空时同时写 default.log 和 error.log。相对路径按进程工作目录解析，支持用户目录 ~，目录必须可创建且可写。 |
 
-`.env.example` 列出所有应用和日志环境变量，但应用不会自动读取 `.env`。可在启动前设置进程环境变量，或给 Docker 使用 `--env-file`。
+`.env.example` 列出所有应用、GTNH 和日志环境变量，但应用不会自动读取 `.env`。可在启动前设置进程环境变量，或给 Docker 使用 `--env-file`。
 
-不需要文件日志时，将 `LOG_DIR` 留空或移除该变量。Docker 工作目录为 `/app`，由非 root 用户运行，文件日志应使用可写的绝对路径和持久挂载，见 [logging.md](logging.md)。当前没有数据库、Redis 或 GTNH 连接配置。
+不需要文件日志时，将 `LOG_DIR` 留空或移除该变量。Docker 工作目录为 `/app`，由非 root 用户运行，文件日志应使用可写的绝对路径和持久挂载，见 [logging.md](logging.md)。当前没有数据库或 Redis 配置。

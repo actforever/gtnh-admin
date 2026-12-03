@@ -4,7 +4,7 @@
 
 - redstinger 是独立 HTTP 后端，采用 Python 3.13、uv、Flask、Flask-Smorest、Marshmallow。
 - 新功能按需增加到 `src/` 下的独立模块。MCP 和 AstrBot 协议适配属于其他项目。
-- 初始化仅实现健康检查和共享响应工具。GTNH 管理模块 `gtnh_admin`、第三方客户端、Redis 缓存暂为预留模块；不要把占位声明成已实现功能。
+- 已实现健康检查、共享响应工具及 `gtnh_admin` 的 RCON 在线玩家查询；通用 `clients`、Redis 缓存仍为占位，GTNH 启停、备份和白名单管理尚未实现。
 - 不引入未使用的数据库、Redis 依赖或业务抽象。架构、命令、配置改变时同步更新 README、本文及相关文档。
 
 ## 模块与 MVC
@@ -28,7 +28,7 @@ def submit_tool_result(arguments): ...
 - 追踪标识统一使用 `X-Trace-ID` 请求/响应头：合法上游值原样复用，缺失或无效时生成 UUID。仅接受 1 至 128 个 ASCII 字符，首字符为字母或数字，其余可含字母、数字、点、下划线、连字符；每请求单独缓存，不可用于鉴权或幂等。新增下游客户端须显式传递 `get_trace_id()`，OpenAPI 同步说明请求头和响应头。
 - 返回 Flask Response 时，Flask-Smorest 不再执行 Schema 序列化；确保运行时输出与声明相符。
 - 业务日志统一使用 `from utils.log import log`，默认控制台输出，`LOG_DIR` 非空才启用文件；应用工厂初始化日志，Flask 异常日志共享 trace ID。不重复捕获并记录同一未处理异常，不记录密钥或敏感请求体。日志配置改变时同步更新 `docs/configuration.md`、`docs/logging.md` 和 `.env.example`。
-- 应用配置由 `utils/config.py` 按环境变量 > 根目录 `config.yaml` 合并后校验，变量名使用大写下划线（`APP_NAME`、`APP_HOST`、`APP_PORT`）。文件路径不能依赖当前工作目录。真实 `config.yaml` 由 Git 忽略；仓库维护带注释的 `config.example.yaml`，Docker 只复制示例为容器默认配置。Flask、本地启动、Gunicorn 和健康探针共用配置。新增字段同步覆盖规则、校验、文档和测试，测试不得依赖开发机真实配置。
+- 应用配置由 `utils/config.py` 按环境变量 > 根目录 `config.yaml` 合并后校验，变量名使用大写下划线（`APP_*`、`GTNH_*`）。文件路径不能依赖当前工作目录。真实 `config.yaml` 由 Git 忽略；仓库维护带注释的 `config.example.yaml`，Docker 只复制示例为容器默认配置。Flask、本地启动、Gunicorn 和健康探针共用配置。新增字段同步覆盖规则、校验、文档和测试，测试不得依赖开发机真实配置。
 - 缓存代码归 `common/cache.py`，未来使用 Redis；通用工具归 `utils`，第三方 API 封装归 `clients`。
 - 脚本、部署资源、文档分别归根目录 `scripts/`、`deploy/`、`docs/`；Dockerfile 位于 `docker/`。
 
@@ -42,7 +42,7 @@ def submit_tool_result(arguments): ...
 - 容器使用 Docker Hub 官方 Python 基础镜像，通过 pip 安装固定版本 uv，不引用 GHCR 镜像。
 - Linux/NAS 代理构建入口为 `sh scripts/build.sh`，先填写脚本内的 `PROXY_HOST`。代理通过预定义 build args 传入，不写入 Dockerfile 的 ENV。
 - 本地不调用 Docker（包括 config）。镜像构建和 Linux/NAS/GTNH 验收由用户在部署环境完成；准确记录未验证内容。
-- 不提交虚拟环境、密钥、环境文件、缓存、日志或 IDE 状态。未来管理接口必须鉴权，不提供通用 shell、任意 RCON 命令或任意路径接口。
+- 不提交虚拟环境、密钥、环境文件、缓存、日志或 IDE 状态。按当前用户要求，HTTP 接口暂不鉴权，未来统一实现；不设置独立 GTNH API token，不提供通用 shell、任意 RCON 命令或任意路径接口。
 
 ## Git 提交规范
 
@@ -62,3 +62,10 @@ Co-authored-by: Codex <codex@openai.com>
 - 按用户授权分阶段提交，保持每次提交内容内聚。当前初始化先提交 README 和 AGENTS，再提交可运行的项目初始化。
 - 只暂存本次工作相关文件，不覆盖或提交用户已有修改。
 
+
+## GTNH 在线查询
+
+- 所有 Blueprint 在应用工厂统一添加 `/api/v1` 前缀，健康检查为 `/api/v1/health`，OpenAPI 为 `/api/v1/openapi.json`；变更路径时同步健康探针、文档和测试。
+- `GET /api/v1/gtnh/players` 调用 `gtnh_admin/service/rcon_service.py`，通过 mctools 执行固定 `list`；连接设置来自已加载的 `gtnh` 配置，不接受调用者指定目标、凭据或命令。
+- 每次请求独立连接并关闭，无自动重试；RCON 密码为空返回业务码 1001 / HTTP 503，不阻止 HTTP 健康检查。服务端登录失败是上游错误，与未来的 HTTP 调用者鉴权无关。
+- 玩家查询返回 `online_count`、`max_players`、`players`，解析失败或人数不一致返回错误，不静默当作空列表；新增回复格式需有真实样本依据和测试。不得记录密码或原始敏感异常。

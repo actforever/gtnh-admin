@@ -6,6 +6,7 @@ from werkzeug.exceptions import HTTPException
 
 from common.http.api_response import error
 from common.http.schemas import TRACE_ID_HEADERS, ApiResponseSchema
+from gtnh_admin.api import bp as gtnh_admin_bp
 from health_check.api import bp as health_check_bp
 from utils.config import load_config
 from utils.log import configure_logging, log
@@ -13,7 +14,8 @@ from utils.trace_context import get_trace_id
 
 
 def create_app() -> Flask:
-    settings = load_config()["app"]
+    config = load_config()
+    settings = config["app"]
     configure_logging()
     app = Flask(__name__)
     app.name = settings["name"]
@@ -22,9 +24,10 @@ def create_app() -> Flask:
         API_TITLE=settings["name"],
         APP_HOST=settings["host"],
         APP_PORT=settings["port"],
+        GTNH=config["gtnh"],
         API_VERSION="v1",
         OPENAPI_VERSION="3.0.3",
-        OPENAPI_URL_PREFIX="/",
+        OPENAPI_URL_PREFIX="/api/v1",
         OPENAPI_JSON_PATH="openapi.json",
     )
     api = Api()
@@ -40,7 +43,8 @@ def create_app() -> Flask:
         },
         lazy=True,
     )
-    api.register_blueprint(health_check_bp)
+    for blueprint in (health_check_bp, gtnh_admin_bp):
+        api.register_blueprint(blueprint, url_prefix="/api/v1")
 
     @app.after_request
     def add_trace_header(response):

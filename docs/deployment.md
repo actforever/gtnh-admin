@@ -9,7 +9,7 @@ docker build -f docker/Dockerfile -t redstinger:local .
 docker run -d --name redstinger --restart unless-stopped -p 8000:8000 redstinger:local
 ```
 
-默认访问 `http://<NAS地址>:8000/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。OpenAPI 文档位于 `/openapi.json`。
+默认访问 `http://<NAS地址>:8000/api/v1/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。OpenAPI 文档位于 `/api/v1/openapi.json`。
 
 配置优先级是环境变量 > `/app/config.yaml`。镜像仅将仓库的 `config.example.yaml` 复制为默认配置，不包含开发机真实 `config.yaml`；默认预设 `APP_HOST=0.0.0.0`。自定义名称和端口可改用下面的启动命令：
 
@@ -45,7 +45,7 @@ sh scripts/build.sh
 
 容器以 UID 10001 的非 root 用户运行，工作目录为 `/app`，`PYTHONPATH=/app/src` 让 Gunicorn 配置、应用和健康探针共享源码导入路径。Gunicorn 使用 `/app/gunicorn.conf.py` 加载绑定配置，通过 `app:create_app()` 创建应用，默认监听 `0.0.0.0:8000`。访问和错误日志输出到标准输出/错误；Flask 内置开发服务器仅用于本地开发。
 
-健康检查每 30 秒调用配置主机和端口的 `/health`；通配地址 `0.0.0.0`、`::` 分别转为 `127.0.0.1`、`::1`。HTTP 请求超时为 3 秒，Docker 检查超时为 5 秒，连续失败 3 次标记 unhealthy，启动宽限期 10 秒。检查只验证 HTTP 服务存活，unhealthy 状态不会自行触发 Docker 重启。
+健康检查每 30 秒调用配置主机和端口的 `/api/v1/health`；通配地址 `0.0.0.0`、`::` 分别转为 `127.0.0.1`、`::1`。HTTP 请求超时为 3 秒，Docker 检查超时为 5 秒，连续失败 3 次标记 unhealthy，启动宽限期 10 秒。检查只验证 HTTP 服务存活，unhealthy 状态不会自行触发 Docker 重启。
 
 ## 检查与停止
 
@@ -56,7 +56,7 @@ docker stop redstinger
 docker rm redstinger
 ```
 
-停止时 Docker 将信号发送给 Gunicorn；容器不保存业务数据。后续接入 GTNH 或 Redis 时补充持久化及隔离验收方案。
+停止时 Docker 将信号发送给 Gunicorn；容器不保存业务数据。当前 GTNH 接口仅查询在线玩家，后续引入写操作或 Redis 时补充持久化及隔离验收方案。
 
 ## 验证范围
 
@@ -65,3 +65,15 @@ docker rm redstinger
 已通过 Windows 本地测试验证配置合并、Gunicorn 绑定配置计算、健康探针参数及原有 Flask 接口。未在本机执行 Docker、WSL 或 Linux Gunicorn；镜像构建及实际端口映射需要在 Linux/NAS 验证。
 
 基础 Python 镜像使用可更新的 3.13 标签；若要求镜像逐位可复现，需要额外固定镜像 digest。构建只拉取 Docker Hub 的 Python 镜像，安装 uv 和依赖仍需访问 Python 包索引。安装方式参考 [uv 官方 PyPI 安装说明](https://docs.astral.sh/uv/getting-started/installation/#pypi)。
+
+## GTNH RCON 连接与验收
+
+在 GTNH 服务端的 `server.properties` 中启用 `enable-rcon=true`，配置 `rcon.port` 和 `rcon.password`，按服务端要求重启后生效。后端的 `gtnh.rcon_host`、`gtnh.rcon_port`、`gtnh.rcon_password` 必须对应此服务端，`rcon_timeout` 是每次 socket 操作超时秒数，不是整个 HTTP 请求的累计时限。
+
+部署时使用真实配置的只读挂载或 `--env-file` 提供 `GTNH_RCON_HOST`、`GTNH_RCON_PORT`、`GTNH_RCON_PASSWORD`、`GTNH_RCON_TIMEOUT`，不要把密码写入镜像。Docker 桥接网络下的 `127.0.0.1` 指向后端容器自身，需要配置容器实际可访问的 GTNH 服务地址；当前 mctools RCON 客户端使用 IPv4 socket。
+
+启动 HTTP 服务不会连接 GTNH。先访问 `/api/v1/health`，再请求 `GET /api/v1/gtnh/players`，检查返回人数和玩家名是否与 GTNH 控制台的 `list` 一致，并验证无人在线时返回空数组。未配置密码、连接失败和错误密码应分别返回文档中的业务错误，健康检查仍成功。
+
+当前 HTTP 接口按用户要求公开；RCON 密码仅用于后端连接，不是 HTTP 鉴权凭据。RCON 不提供传输加密，部署时限定在可信内网。RCON 只能操作正在运行的服务端，启动进程、备份文件不在本接口范围。
+
+本轮仅完成 Windows 本地模拟测试，实际 RCON 端口连通性、模组回复格式及 Linux/NAS 容器连接仍需在部署环境验证。
