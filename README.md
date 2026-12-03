@@ -8,13 +8,13 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 
 | 模块 | 用途 | 初始化范围 |
 | --- | --- | --- |
-| `gtnh_admin` | 管理 GTNH 服务端 | 已实现 RCON 在线玩家查询，其余能力后续增加 |
+| `gtnh_admin` | 管理 GTNH 服务端 | 已实现 RCON 连接检测、在线玩家查询与白名单查询/增删 |
 | `health_check` | 提供 HTTP 健康检查 | 实现 `GET /api/v1/health` |
 | `utils` | 全项目共用工具 | 请求 trace ID 与日志器 |
 | `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 |
 | `clients` | 第三方 API 客户端封装 | 预留模块 |
 
-健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。GTNH 在线玩家接口按请求连接配置的 RCON 服务；启动、停止、备份、白名单管理尚未实现。
+健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。GTNH RCON 接口按请求连接配置的服务端；启动、停止、存档、备份和性能监控尚未实现。
 
 ## 目录结构
 
@@ -35,11 +35,11 @@ redstinger/
 │   │   ├── service.py            # Service：业务逻辑与业务异常
 │   │   └── model.py              # Model：数据库实体；当前无实体
 │   ├── gtnh_admin/
-│   │   ├── api.py                # 在线玩家查询接口
-│   │   ├── schemas.py            # 玩家列表响应模型
+│   │   ├── api.py                # RCON 查询与白名单接口
+│   │   ├── schemas.py            # RCON 参数与响应模型
 │   │   ├── model.py              # 暂无数据库实体
 │   │   └── service/
-│   │       └── rcon_service.py   # RCON 连接、list 命令与结果解析
+│   │       └── rcon_service.py   # RCON 连接、固定命令与结果解析
 │   ├── common/
 │   │   ├── http/
 │   │   │   ├── schemas.py        # ApiResponseSchema
@@ -82,9 +82,9 @@ uv run python src/app.py
 }
 ```
 
-接口文档默认开启，浏览器访问 `http://127.0.0.1:8000/api/v1/docs` 查看 Swagger UI，可按模块浏览接口、查看参数和响应模型，并通过 **Try it out → Execute** 在线调用。页面读取 `/api/v1/openapi.json`，新接口通过 Flask-Smorest 的 `Blueprint`、`bp.arguments`、`bp.response` 和 Marshmallow Schema 声明后自动展示，无需单独维护接口列表。
+接口文档默认开启，浏览器访问 `http://127.0.0.1:8000/docs` 查看 Swagger UI，可按模块浏览接口、查看参数和响应模型，并通过 **Try it out → Execute** 在线调用。页面读取 `/api/v1/openapi.json`，新接口通过 Flask-Smorest 的 `Blueprint`、`bp.arguments`、`bp.response` 和 Marshmallow Schema 声明后自动展示，无需单独维护接口列表。
 
-通过 `app.docs.enabled: false` 或环境变量 `APP_DOCS_ENABLED=false` 关闭文档，重启后 `/api/v1/docs` 和 `/api/v1/openapi.json` 均返回 404，业务接口和健康检查不受影响；环境变量优先。
+通过 `app.docs.enabled: false` 或环境变量 `APP_DOCS_ENABLED=false` 关闭文档，重启后 `/docs` 和 `/api/v1/openapi.json` 均返回 404，业务接口和健康检查不受影响；环境变量优先。
 
 Swagger UI 的 JavaScript/CSS 固定使用 jsDelivr 上的 5.36.0，浏览器需能访问该 CDN；OpenAPI JSON 和 API 请求由当前后端提供，已关闭外部在线校验器。离线环境可后续改为本地托管静态资源。
 
@@ -124,11 +124,26 @@ docker run --rm -p 8000:8000 redstinger:local
 
 默认输出到控制台；通过 `LOG_LEVEL` 设置最低级别，配置 `LOG_DIR` 后增加按天轮转的文件日志。`.env.example` 提供变量示例，应用不会自动读取 `.env`。详情见 [日志说明](docs/logging.md) 和 [配置说明](docs/configuration.md)。
 
-## 查询 GTNH 在线玩家
+## GTNH RCON 接口
 
-在 `config.yaml` 配置 `gtnh.rcon_host`、`rcon_port`、`rcon_password`、`rcon_timeout`，对应 `GTNH_RCON_*` 环境变量优先；字段和默认值见 [配置说明](docs/configuration.md)。RCON 密码留空时仅禁用该查询，不影响 HTTP 启动和健康检查。
+在 `config.yaml` 配置 `gtnh.rcon_host`、`rcon_port`、`rcon_password`、`rcon_timeout`，对应 `GTNH_RCON_*` 环境变量优先；字段和默认值见 [配置说明](docs/configuration.md)。RCON 密码留空时禁用 RCON 操作，不影响 HTTP 启动和健康检查。
 
-调用 `GET /api/v1/gtnh/players`，当前不需要接口鉴权，也不接受连接参数或自定义命令。成功示例：
+接口统一位于 `/api/v1/gtnh/rcon`，当前公开访问，不接受连接参数或自定义命令；旧的 `/api/v1/gtnh/players` 已移除。
+
+| 方法与相对路径 | 用途 | 成功响应的 data |
+| --- | --- | --- |
+| `GET /status` | 仅连接并登录，检测 RCON 是否可用 | `connected: true`、`authenticated: true`、非负的 `elapsed_ms` |
+| `GET /list` | 执行 `list`，查询在线玩家 | `online_count`、`max_players`、`players` |
+| `GET /whitelist` | 查询白名单 | `count`、`players` |
+| `GET /whitelist/list` | 与 `/whitelist` 相同 | `count`、`players` |
+| `GET /whitelist/add?player_name=Steve` | 添加白名单玩家 | `player_name`、`whitelisted: true`、`response` |
+| `GET /whitelist/remove?player_name=Steve` | 移除白名单玩家 | `player_name`、`whitelisted: false`、`response` |
+
+`response` 是服务端的成功回复文本。白名单查询只返回名单，不表示白名单功能是否开启；旧版回复中的 `seen` 也不是人数上限。`/status` 检测连接和认证，不代表游戏性能。
+
+白名单增删按当前接口约定使用 GET，请求即执行修改；客户端不要预取或自动重试这些地址。所有 RCON 响应均带 `Cache-Control: no-store`，写端点拒绝 HEAD 并返回 405。用户名只能包含 1 至 16 个英文字母、数字或下划线；缺少必填参数、非法值或未知查询参数返回 422。
+
+`GET /api/v1/gtnh/rcon/list` 成功示例：
 
 ```json
 {
@@ -147,7 +162,13 @@ docker run --rm -p 8000:8000 redstinger:local
 | 1001 | 503 | 未配置 RCON 密码 |
 | 1002 | 502 | RCON 登录失败 |
 | 1003 | 502 | 连接失败或中断 |
-| 1004 | 504 | 网络操作超时 |
-| 1005 | 502 | 回复或玩家列表格式无效 |
+| 1004 | 504 | 连接、登录或查询超时 |
+| 1005 | 502 | 查询回复或名单格式无效 |
+| 1006 | 502 | 服务端明确拒绝命令 |
+| 1007 | 502 | 写命令发出后结果未知，需先查询白名单确认 |
+| 1008 | 422 | Service 拒绝非法玩家名 |
+| 422 | 422 | HTTP 查询参数校验失败 |
 
-错误正文仍为 `code`、`message`、`data`，追踪标识位于 `X-Trace-ID` 响应头。当前解析原版英文 `list` 回复，模组或语言修改的格式需按实际输出适配；实际 GTNH/NAS 连接验收见 [部署说明](docs/deployment.md)。
+业务码与 HTTP 状态分别表示业务结果和 HTTP 结果。写入后超时、断线、协议异常或无法识别回复不会被当作明确失败，也不会自动重试；应先查询白名单，再决定下一次操作。
+
+错误正文仍为 `code`、`message`、`data`，追踪标识位于 `X-Trace-ID` 响应头。名单解析支持原版英文旧/新格式、颜色码和逗号或 `and` 分隔，模组或语言修改的格式需按实际输出适配。性能接口未来放在 `/api/v1/gtnh` 下；存档 `/save`、启动、停止和文件备份尚未实现。实际 GTNH/NAS 验收见 [部署说明](docs/deployment.md)。

@@ -12,11 +12,17 @@
 
 Flask-Smorest 默认 HTTP 错误处理器由应用统一处理器覆盖，保持 404、405、422 等错误的响应结构，并保留 `Allow` 等协议头。未处理异常交由 Flask 记录日志并转换为 500，响应不暴露异常详情。请求校验详情放在 `data.errors`。
 
-`GET /api/v1/openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构；`GET /api/v1/docs` 使用 Flask-Smorest 内置 Swagger UI 展示该文档，按 Blueprint 分组，支持查看参数、响应模型和在线调用，无需新增 Python 依赖或自建前端。`app.docs.enabled` 默认开启，关闭时应用工厂不注册整个文档 Blueprint，两个文档地址均返回 404，业务 Blueprint 仍正常注册。所有接口统一使用 `/api/v1`；`GET /api/v1/health` 报告进程存活，`GET /api/v1/gtnh/players` 查询在线玩家。旧的无版本地址不再保留。当前 HTTP 接口按用户要求公开，后续统一实现鉴权。
+`GET /api/v1/openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构；`GET /docs` 使用 Flask-Smorest 内置 Swagger UI 展示该文档，按 Blueprint 分组，支持查看参数、响应模型和在线调用，无需新增 Python 依赖或自建前端。`app.docs.enabled` 默认开启，关闭时应用工厂不注册 Swagger UI 和 OpenAPI 路由，两个文档地址均返回 404，业务 Blueprint 仍正常注册。业务接口统一使用 `/api/v1`，Swagger UI 页面独立使用根路径 `/docs`；`GET /api/v1/health` 报告进程存活，GTNH RCON 接口位于 `/api/v1/gtnh/rcon`。旧的无版本地址及 `/api/v1/gtnh/players` 不再保留。当前 HTTP 接口按用户要求公开，后续统一实现鉴权。
 
-GTNH Controller 调用 `gtnh_admin/service/rcon_service.py`，后者接收应用启动时加载的 `gtnh` 配置，使用 mctools 1.4.1 为每次请求创建独立 RCON 连接，登录后仅执行固定 `list` 命令，结束时关闭连接。服务层定义业务异常，Controller 分别映射业务码与 HTTP 状态；不自动重试，也不接受调用者传入地址、密码或命令。当前不使用数据库。
+GTNH Controller 调用 `gtnh_admin/service/rcon_service.py`，后者接收应用启动时加载的 `gtnh` 配置，复用连接与登录代码，使用 mctools 1.4.1 为每次请求创建独立连接并在结束时关闭，不共享长连接。`/status` 仅检测连接与登录，成功返回 `connected`、`authenticated` 和非负的 `elapsed_ms`，不发送游戏命令；`/list` 执行固定 `list`；`/whitelist` 与 `/whitelist/list` 执行相同的 `whitelist list`。当前不使用数据库。
 
-Service 将原版英文旧格式和新版格式解析为在线人数、人数上限、玩家名列表，兼容颜色码和换行；空列表必须有明确的零人数回复。未知文本、名单数量不符或非法用户名视为上游错误，不返回伪造的空列表。模组改变格式或语言时需根据实际回复新增解析与测试。RCON 协议没有 HTTP 请求头，因此不发送 X-Trace-ID 给 RCON 服务端。
+Service 解析原版英文旧格式和新版格式，兼容颜色码、换行、逗号及 `and` 分隔的名单。在线列表返回 `online_count`、`max_players`、`players`；白名单返回 `count`、`players`，旧回复中的 `seen` 是历史见过的玩家数，不是容量，也不能据此判断白名单是否开启。空列表必须有明确的零人数回复；未知文本、名单数量不符或重复/非法用户名返回上游错误。模组改变格式或语言时需根据实际回复新增解析与测试。RCON 协议没有 HTTP 请求头，因此不发送 X-Trace-ID 给 RCON 服务端。
+
+`/whitelist/add` 和 `/whitelist/remove` 按用户指定使用 GET，以 `player_name` 查询参数选择玩家，执行固定的白名单增删命令。Schema 和 Service 均限制用户名为 1 至 16 个英文字母、数字或下划线；Controller 拒绝未知查询参数，调用方不能传入目标、凭据或任意命令。成功数据为 `player_name`、`whitelisted` 和服务端成功回复 `response`；这不代表白名单开关状态。所有 RCON 响应带 `Cache-Control: no-store`，写端点明确拒绝 HEAD，避免其触发修改。
+
+服务层定义业务异常，由 Controller 分别映射业务码和 HTTP 状态。已知命令拒绝返回业务码 1006 / HTTP 502；写命令发出后超时、断线、协议异常或无法识别回复时，返回结果未知的业务码 1007 / HTTP 502。此时先通过白名单查询确认实际状态，再决定是否再次操作；所有命令均不自动重试。Service 的非法用户名异常映射业务码 1008 / HTTP 422，HTTP 参数校验仍使用标准 422 响应。原有 1001 至 1005 错误语义保持不变。
+
+GTNH 性能接口未来放在 `/api/v1/gtnh` 下，不属于 RCON 连接状态检查。当前没有存档 `/save` 接口，也未实现启动、停止或文件备份。
 
 日志入口为 `utils/log.py` 的原生 `log` 实例。应用工厂启动时配置控制台及可选文件 handler，并让 Flask `app.logger` 共享此实例。`utils/logger.py` 的格式化器注入请求 trace ID，因此未处理异常的日志和 API 错误响应头可以关联。无请求上下文的日志使用 `-`，不生成虚假的请求标识。
 

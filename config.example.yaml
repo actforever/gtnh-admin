@@ -8,7 +8,7 @@ app:
   # APP_PORT：HTTP 监听端口。
   port: 8000
   docs:
-    # APP_DOCS_ENABLED：开启接口文档，默认访问 http://127.0.0.1:8000/api/v1/docs。
+    # APP_DOCS_ENABLED：开启接口文档，默认访问 http://127.0.0.1:8000/docs。
     enabled: true
 
 gtnh:

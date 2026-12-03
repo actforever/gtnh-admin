@@ -1,4 +1,4 @@
-"""在线玩家查询的 OpenAPI 响应模型。"""
+"""RCON 接口的查询参数和 OpenAPI 响应模型。"""
 
 from marshmallow import Schema, fields, validate
 
@@ -25,3 +25,51 @@ class OnlinePlayersSchema(Schema):
 
 class OnlinePlayersResponseSchema(ApiResponseSchema):
     data = fields.Nested(OnlinePlayersSchema, required=True)
+
+
+class PlayerNameQuerySchema(Schema):
+    player_name = fields.String(
+        required=True,
+        validate=validate.Regexp(r"\A[A-Za-z0-9_]{1,16}\Z"),
+        metadata={"description": "玩家名，仅允许 1 至 16 位英文字母、数字或下划线"},
+    )
+
+
+class RconStatusSchema(Schema):
+    connected = fields.Boolean(required=True)
+    authenticated = fields.Boolean(required=True)
+    elapsed_ms = fields.Float(
+        required=True,
+        validate=validate.Range(min=0),
+        metadata={"description": "本次连接、认证及关闭的总耗时（毫秒）"},
+    )
+
+
+class RconStatusResponseSchema(ApiResponseSchema):
+    data = fields.Nested(RconStatusSchema, required=True)
+
+
+class WhitelistSchema(Schema):
+    count = fields.Integer(required=True, validate=validate.Range(min=0))
+    players = fields.List(
+        fields.String(validate=validate.Regexp(r"\A[A-Za-z0-9_]{1,16}\Z")),
+        required=True,
+    )
+
+
+class WhitelistResponseSchema(ApiResponseSchema):
+    data = fields.Nested(WhitelistSchema, required=True)
+
+
+class WhitelistChangeSchema(Schema):
+    player_name = fields.String(required=True)
+    whitelisted = fields.Boolean(
+        required=True, metadata={"description": "服务端回复所确认的白名单成员状态"}
+    )
+    response = fields.String(
+        required=True, metadata={"description": "服务端返回的原始成功回复"}
+    )
+
+
+class WhitelistChangeResponseSchema(ApiResponseSchema):
+    data = fields.Nested(WhitelistChangeSchema, required=True)

@@ -3,12 +3,12 @@
 from types import SimpleNamespace
 
 import pytest
-from mctools.errors import RCONAuthenticationError
+from mctools.errors import RCONAuthenticationError, RCONMalformedPacketError
 
 from common.http.schemas import ApiResponseSchema
 from gtnh_admin.service import rcon_service
 
-PLAYERS_URL = "/api/v1/gtnh/players"
+PLAYERS_URL = "/api/v1/gtnh/rcon/list"
 
 
 @pytest.fixture
@@ -156,6 +156,7 @@ def test_unconfigured_endpoint_keeps_health_available(
     response = configured_client.get(PLAYERS_URL)
     assert response.status_code == 503
     assert response.json["code"] == 1001
+    assert response.headers["Cache-Control"] == "no-store"
     assert response.json["data"] is None
     assert fake_rcon.instances == []
     assert configured_client.get("/api/v1/health").status_code == 200
@@ -189,6 +190,7 @@ def test_rcon_failures_are_translated_and_connection_closed(
     )
     assert response.status_code == status
     assert response.json["code"] == business_code
+    assert response.headers["Cache-Control"] == "no-store"
     assert response.json["data"] is None
     assert ApiResponseSchema().validate(response.json) == {}
     assert response.headers["X-Trace-ID"] == "failed-query"
@@ -230,3 +232,289 @@ def test_players_openapi_describes_public_payload_and_failures(client):
     for status in ("200", "502", "503", "504"):
         response = resolve(operation["responses"][status])
         assert "X-Trace-ID" in response["headers"]
+
+
+def test_legacy_players_route_is_removed(configured_client, fake_rcon):
+    assert configured_client.get("/api/v1/gtnh/players").status_code == 404
+    assert fake_rcon.instances == []
+
+
+def test_status_authenticates_without_sending_a_command(configured_client, fake_rcon):
+    response = configured_client.get("/api/v1/gtnh/rcon/status")
+    assert response.status_code == 200
+    assert response.json["code"] == 0
+    assert response.headers["Cache-Control"] == "no-store"
+    data = response.json["data"]
+    assert set(data) == {"connected", "authenticated", "elapsed_ms"}
+    assert data["connected"] is True
+    assert data["authenticated"] is True
+    assert isinstance(data["elapsed_ms"], float)
+    assert data["elapsed_ms"] >= 0
+    connection = fake_rcon.instances[0]
+    assert connection.passwords == ["private-rcon-password"]
+    assert connection.commands == []
+    assert connection.closed
+
+
+def test_status_rejected_login_is_not_reported_as_connected(
+    configured_client, fake_rcon
+):
+    fake_rcon.authenticated = False
+    response = configured_client.get("/api/v1/gtnh/rcon/status")
+    assert response.status_code == 502
+    assert response.json["code"] == 1002
+    assert response.json["data"] is None
+    assert fake_rcon.instances[0].commands == []
+    assert fake_rcon.instances[0].closed
+
+
+@pytest.mark.parametrize("suffix", ["whitelist", "whitelist/list"])
+@pytest.mark.parametrize(
+    ("output", "players"),
+    [
+        (
+            "There are 2 (out of 10 seen) whitelisted players:\nSteve, Alex",
+            ["Steve", "Alex"],
+        ),
+        (
+            "There are 2 (out of 10 seen) whitelisted players: Steve and Alex",
+            ["Steve", "Alex"],
+        ),
+        (
+            "There are 3 (out of 10 seen) whitelisted players: Steve, Alex and Bob",
+            ["Steve", "Alex", "Bob"],
+        ),
+        ("There are 0 (out of 10 seen) whitelisted players:\n", []),
+    ],
+)
+def test_whitelist_query_aliases_return_players(
+    configured_client, fake_rcon, suffix, output, players
+):
+    fake_rcon.response = output
+    response = configured_client.get(f"/api/v1/gtnh/rcon/{suffix}")
+    assert response.status_code == 200
+    assert response.json["code"] == 0
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json["data"] == {"count": len(players), "players": players}
+    assert fake_rcon.instances[0].commands == ["whitelist list"]
+    assert fake_rcon.instances[0].closed
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "Unsupported whitelist response",
+        "There are 2 (out of 10 seen) whitelisted players: Steve",
+        "There are 2 (out of 10 seen) whitelisted players: Steve, Steve",
+    ],
+)
+def test_invalid_whitelist_output_is_rejected(configured_client, fake_rcon, output):
+    fake_rcon.response = output
+    response = configured_client.get("/api/v1/gtnh/rcon/whitelist")
+    assert response.status_code == 502
+    assert response.json["code"] == 1005
+    assert fake_rcon.instances[0].closed
+
+
+@pytest.mark.parametrize(
+    ("action", "reply", "whitelisted"),
+    [
+        ("add", "Added Steve to the whitelist", True),
+        ("remove", "Removed Steve from the whitelist", False),
+    ],
+)
+def test_whitelist_write_executes_once_and_returns_server_reply(
+    configured_client, fake_rcon, action, reply, whitelisted
+):
+    fake_rcon.response = reply
+    response = configured_client.get(
+        f"/api/v1/gtnh/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
+    )
+    assert response.status_code == 200
+    assert response.json["code"] == 0
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json["data"] == {
+        "player_name": "Steve",
+        "whitelisted": whitelisted,
+        "response": reply,
+    }
+    assert len(fake_rcon.instances) == 1
+    assert fake_rcon.instances[0].commands == [f"whitelist {action} Steve"]
+    assert fake_rcon.instances[0].closed
+
+
+@pytest.mark.parametrize("action", ["add", "remove"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        {},
+        {"player_name": ""},
+        {"player_name": "invalid-name"},
+        {"player_name": "PlayerNameTooLong123"},
+        {"player_name": "Steve\nstop"},
+        {"player_name": "玩家"},
+        {"player_name": "Steve", "command": "stop"},
+    ],
+)
+def test_whitelist_write_rejects_invalid_query_before_connecting(
+    configured_client, fake_rcon, action, query
+):
+    response = configured_client.get(
+        f"/api/v1/gtnh/rcon/whitelist/{action}", query_string=query
+    )
+    assert response.status_code == 422
+    assert response.headers["Cache-Control"] == "no-store"
+    assert fake_rcon.instances == []
+
+
+@pytest.mark.parametrize("action", ["add", "remove"])
+@pytest.mark.parametrize("method", ["HEAD", "POST"])
+def test_whitelist_writes_reject_other_http_methods_without_connecting(
+    configured_client, fake_rcon, action, method
+):
+    response = configured_client.open(
+        f"/api/v1/gtnh/rcon/whitelist/{action}?player_name=Steve", method=method
+    )
+    assert response.status_code == 405
+    assert response.headers["Cache-Control"] == "no-store"
+    assert fake_rcon.instances == []
+
+
+@pytest.mark.parametrize("action", ["add", "remove"])
+def test_whitelist_write_login_failure_never_sends_command(
+    configured_client, fake_rcon, action
+):
+    fake_rcon.authenticated = False
+    response = configured_client.get(
+        f"/api/v1/gtnh/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
+    )
+    assert response.status_code == 502
+    assert response.json["code"] == 1002
+    assert response.headers["Cache-Control"] == "no-store"
+    assert len(fake_rcon.instances) == 1
+    assert fake_rcon.instances[0].commands == []
+    assert fake_rcon.instances[0].closed
+
+
+@pytest.mark.parametrize(
+    "exception",
+    [
+        TimeoutError("private upstream detail"),
+        ConnectionResetError("private upstream detail"),
+        RCONMalformedPacketError("private upstream detail"),
+    ],
+)
+@pytest.mark.parametrize("action", ["add", "remove"])
+def test_whitelist_write_transport_failure_has_unknown_result_and_no_retry(
+    configured_client, fake_rcon, action, exception
+):
+    fake_rcon.failure = ("command", exception)
+    response = configured_client.get(
+        f"/api/v1/gtnh/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
+    )
+    assert response.status_code == 502
+    assert response.json["code"] == 1007
+    assert response.json["data"] is None
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "private upstream detail" not in response.get_data(as_text=True)
+    assert len(fake_rcon.instances) == 1
+    assert fake_rcon.instances[0].commands == [f"whitelist {action} Steve"]
+    assert fake_rcon.instances[0].closed
+
+
+@pytest.mark.parametrize(
+    ("action", "reply"),
+    [
+        ("add", "Could not add Steve to the whitelist"),
+        ("remove", "Could not remove Steve from the whitelist"),
+    ],
+)
+def test_whitelist_explicit_rejection_is_distinct_from_unknown_result(
+    configured_client, fake_rcon, action, reply
+):
+    fake_rcon.response = reply
+    response = configured_client.get(
+        f"/api/v1/gtnh/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
+    )
+    assert response.status_code == 502
+    assert response.json["code"] == 1006
+    assert len(fake_rcon.instances) == 1
+    assert fake_rcon.instances[0].commands == [f"whitelist {action} Steve"]
+    assert fake_rcon.instances[0].closed
+
+
+@pytest.mark.parametrize(
+    "reply", ["", "private unsupported server response", "Added Alex to the whitelist"]
+)
+def test_unrecognized_whitelist_write_reply_is_uncertain(
+    configured_client, fake_rcon, reply
+):
+    fake_rcon.response = reply
+    response = configured_client.get(
+        "/api/v1/gtnh/rcon/whitelist/add", query_string={"player_name": "Steve"}
+    )
+    assert response.status_code == 502
+    assert response.json["code"] == 1007
+    assert response.json["data"] is None
+    assert len(fake_rcon.instances) == 1
+    assert fake_rcon.instances[0].commands == ["whitelist add Steve"]
+    assert fake_rcon.instances[0].closed
+
+
+@pytest.mark.parametrize(
+    "function_name", ["add_whitelist_player", "remove_whitelist_player"]
+)
+@pytest.mark.parametrize("player_name", ["Steve;stop", "Steve\n", None, 123])
+def test_service_rejects_invalid_player_names_before_connecting(
+    settings, fake_rcon, function_name, player_name
+):
+    operation = getattr(rcon_service, function_name)
+    with pytest.raises(rcon_service.RconInvalidPlayerError):
+        operation(settings, player_name)
+    assert fake_rcon.instances == []
+
+
+def test_rcon_openapi_lists_status_and_whitelist_queries(client):
+    spec = client.get("/api/v1/openapi.json").get_json()
+    assert "/api/v1/gtnh/players" not in spec["paths"]
+    paths = {
+        f"/api/v1/gtnh/rcon/{suffix}"
+        for suffix in (
+            "list",
+            "status",
+            "whitelist",
+            "whitelist/list",
+            "whitelist/add",
+            "whitelist/remove",
+        )
+    }
+    assert paths <= set(spec["paths"])
+    for path in paths:
+        assert "get" in spec["paths"][path]
+        trace_parameter = next(
+            entry
+            for entry in spec["paths"][path]["parameters"]
+            if entry["in"] == "header" and entry["name"] == "X-Trace-ID"
+        )
+        assert trace_parameter["schema"]["type"] == "string"
+        assert not trace_parameter.get("required", False)
+    for action in ("add", "remove"):
+        operation = spec["paths"][f"/api/v1/gtnh/rcon/whitelist/{action}"]["get"]
+        player_parameter = next(
+            entry
+            for entry in operation["parameters"]
+            if entry["in"] == "query" and entry["name"] == "player_name"
+        )
+        assert player_parameter["required"]
+        assert player_parameter["schema"]["type"] == "string"
+        assert "422" in operation["responses"]
+        assert "502" in operation["responses"]
+
+
+@pytest.mark.parametrize("action", ["add", "remove"])
+def test_whitelist_options_does_not_execute_write(configured_client, fake_rcon, action):
+    response = configured_client.open(
+        f"/api/v1/gtnh/rcon/whitelist/{action}?player_name=Steve", method="OPTIONS"
+    )
+    assert response.status_code == 200
+    assert fake_rcon.instances == []

@@ -9,7 +9,7 @@ docker build -f docker/Dockerfile -t redstinger:local .
 docker run -d --name redstinger --restart unless-stopped -p 8000:8000 redstinger:local
 ```
 
-默认访问 `http://<NAS地址>:8000/api/v1/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。接口文档默认开启，交互式页面位于 `/api/v1/docs`，原始 OpenAPI 位于 `/api/v1/openapi.json`；设置 `app.docs.enabled: false` 或 `APP_DOCS_ENABLED=false` 并重启后关闭两者，不影响业务接口和健康探针。
+默认访问 `http://<NAS地址>:8000/api/v1/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。接口文档默认开启，交互式页面位于 `/docs`，原始 OpenAPI 位于 `/api/v1/openapi.json`；设置 `app.docs.enabled: false` 或 `APP_DOCS_ENABLED=false` 并重启后关闭两者，不影响业务接口和健康探针。
 
 配置优先级是环境变量 > `/app/config.yaml`。镜像仅将仓库的 `config.example.yaml` 复制为默认配置，不包含开发机真实 `config.yaml`；默认预设 `APP_HOST=0.0.0.0`。自定义名称和端口可改用下面的启动命令：
 
@@ -56,7 +56,7 @@ docker stop redstinger
 docker rm redstinger
 ```
 
-停止时 Docker 将信号发送给 Gunicorn；容器不保存业务数据。当前 GTNH 接口仅查询在线玩家，后续引入写操作或 Redis 时补充持久化及隔离验收方案。
+停止时 Docker 将信号发送给 Gunicorn；后端容器不保存业务数据，白名单增删由 GTNH 服务端执行和保存。后续引入进程控制、文件备份或 Redis 时补充持久化及隔离验收方案。
 
 ## 验证范围
 
@@ -72,8 +72,16 @@ docker rm redstinger
 
 部署时使用真实配置的只读挂载或 `--env-file` 提供 `GTNH_RCON_HOST`、`GTNH_RCON_PORT`、`GTNH_RCON_PASSWORD`、`GTNH_RCON_TIMEOUT`，不要把密码写入镜像。Docker 桥接网络下的 `127.0.0.1` 指向后端容器自身，需要配置容器实际可访问的 GTNH 服务地址；当前 mctools RCON 客户端使用 IPv4 socket。
 
-启动 HTTP 服务不会连接 GTNH。先访问 `/api/v1/health`，再请求 `GET /api/v1/gtnh/players`，检查返回人数和玩家名是否与 GTNH 控制台的 `list` 一致，并验证无人在线时返回空数组。未配置密码、连接失败和错误密码应分别返回文档中的业务错误，健康检查仍成功。
+启动 HTTP 服务不会连接 GTNH。部署验收按以下顺序进行：
 
-当前 HTTP 接口按用户要求公开；RCON 密码仅用于后端连接，不是 HTTP 鉴权凭据。RCON 不提供传输加密，部署时限定在可信内网。RCON 只能操作正在运行的服务端，启动进程、备份文件不在本接口范围。
+1. 请求 `/api/v1/health` 确认 HTTP 服务存活，再请求 `GET /api/v1/gtnh/rcon/status`，确认 `connected` 和 `authenticated` 为 `true`、`elapsed_ms` 非负；此接口不发送游戏命令。
+2. 请求 `GET /api/v1/gtnh/rcon/list`，对照服务端控制台 `list` 的在线人数、人数上限和名字，验证无人在线时返回空数组。
+3. 请求 `GET /api/v1/gtnh/rcon/whitelist` 和 `GET /api/v1/gtnh/rcon/whitelist/list`，确认两个接口与控制台 `whitelist list` 返回相同的 `count`、`players`；不以此推断白名单开关状态。
+4. 在隔离服务端使用专用测试玩家，调用 `GET /api/v1/gtnh/rcon/whitelist/add?player_name=RconTestPlayer`，查询确认后，再调用相应的 `/whitelist/remove` 并再次查询，检查服务端成功回复和实际名单。测试玩家名须是 1 至 16 个英文字母、数字或下划线。
+5. 验证未配置密码、错误密码和连接失败均返回对应业务错误，健康检查仍正常；非法或未知查询参数返回 422，写端点 HEAD 返回 405 且不修改名单，RCON 响应均带 `Cache-Control: no-store`。
 
-本轮仅完成 Windows 本地模拟测试，实际 RCON 端口连通性、模组回复格式及 Linux/NAS 容器连接仍需在部署环境验证。
+白名单增删按当前约定使用 GET，访问 URL 就会触发修改；客户端和代理不得对这些地址预取或自动重试。收到业务码 1006 表示服务端明确拒绝命令；收到 1007 表示写入结果未知，应先通过白名单查询确认实际状态，再决定是否再次操作。连接断开或超时不证明命令未生效。
+
+当前 HTTP 接口按用户要求公开；RCON 密码仅用于后端连接，不是 HTTP 鉴权凭据。RCON 不提供传输加密，部署时限定在可信内网。RCON 只能操作正在运行的服务端，当前没有存档 `/save`、启动进程、备份文件或性能监控接口。
+
+Windows 本地验证使用模拟客户端和 Flask test client；实际 RCON 端口连通性、模组回复格式、白名单修改及 Linux/NAS 容器连接仍需由用户在部署环境验收。

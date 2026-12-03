@@ -21,8 +21,14 @@ uv run ruff format --check .
 
 配置测试从 `config.example.yaml` 生成临时文件并隔离 APP_*、GTNH_* 环境变量，不依赖本机真实 `config.yaml`。覆盖文件定位、安全加载、字段校验、环境变量优先级和局部回退、Flask 名称/OpenAPI 标题、本地入口、Gunicorn 绑定及健康探针端口。启动和探针测试替换 Flask.run、HTTPConnection，不实际监听网络或执行 Docker。
 
-GTNH 配置测试覆盖四个字段的默认值、环境变量覆盖、端口与超时校验、空密码禁用连接，以及兼容旧配置。RCON 测试替换客户端，覆盖连接参数、认证、固定 list 命令、连接关闭、旧/新英文回复、颜色码、零人数、人数不符、重复/非法名字和不同网络错误；不连接真实 GTNH。接口测试验证公开访问、业务码与 HTTP 状态分别映射、OpenAPI 和 trace 头。
+GTNH 配置测试覆盖四个字段的默认值、环境变量覆盖、端口与超时校验、空密码禁用连接，以及兼容旧配置。RCON 测试替换客户端，覆盖配置传参、认证、连接关闭，以及 `/status` 只连接登录而不发送命令；不连接真实 GTNH。
 
-路由迁移测试验证健康检查、OpenAPI 和 GTNH 接口使用 `/api/v1`，旧的 `/health`、`/openapi.json` 返回 404，容器探针请求新路径。
+名单测试覆盖固定 `list`、`whitelist list` 命令，旧/新英文格式、颜色码、换行、逗号与 `and` 分隔、零人数、人数不符及重复/非法名字。白名单旧标题的 `seen` 不映射为人数上限或开关状态；未知回复返回错误。
 
-文档开关测试覆盖 `app.docs.enabled` 缺省兼容、嵌套结构与布尔类型校验、`APP_DOCS_ENABLED` 双向覆盖及无效值拒绝；验证关闭后文档路由返回 404，而健康检查和 GTNH 路由仍可用。
+白名单写操作测试覆盖固定命令拼接、Service 用户名校验、成功回复、已知拒绝、写入后超时/断线/协议异常及未知回复，不自动重试。结果未知使用业务码 1007，调用方须查询白名单后再决定是否操作；本地模拟测试不证明真实服务端已修改白名单。
+
+接口测试覆盖 `/api/v1/gtnh/rcon` 下的 `/status`、`/list`、`/whitelist`、`/whitelist/list`、`/whitelist/add`、`/whitelist/remove`；验证两个白名单查询地址等价、公开访问、业务码与 HTTP 状态分别映射、OpenAPI、trace 头和 `Cache-Control: no-store`。参数缺失、非法用户名或未知参数应在执行命令前被拒绝；写端点的 HEAD 返回 405 且没有副作用。
+
+路由迁移测试验证健康检查、OpenAPI 和 GTNH 接口使用 `/api/v1`，旧的 `/health`、`/openapi.json`、`/api/v1/gtnh/players` 返回 404，容器探针请求新路径。
+
+文档开关测试覆盖 `app.docs.enabled` 缺省兼容、嵌套结构与布尔类型校验、`APP_DOCS_ENABLED` 双向覆盖及无效值拒绝；验证 Swagger UI 位于根路径 `/docs`、旧 `/api/v1/docs` 返回 404；关闭文档后 `/docs` 和 `/api/v1/openapi.json` 均返回 404，而健康检查和 GTNH 路由仍可用。

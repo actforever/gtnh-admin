@@ -1,28 +1,28 @@
-"""通过配置的 RCON 连接查询在线玩家，不依赖 Flask。"""
+"""执行限定的 RCON 命令并解析结果，不依赖 Flask。"""
 
 import re
 import struct
+from contextlib import contextmanager
+from time import perf_counter
 
 from mctools import RCONClient
-from mctools.errors import (
-    ProtocolError,
-    RCONCommunicationError,
-    RCONError,
-)
-from mctools.errors import (
-    RCONAuthenticationError as ClientAuthenticationError,
-)
+from mctools.errors import ProtocolError, RCONCommunicationError, RCONError
+from mctools.errors import RCONAuthenticationError as ClientAuthenticationError
 
 _LIST_PATTERN = re.compile(
     r"There are (?P<online>[0-9]{1,10})(?:/| of a max of )"
     r"(?P<maximum>[0-9]{1,10}) players online:\s*(?P<players>.*)"
+)
+_WHITELIST_PATTERN = re.compile(
+    r"There are (?P<count>[0-9]{1,10})"
+    r"(?: \(out of [0-9]{1,10} seen\))? whitelisted players:\s*(?P<players>.*)"
 )
 _PLAYER_PATTERN = re.compile(r"[A-Za-z0-9_]{1,16}")
 _COLOR_PATTERN = re.compile(r"§[0-9a-fk-or]", re.IGNORECASE)
 
 
 class RconServiceError(Exception):
-    """RCON 查询业务异常。"""
+    """RCON 业务异常。"""
 
 
 class RconNotConfiguredError(RconServiceError):
@@ -42,39 +42,25 @@ class RconTimeoutError(RconServiceError):
 
 
 class RconResponseError(RconServiceError):
-    """服务端回复无法解析为完整玩家列表。"""
+    """服务端回复格式无效。"""
 
 
-def _parse_players(response: str) -> dict:
-    """解析原版英文 list 回复；格式不符时不能冒充空列表。"""
-    if not isinstance(response, str):
-        raise RconResponseError("RCON 玩家列表格式无法识别")
-    text = " ".join(_COLOR_PATTERN.sub("", response).split())
-    match = _LIST_PATTERN.fullmatch(text)
-    if match is None:
-        raise RconResponseError("RCON 玩家列表格式无法识别")
-
-    online_count = int(match["online"])
-    names = match["players"].strip()
-    players = [name.strip() for name in names.split(",")] if names else []
-    if (
-        len(players) != online_count
-        or any(_PLAYER_PATTERN.fullmatch(name) is None for name in players)
-        or len({name.casefold() for name in players}) != len(players)
-    ):
-        raise RconResponseError("RCON 玩家列表人数或名称无效")
-    return {
-        "online_count": online_count,
-        "max_players": int(match["maximum"]),
-        "players": players,
-    }
+class RconCommandRejectedError(RconServiceError):
+    """服务端明确拒绝白名单修改。"""
 
 
-def get_online_players(settings: dict) -> dict:
-    """每次查询独立连接并执行固定的 list 命令，不自动重试。"""
+class RconWriteUncertainError(RconServiceError):
+    """写命令已尝试发送，但不能确定服务端是否完成修改。"""
+
+
+class RconInvalidPlayerError(RconServiceError):
+    """玩家名不符合命令参数约束。"""
+
+
+@contextmanager
+def _connection(settings: dict):
     if not settings.get("rcon_password"):
         raise RconNotConfiguredError("尚未配置 RCON 密码")
-
     try:
         with RCONClient(
             settings["rcon_host"],
@@ -84,9 +70,9 @@ def get_online_players(settings: dict) -> dict:
         ) as client:
             if not client.login(settings["rcon_password"]):
                 raise RconAuthenticationError("RCON 认证失败")
-            response = client.command("list")
+            yield client
     except TimeoutError as exc:
-        raise RconTimeoutError("RCON 查询超时") from exc
+        raise RconTimeoutError("RCON 操作超时") from exc
     except ClientAuthenticationError as exc:
         raise RconAuthenticationError("RCON 认证失败") from exc
     except (OSError, ProtocolError, RCONCommunicationError) as exc:
@@ -94,4 +80,126 @@ def get_online_players(settings: dict) -> dict:
     except (RCONError, UnicodeError, struct.error) as exc:
         raise RconResponseError("RCON 服务端返回了无效数据") from exc
 
+
+def _normalized_text(response: str) -> str:
+    if not isinstance(response, str):
+        raise RconResponseError("RCON 回复不是文本")
+    return " ".join(_COLOR_PATTERN.sub("", response).split())
+
+
+def _parse_names(text: str, count: int) -> list[str]:
+    # 1.7.10 的 whitelist list 使用 joinNiceString，末尾分隔符为 and。
+    players = re.split(r",\s*|\s+and\s+", text.strip()) if text.strip() else []
+    players = [name.strip() for name in players]
+    if (
+        len(players) != count
+        or any(_PLAYER_PATTERN.fullmatch(name) is None for name in players)
+        or len({name.casefold() for name in players}) != len(players)
+    ):
+        raise RconResponseError("RCON 名单人数或名称无效")
+    return players
+
+
+def _parse_players(response: str) -> dict:
+    match = _LIST_PATTERN.fullmatch(_normalized_text(response))
+    if match is None:
+        raise RconResponseError("RCON 玩家列表格式无法识别")
+    online_count = int(match["online"])
+    return {
+        "online_count": online_count,
+        "max_players": int(match["maximum"]),
+        "players": _parse_names(match["players"], online_count),
+    }
+
+
+def get_online_players(settings: dict) -> dict:
+    """每次查询独立连接并执行固定的 list 命令，不自动重试。"""
+    with _connection(settings) as client:
+        response = client.command("list")
     return _parse_players(response)
+
+
+def get_rcon_status(settings: dict) -> dict:
+    """检测本次连接和认证，结束后关闭连接，不判断服务端进程状态。"""
+    start = perf_counter()
+    with _connection(settings):
+        pass
+    return {
+        "connected": True,
+        "authenticated": True,
+        "elapsed_ms": round((perf_counter() - start) * 1000, 3),
+    }
+
+
+def get_whitelist(settings: dict) -> dict:
+    """查询白名单成员；名单本身不表明白名单开关是否开启。"""
+    with _connection(settings) as client:
+        response = client.command("whitelist list")
+    text = _normalized_text(response)
+    if text.rstrip(".") == "There are no whitelisted players":
+        return {"count": 0, "players": []}
+    match = _WHITELIST_PATTERN.fullmatch(text)
+    if match is None:
+        raise RconResponseError("RCON 白名单格式无法识别")
+    count = int(match["count"])
+    return {"count": count, "players": _parse_names(match["players"], count)}
+
+
+def _change_whitelist(settings: dict, player_name: str, *, add: bool) -> dict:
+    if (
+        not isinstance(player_name, str)
+        or _PLAYER_PATTERN.fullmatch(player_name) is None
+    ):
+        raise RconInvalidPlayerError("玩家名须为 1 至 16 位英文字母、数字或下划线")
+    action = "add" if add else "remove"
+    command_started = False
+    try:
+        with _connection(settings) as client:
+            command_started = True
+            response = client.command(f"whitelist {action} {player_name}")
+    except RconServiceError as exc:
+        if command_started:
+            raise RconWriteUncertainError(
+                "白名单修改结果未知，请先查询名单确认"
+            ) from exc
+        raise
+
+    try:
+        text = _normalized_text(response).removesuffix(".")
+    except RconResponseError as exc:
+        raise RconWriteUncertainError("白名单修改结果未知，请先查询名单确认") from exc
+
+    verb, preposition = ("Added", "to") if add else ("Removed", "from")
+    success = re.fullmatch(
+        rf"{verb} (?P<name>[A-Za-z0-9_]{{1,16}}) {preposition} the whitelist", text
+    )
+    if success and success["name"].casefold() == player_name.casefold():
+        return {
+            "player_name": success["name"],
+            "whitelisted": add,
+            "response": response,
+        }
+
+    rejected = re.fullmatch(
+        rf"Could not {action} (?P<name>[A-Za-z0-9_]{{1,16}})"
+        rf" {preposition} the whitelist",
+        text,
+    )
+    if (rejected and rejected["name"].casefold() == player_name.casefold()) or text in {
+        "You do not have permission to use this command",
+        "Unknown command. Try /help for a list of commands",
+        "Player is already whitelisted",
+        "Player is not whitelisted",
+    }:
+        raise RconCommandRejectedError("服务端拒绝白名单修改")
+    raise RconWriteUncertainError("无法识别修改回复，请先查询白名单确认结果")
+
+
+def add_whitelist_player(settings: dict, player_name: str) -> dict:
+    """执行一次 whitelist add，不自动重试或宣称新增了已有成员。"""
+    return _change_whitelist(settings, player_name, add=True)
+
+
+def remove_whitelist_player(settings: dict, player_name: str) -> dict:
+    """执行一次 whitelist remove，不自动重试。"""
+    return _change_whitelist(settings, player_name, add=False)

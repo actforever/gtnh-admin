@@ -4,7 +4,7 @@
 
 - redstinger 是独立 HTTP 后端，采用 Python 3.13、uv、Flask、Flask-Smorest、Marshmallow。
 - 新功能按需增加到 `src/` 下的独立模块。MCP 和 AstrBot 协议适配属于其他项目。
-- 已实现健康检查、共享响应工具及 `gtnh_admin` 的 RCON 在线玩家查询；通用 `clients`、Redis 缓存仍为占位，GTNH 启停、备份和白名单管理尚未实现。
+- 已实现健康检查、共享响应工具及 `gtnh_admin` 的 RCON 连接检测、在线玩家查询、白名单查询和增删；通用 `clients`、Redis 缓存仍为占位，GTNH 启停、存档、备份和性能监控尚未实现。
 - 不引入未使用的数据库、Redis 依赖或业务抽象。架构、命令、配置改变时同步更新 README、本文及相关文档。
 
 ## 模块与 MVC
@@ -63,10 +63,14 @@ Co-authored-by: Codex <codex@openai.com>
 - 只暂存本次工作相关文件，不覆盖或提交用户已有修改。
 
 
-## GTNH 在线查询
+## GTNH RCON 接口
 
 - 文档开关为嵌套配置 `app.docs.enabled`，环境变量为 `APP_DOCS_ENABLED`，默认开启；关闭时同时停用 Swagger UI 和 OpenAPI JSON，业务接口和健康探针不受影响，修改后需重启。
-- 所有 Blueprint 在应用工厂统一添加 `/api/v1` 前缀，健康检查为 `/api/v1/health`，OpenAPI 为 `/api/v1/openapi.json`，Swagger UI 为 `/api/v1/docs`；界面由现有 Schema 与 Blueprint 自动生成，端点 docstring 提供摘要，不另外维护接口列表；变更路径时同步健康探针、文档和测试。
-- `GET /api/v1/gtnh/players` 调用 `gtnh_admin/service/rcon_service.py`，通过 mctools 执行固定 `list`；连接设置来自已加载的 `gtnh` 配置，不接受调用者指定目标、凭据或命令。
-- 每次请求独立连接并关闭，无自动重试；RCON 密码为空返回业务码 1001 / HTTP 503，不阻止 HTTP 健康检查。服务端登录失败是上游错误，与未来的 HTTP 调用者鉴权无关。
-- 玩家查询返回 `online_count`、`max_players`、`players`，解析失败或人数不一致返回错误，不静默当作空列表；新增回复格式需有真实样本依据和测试。不得记录密码或原始敏感异常。
+- 业务 Blueprint 在应用工厂统一添加 `/api/v1` 前缀，健康检查为 `/api/v1/health`，OpenAPI 为 `/api/v1/openapi.json`，Swagger UI 独立使用根路径 `/docs`；界面由现有 Schema 与 Blueprint 自动生成，端点 docstring 提供摘要；变更路径时同步健康探针、文档和测试。
+- RCON 接口集中在 `/api/v1/gtnh/rcon`：`GET /status` 只连接登录，`GET /list` 查询在线玩家，`GET /whitelist` 与 `GET /whitelist/list` 查询同一白名单，`GET /whitelist/add`、`GET /whitelist/remove` 以 `player_name` 参数增删。旧 `/api/v1/gtnh/players` 不保留。
+- Service 位于 `gtnh_admin/service/rcon_service.py`，统一复用连接逻辑，每个请求独立连接并关闭；只执行上述固定命令，不接受调用者指定目标、凭据或命令，所有操作都不自动重试。
+- 按用户要求，白名单写操作使用 GET；明确拒绝写端点 HEAD，返回 405 且不发送命令。全部 RCON 响应必须带 `Cache-Control: no-store`。HTTP 参数和 Service 都校验玩家名为 1 至 16 个英文字母、数字或下划线，拒绝未知查询参数。
+- RCON 密码为空返回业务码 1001 / HTTP 503，不阻止 HTTP 健康检查。服务端登录失败是上游错误，与未来的 HTTP 调用者鉴权无关。
+- 在线玩家返回 `online_count`、`max_players`、`players`；白名单返回 `count`、`players`，旧标题的 `seen` 不作人数上限，不推断白名单开关状态。解析失败、人数不一致、重复或非法名字返回错误，不静默当作空列表；新增回复格式须有样本依据和测试。
+- 已知命令拒绝为业务码 1006 / HTTP 502；写命令发出后超时、断线、协议错误或未知回复为业务码 1007 / HTTP 502，不能宣称写入失败，需提示先查名单再决定。Service 用户名错误为业务码 1008 / HTTP 422。不得记录密码或原始敏感异常。
+- `/status` 成功只表示连接和登录完成，返回非负 `elapsed_ms`；不是性能监控。未来性能接口放在 `/api/v1/gtnh` 下，当前不实现存档 `/save`、进程启停或文件备份。

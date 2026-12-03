@@ -25,7 +25,7 @@ def test_health_and_request_trace_ids(client):
 
 
 def test_legacy_urls_are_not_registered(client):
-    for path in ("/health", "/openapi.json"):
+    for path in ("/health", "/openapi.json", "/api/v1/docs"):
         response = client.get(path)
         assert response.status_code == 404
         assert ApiResponseSchema().validate(response.get_json()) == {}
@@ -125,13 +125,13 @@ def test_unexpected_error_does_not_expose_details(app, monkeypatch):
 
 
 def test_enabled_documentation_exposes_ui_and_api_schema(client):
-    response = client.get("/api/v1/docs")
+    response = client.get("/docs")
     assert response.status_code == 200
     assert response.mimetype == "text/html"
     assert "/api/v1/openapi.json" in response.get_data(as_text=True)
     spec_response = client.get("/api/v1/openapi.json")
     assert spec_response.status_code == 200
-    assert {"/api/v1/health", "/api/v1/gtnh/players"} <= set(
+    assert {"/api/v1/health", "/api/v1/gtnh/rcon/list"} <= set(
         spec_response.get_json()["paths"]
     )
 
@@ -139,11 +139,11 @@ def test_enabled_documentation_exposes_ui_and_api_schema(client):
 def test_disabled_documentation_keeps_api_routes_available(monkeypatch):
     monkeypatch.setenv("APP_DOCS_ENABLED", "false")
     client = create_app().test_client()
-    for path in ("/api/v1/docs", "/api/v1/openapi.json"):
+    for path in ("/docs", "/api/v1/openapi.json"):
         response = client.get(path)
         assert response.status_code == 404
         assert ApiResponseSchema().validate(response.get_json()) == {}
     assert client.get("/api/v1/health").status_code == 200
-    players = client.get("/api/v1/gtnh/players")
+    players = client.get("/api/v1/gtnh/rcon/list")
     assert players.status_code == 503
     assert players.get_json()["code"] == 1001
