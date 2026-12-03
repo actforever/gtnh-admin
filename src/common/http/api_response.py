@@ -1,9 +1,19 @@
-"""统一 API 响应结构。"""
+"""统一 API 响应结构和业务响应码。
+
+正文中的 code 表示业务结果，通用业务码在本模块集中定义。
+HTTP 状态码通过 fail 的 http 参数单独设置，使用标准库 HTTPStatus 表达。
+业务成功码为 0，对应的 HTTP 状态仍为 200；两者无需使用相同数值。
+"""
 
 from datetime import date, datetime
+from http import HTTPStatus
 from typing import Any
 
 from flask import Response, jsonify
+
+CODE_SUCCESS = 0
+CODE_BAD_REQUEST = 400
+CODE_UNAUTHENTICATED = 401
 
 
 def _json_safe(value: Any) -> Any:
@@ -24,7 +34,9 @@ def error(code: int, message: str, data: dict | None = None) -> dict:
     }
 
 
-def ok(data: dict | None = None, code: int = 0, message: str = "ok") -> Response:
+def ok(
+    data: dict | None = None, code: int = CODE_SUCCESS, message: str = "ok"
+) -> Response:
     return jsonify(
         {
             "code": code,
@@ -35,13 +47,18 @@ def ok(data: dict | None = None, code: int = 0, message: str = "ok") -> Response
 
 
 def fail(
-    message: str, code: int = 400, http: int = 400, data: dict | None = None
+    message: str,
+    code: int = CODE_BAD_REQUEST,
+    http: int = HTTPStatus.BAD_REQUEST,
+    data: dict | None = None,
 ) -> tuple[Response, int]:
     return jsonify(error(code, message, data)), http
 
 
 def unauthenticated() -> tuple[Response, int]:
-    return fail("未认证或凭据无效", code=401, http=401)
+    return fail(
+        "未认证或凭据无效", code=CODE_UNAUTHENTICATED, http=HTTPStatus.UNAUTHORIZED
+    )
 
 
 def page(items: list, page_number: int, size: int, total: int) -> Response:
