@@ -4,7 +4,7 @@
 
 - redstinger 是独立 HTTP 后端，采用 Python 3.13、uv、Flask、Flask-Smorest、Marshmallow。
 - 新功能按需增加到 `src/` 下的独立模块。MCP 和 AstrBot 协议适配属于其他项目。
-- 初始化仅实现健康检查和共享响应工具。GTNH 管理、第三方客户端、Redis 缓存暂为预留模块；不要把占位声明成已实现功能。
+- 初始化仅实现健康检查和共享响应工具。GTNH 管理模块 `gtnh_admin`、第三方客户端、Redis 缓存暂为预留模块；不要把占位声明成已实现功能。
 - 不引入未使用的数据库、Redis 依赖或业务抽象。架构、命令、配置改变时同步更新 README、本文及相关文档。
 
 ## 模块与 MVC

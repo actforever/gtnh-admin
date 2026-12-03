@@ -8,7 +8,7 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 
 | 模块 | 用途 | 初始化范围 |
 | --- | --- | --- |
-| `gtnh_management` | 管理 GTNH 服务端：启动、停止、备份、查询状态、添加白名单等 | 预留模块，后续逐项实现 |
+| `gtnh_admin` | 管理 GTNH 服务端：启动、停止、备份、查询状态、添加白名单等 | 预留模块，后续逐项实现 |
 | `health_check` | 提供 HTTP 健康检查 | 实现 `GET /health` |
 | `utils` | 全项目共用工具 | 请求 trace ID 与日志器 |
 | `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 |
@@ -34,7 +34,7 @@ redstinger/
 │   │   ├── schemas.py            # Marshmallow 请求/响应模型
 │   │   ├── service.py            # Service：业务逻辑与业务异常
 │   │   └── model.py              # Model：数据库实体；当前无实体
-│   ├── gtnh_management/          # GTNH 功能模块，待实现
+│   ├── gtnh_admin/               # GTNH 功能模块，待实现
 │   ├── common/
 │   │   ├── http/
 │   │   │   ├── schemas.py        # ApiResponseSchema
