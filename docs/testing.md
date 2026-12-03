@@ -11,7 +11,7 @@ uv run ruff format --check .
 
 测试使用 Flask test client，覆盖健康检查、缺省追踪 ID、上游头透传、无效值回退、日志与响应头一致性及正文无追踪字段、OpenAPI 响应定义、404/405、请求校验 422、500 隐藏异常详情，以及共享响应的日期转换与分页结构。不依赖 GTNH、AstrBot、数据库、Redis 或 Docker。
 
-启动验证：`uv run python src/app.py`，然后访问 `http://127.0.0.1:8000/api/v1/health`。
+启动验证：`uv run python src/app.py`，入口先执行 gevent monkey patch，再启动 WSGIServer；访问 `http://127.0.0.1:8000/api/v1/health`。
 
 本地测试不代表 Linux 镜像已构建，也不代表真实 GTNH 管理验收完成。容器构建、启动和停止在 Linux/NAS 完成。后续引入破坏性操作时，必须在隔离服务端和真实备份上补充失败恢复与集成测试。
 
@@ -19,7 +19,7 @@ uv run ruff format --check .
 
 日志测试覆盖默认控制台、配置目录后的文件分级、字典与惰性格式化、异常堆栈、trace ID 一致性、重复初始化及无效配置。文件操作仅使用 Windows 本地临时目录，不代表 Linux/NAS 上多进程轮转已验收。
 
-配置测试从 `config.example.yaml` 生成临时文件并隔离 APP_*、GTNH_* 环境变量，不依赖本机真实 `config.yaml`。覆盖文件定位、安全加载、字段校验、环境变量优先级和局部回退、Flask 名称/OpenAPI 标题、本地入口、Gunicorn 绑定及健康探针端口。启动和探针测试替换 Flask.run、HTTPConnection，不实际监听网络或执行 Docker。
+配置测试从 `config.example.yaml` 生成临时文件并隔离 APP_*、GTNH_* 环境变量，不依赖本机真实 `config.yaml`。覆盖文件定位、安全加载、字段校验、环境变量优先级和局部回退、Flask 名称/OpenAPI 标题、本地入口、Gunicorn 绑定及健康探针端口。入口参数与探针单元测试替换 WSGIServer、HTTPConnection；Gunicorn 配置测试检查 gevent worker、2 个进程、每进程 64 个连接及关闭预加载。单元测试不执行 Docker；下面的并发测试会在回环地址监听临时端口。
 
 GTNH 配置测试覆盖四个字段的默认值、环境变量覆盖、端口与超时校验、空密码禁用连接，以及兼容旧配置。RCON 测试替换客户端，覆盖配置传参、认证、连接关闭，以及 `/status` 只连接登录而不发送命令；不连接真实 GTNH。
 
@@ -34,3 +34,7 @@ GTNH 配置测试覆盖四个字段的默认值、环境变量覆盖、端口与
 文档开关测试覆盖 `app.docs.enabled` 缺省兼容、嵌套结构与布尔类型校验、`APP_DOCS_ENABLED` 双向覆盖及无效值拒绝；验证 Swagger UI 位于根路径 `/docs`、旧 `/api/v1/docs` 返回 404；关闭文档后 `/docs` 和 `/api/v1/openapi.json` 均返回 404，而健康检查和 GTNH 路由仍可用。
 
 玩家名正则须兼容 Python 和 JavaScript；本地安装 Node.js 时，测试会用 JavaScript 引擎检查实际 OpenAPI 中的玩家名规则，覆盖合法名称、长度边界及末尾换行。未安装 Node.js 时仅跳过该项跨语言测试，HTTP 参数校验测试仍会运行。
+
+gevent 并发测试使用 Windows 本地的隔离 Python 子进程，在导入 Flask 和网络模块前 patch，然后启动 gevent WSGIServer 和回环假 RCON 服务。测试走真实 HTTP 与 RCON socket，验证慢 RCON 等待期间健康检查继续响应、并发请求 trace ID 不串用、连接/认证/读取共用总时限，以及写命令发送后超时归类为结果未知且不重试。子进程隔离避免全局 monkey patch 影响 pytest 主进程；所有端口与配置均为测试临时资源。
+
+这类测试没有连接真实 GTNH，也没有启动 Linux Gunicorn 或 Docker。生产验收还须验证 gevent worker 的加载顺序、慢请求期间的健康响应、超时和 trace 隔离，具体步骤见 [部署说明](deployment.md#gunicorngevent-并发验收)。

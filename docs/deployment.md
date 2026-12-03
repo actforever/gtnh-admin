@@ -43,7 +43,11 @@ sh scripts/build.sh
 
 `.dockerignore` 仅放行 Dockerfile、Gunicorn 配置、依赖声明、README、config.example.yaml 和源码，并排除源码中的缓存、环境文件和日志。真实 `config.yaml` 不进入构建上下文。
 
-容器以 UID 10001 的非 root 用户运行，工作目录为 `/app`，`PYTHONPATH=/app/src` 让 Gunicorn 配置、应用和健康探针共享源码导入路径。Gunicorn 使用 `/app/gunicorn.conf.py` 加载绑定配置，通过 `app:create_app()` 创建应用，默认监听 `0.0.0.0:8000`。访问和错误日志输出到标准输出/错误；Flask 内置开发服务器仅用于本地开发。
+容器以 UID 10001 的非 root 用户运行，工作目录为 `/app`，`PYTHONPATH=/app/src` 让 Gunicorn 配置、应用和健康探针共享源码导入路径。保留 Dockerfile 的 Gunicorn CMD，使用 `/app/gunicorn.conf.py` 加载配置，通过 `app:create_app()` 创建应用，默认监听 `0.0.0.0:8000`。访问和错误日志输出到标准输出/错误。
+
+Gunicorn 配置为 `worker_class="gevent"`、`workers=2`、`worker_connections=64`、`preload_app=False`。gevent worker 在加载 Flask 应用前 patch 网络 I/O，同步 mctools 等待 RCON 时会让出 greenlet。不要通过命令行或 `GUNICORN_CMD_ARGS` 启用 `--preload`、改成 sync worker，或覆盖这些并发设置而跳过验收。
+
+Windows 本地仍用 `uv run python src/app.py`，入口在导入 Flask 前 patch，再运行 gevent WSGIServer；这是本地运行与测试方式，生产继续使用 Gunicorn。
 
 健康检查每 30 秒调用配置主机和端口的 `/api/v1/health`；通配地址 `0.0.0.0`、`::` 分别转为 `127.0.0.1`、`::1`。HTTP 请求超时为 3 秒，Docker 检查超时为 5 秒，连续失败 3 次标记 unhealthy，启动宽限期 10 秒。检查只验证 HTTP 服务存活，unhealthy 状态不会自行触发 Docker 重启。
 
@@ -62,13 +66,13 @@ docker rm redstinger
 
 代理构建脚本已通过 Windows Git 自带 sh 的语法检查及替身命令验证，覆盖未填写代理时退出、含空格路径、代理参数和失败退出码传递；验证未调用真实 Docker。
 
-已通过 Windows 本地测试验证配置合并、Gunicorn 绑定配置计算、健康探针参数及原有 Flask 接口。未在本机执行 Docker、WSL 或 Linux Gunicorn；镜像构建及实际端口映射需要在 Linux/NAS 验证。
+Windows 本地测试验证配置合并、Gunicorn 配置值、健康探针参数及 Flask 接口；隔离子进程中的 gevent WSGIServer 与回环假 RCON 用于验证并发等待和总时限。未在本机执行 Docker、WSL 或 Linux Gunicorn；镜像构建、真实 worker 行为及实际端口映射需要在 Linux/NAS 验证。
 
 基础 Python 镜像使用可更新的 3.13 标签；若要求镜像逐位可复现，需要额外固定镜像 digest。构建只拉取 Docker Hub 的 Python 镜像，安装 uv 和依赖仍需访问 Python 包索引。安装方式参考 [uv 官方 PyPI 安装说明](https://docs.astral.sh/uv/getting-started/installation/#pypi)。
 
 ## GTNH RCON 连接与验收
 
-在 GTNH 服务端的 `server.properties` 中启用 `enable-rcon=true`，配置 `rcon.port` 和 `rcon.password`，按服务端要求重启后生效。后端的 `gtnh.rcon_host`、`gtnh.rcon_port`、`gtnh.rcon_password` 必须对应此服务端，`rcon_timeout` 是每次 socket 操作超时秒数，不是整个 HTTP 请求的累计时限。
+在 GTNH 服务端的 `server.properties` 中启用 `enable-rcon=true`，配置 `rcon.port` 和 `rcon.password`，按服务端要求重启后生效。后端的 `gtnh.rcon_host`、`gtnh.rcon_port`、`gtnh.rcon_password` 必须对应此服务端，`rcon_timeout` 是整次 RCON 连接、认证和命令操作共用的总秒数，同时传给 socket 作为超时值；HTTP 排队等额外耗时不在此预算内。
 
 部署时使用真实配置的只读挂载或 `--env-file` 提供 `GTNH_RCON_HOST`、`GTNH_RCON_PORT`、`GTNH_RCON_PASSWORD`、`GTNH_RCON_TIMEOUT`，不要把密码写入镜像。Docker 桥接网络下的 `127.0.0.1` 指向后端容器自身，需要配置容器实际可访问的 GTNH 服务地址；当前 mctools RCON 客户端使用 IPv4 socket。
 
@@ -84,4 +88,16 @@ docker rm redstinger
 
 当前 HTTP 接口按用户要求公开；RCON 密码仅用于后端连接，不是 HTTP 鉴权凭据。RCON 不提供传输加密，部署时限定在可信内网。RCON 只能操作正在运行的服务端，当前没有存档 `/save`、启动进程、备份文件或性能监控接口。
 
-Windows 本地验证使用模拟客户端和 Flask test client；实际 RCON 端口连通性、模组回复格式、白名单修改及 Linux/NAS 容器连接仍需由用户在部署环境验收。
+Windows 本地验证使用模拟客户端、Flask test client，以及隔离子进程中的 gevent HTTP 服务和回环假 RCON；实际 RCON 端口连通性、模组回复格式、白名单修改及 Linux/NAS 容器连接仍需由用户在部署环境验收。
+
+## Gunicorn/gevent 并发验收
+
+以下验收由用户在 Linux/NAS 的隔离环境完成，不在本地运行 Docker 或修改生产服务器。使用真实 Gunicorn 配置与可控制延迟的测试 RCON 服务，保持 `worker_class="gevent"` 和 `preload_app=False`：
+
+1. 同时发起至少 3 个等待 RCON 回复的只读请求，使其等待时间足以观察；等待期间持续请求 `/api/v1/health`，应保持 HTTP 200，无需等慢请求结束或超时。
+2. 分别让连接/登录或读取阶段超过 `GTNH_RCON_TIMEOUT`，检查业务码 1004 / HTTP 504，并确认连接关闭后能继续处理新请求；分段缓慢回复也不能反复重置整次操作时限。
+3. 在隔离服务端让白名单写命令发出后延迟回复，检查返回业务码 1007 / HTTP 502；确认没有自动重复发送，随后查询真实名单判断结果。
+4. 给并发请求分别设置不同的 `X-Trace-ID`，例如 `rcon-a`、`rcon-b`、`health-c`，核对每个响应原样返回自己的 ID；出现业务或异常日志时，同一请求的日志与响应 ID 必须一致。
+5. 查看 Gunicorn 启动日志和实际加载配置，确认使用 gevent 与 2 个 worker，未通过环境变量或启动参数改为 sync 或预加载。再次确认 `/docs`、OpenAPI、健康检查和现有 RCON 返回格式保持不变。
+
+本地隔离测试覆盖协作 I/O 的核心行为，不能代替 Linux Gunicorn 的进程模型、容器网络或真实 GTNH 验收。

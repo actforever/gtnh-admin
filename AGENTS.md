@@ -2,7 +2,7 @@
 
 ## 范围与技术栈
 
-- redstinger 是独立 HTTP 后端，采用 Python 3.13、uv、Flask、Flask-Smorest、Marshmallow。
+- redstinger 是独立 HTTP 后端，采用 Python 3.13、uv、Flask、Flask-Smorest、Marshmallow，使用 Gunicorn/gevent 的 greenlet 协作处理阻塞网络 I/O，不引入 asyncio。
 - 新功能按需增加到 `src/` 下的独立模块。MCP 和 AstrBot 协议适配属于其他项目。
 - 已实现健康检查、共享响应工具及 `gtnh_admin` 的 RCON 连接检测、在线玩家查询、白名单查询和增删；通用 `clients`、Redis 缓存仍为占位，GTNH 启停、存档、备份和性能监控尚未实现。
 - 不引入未使用的数据库、Redis 依赖或业务抽象。架构、命令、配置改变时同步更新 README、本文及相关文档。
@@ -36,9 +36,11 @@ def submit_tool_result(arguments): ...
 
 - 使用 Windows 本地 uv，不使用 WSL。
 - 安装：`uv sync --locked --group dev`。
-- 启动：`uv run python src/app.py`。
+- 本地启动：`uv run python src/app.py`，在导入 Flask 与网络依赖前执行 gevent monkey patch，然后运行 `gevent.pywsgi.WSGIServer`；不要改回 Flask 内置开发服务器。
+- 生产使用镜像现有 Gunicorn 入口，`worker_class="gevent"`、`workers=2`、`worker_connections=64`、`preload_app=False`；由 worker 在加载应用前 patch，不使用 `--preload` 或覆盖为 sync worker。
 - 验证：`uv run pytest`、`uv run ruff check .`、`uv run ruff format --check .`。
 - 针对行为变化添加必要验证；破坏性操作必须有失败和集成测试。
+- gevent 并发测试在 Windows 本地隔离子进程中执行，使用回环假 RCON 与真实 gevent HTTP 请求，避免 monkey patch 污染 pytest 主进程；Linux Gunicorn、Docker 和真实 GTNH 仍由用户验收。
 - 容器使用 Docker Hub 官方 Python 基础镜像，通过 pip 安装固定版本 uv，不引用 GHCR 镜像。
 - Linux/NAS 代理构建入口为 `sh scripts/build.sh`，先填写脚本内的 `PROXY_HOST`。代理通过预定义 build args 传入，不写入 Dockerfile 的 ENV。
 - 本地不调用 Docker（包括 config）。镜像构建和 Linux/NAS/GTNH 验收由用户在部署环境完成；准确记录未验证内容。
@@ -68,7 +70,8 @@ Co-authored-by: Codex <codex@openai.com>
 - 文档开关为嵌套配置 `app.docs.enabled`，环境变量为 `APP_DOCS_ENABLED`，默认开启；关闭时同时停用 Swagger UI 和 OpenAPI JSON，业务接口和健康探针不受影响，修改后需重启。
 - 业务 Blueprint 在应用工厂统一添加 `/api/v1` 前缀，健康检查为 `/api/v1/health`，OpenAPI 为 `/api/v1/openapi.json`，Swagger UI 独立使用根路径 `/docs`；界面由现有 Schema 与 Blueprint 自动生成，端点 docstring 提供摘要；变更路径时同步健康探针、文档和测试。
 - RCON 接口集中在 `/api/v1/gtnh/rcon`：`GET /status` 只连接登录，`GET /list` 查询在线玩家，`GET /whitelist` 与 `GET /whitelist/list` 查询同一白名单，`GET /whitelist/add`、`GET /whitelist/remove` 以 `player_name` 参数增删。旧 `/api/v1/gtnh/players` 不保留。
-- Service 位于 `gtnh_admin/service/rcon_service.py`，统一复用连接逻辑，每个请求独立连接并关闭；只执行上述固定命令，不接受调用者指定目标、凭据或命令，所有操作都不自动重试。
+- Service 位于 `gtnh_admin/service/rcon_service.py`，复用同步 mctools 和连接逻辑，由 gevent patch 后的 socket 在等待时让出 greenlet；每个请求独立连接并关闭，只执行固定命令，不接受调用者指定目标、凭据或命令，所有操作都不自动重试。
+- `gtnh.rcon_timeout` 为整次连接、认证、命令操作共用的总秒数，同值也传给 socket 超时；不能退化为每次读取重新计时。连接、登录或读取超时为业务码 1004 / HTTP 504；写命令发送后的超时必须按结果未知返回 1007 / HTTP 502。
 - 按用户要求，白名单写操作使用 GET；明确拒绝写端点 HEAD，返回 405 且不发送命令。全部 RCON 响应必须带 `Cache-Control: no-store`。HTTP 参数和 Service 都校验玩家名为 1 至 16 个英文字母、数字或下划线，拒绝未知查询参数。
 - RCON 密码为空返回业务码 1001 / HTTP 503，不阻止 HTTP 健康检查。服务端登录失败是上游错误，与未来的 HTTP 调用者鉴权无关。
 - 在线玩家返回 `online_count`、`max_players`、`players`；白名单返回 `count`、`players`，旧标题的 `seen` 不作人数上限，不推断白名单开关状态。解析失败、人数不一致、重复或非法名字返回错误，不静默当作空列表；新增回复格式须有样本依据和测试。

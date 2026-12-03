@@ -2,6 +2,10 @@
 
 应用入口为 `src/app.py`，`create_app()` 创建 Flask 应用并注册 Flask-Smorest Api 和业务 Blueprint。源码运行时以 `src/` 为导入根目录，本项目是 HTTP 应用，不发布 Python wheel。
 
+运行时保留同步 Flask 和 mctools，使用 gevent monkey patch 将 socket 等网络等待变为协作式 I/O；等待 RCON 时当前 greenlet 让出执行机会，同一 worker 可继续响应其他请求。这里使用 greenlet，不使用 asyncio 或 async 视图；CPU 密集工作仍会占用当前 worker。
+
+本地 `uv run python src/app.py` 在导入 Flask 和网络依赖前 patch，再启动 `gevent.pywsgi.WSGIServer`。Linux/NAS 继续通过镜像内 Gunicorn 启动，由 gevent worker 先 patch 再加载应用；配置固定为 `worker_class="gevent"`、`workers=2`、`worker_connections=64`、`preload_app=False`。不能开启 `--preload` 或覆盖成 sync worker，以免改变初始化顺序或失去协作能力。
+
 请求依次进入 `api.py` Controller、`service.py` 业务层以及有持久化需求时的 `model.py` 实体层。每个模块通过 `schemas.py` 声明接口模型。健康检查无请求体、数据库和业务异常，因此没有无意义的参数 Schema、数据库实体或异常类；后续服务产生业务异常时，在该模块 Controller 捕获并映射响应。
 
 共享响应正文仅包含业务码、消息、对象或空值数据。追踪标识使用 `X-Trace-ID` 请求/响应头：复用格式有效的上游值，缺失或无效时生成 UUID，并在请求自身的 environ 中缓存；复用应用上下文也不会串用请求 ID。格式为 1 至 128 个 ASCII 字符，首字符为字母或数字，其余允许字母、数字、点、下划线和连字符。追踪头不能用于身份、权限或幂等判断。
@@ -16,11 +20,13 @@ Flask-Smorest 默认 HTTP 错误处理器由应用统一处理器覆盖，保持
 
 GTNH Controller 调用 `gtnh_admin/service/rcon_service.py`，后者接收应用启动时加载的 `gtnh` 配置，复用连接与登录代码，使用 mctools 1.4.1 为每次请求创建独立连接并在结束时关闭，不共享长连接。`/status` 仅检测连接与登录，成功返回 `connected`、`authenticated` 和非负的 `elapsed_ms`，不发送游戏命令；`/list` 执行固定 `list`；`/whitelist` 与 `/whitelist/list` 执行相同的 `whitelist list`。当前不使用数据库。
 
+`gtnh.rcon_timeout` 对一次 RCON 连接、认证和命令操作设置共同的总时限，socket 仍使用同值作为自身超时；收到部分数据不会重新获得完整的操作预算。超时会关闭本次连接，读取或登录阶段返回业务码 1004 / HTTP 504，写命令发送后返回结果未知的 1007 / HTTP 502。计时范围是 RCON 操作，不保证 HTTP 排队、应用处理及网络传输的总耗时；总时限依赖 gevent 的协作调度。
+
 Service 解析原版英文旧格式和新版格式，兼容颜色码、换行、逗号及 `and` 分隔的名单。在线列表返回 `online_count`、`max_players`、`players`；白名单返回 `count`、`players`，旧回复中的 `seen` 是历史见过的玩家数，不是容量，也不能据此判断白名单是否开启。空列表必须有明确的零人数回复；未知文本、名单数量不符或重复/非法用户名返回上游错误。模组改变格式或语言时需根据实际回复新增解析与测试。RCON 协议没有 HTTP 请求头，因此不发送 X-Trace-ID 给 RCON 服务端。
 
 `/whitelist/add` 和 `/whitelist/remove` 按用户指定使用 GET，以 `player_name` 查询参数选择玩家，执行固定的白名单增删命令。Schema 和 Service 均限制用户名为 1 至 16 个英文字母、数字或下划线；Controller 拒绝未知查询参数，调用方不能传入目标、凭据或任意命令。成功数据为 `player_name`、`whitelisted` 和服务端成功回复 `response`；这不代表白名单开关状态。所有 RCON 响应带 `Cache-Control: no-store`，写端点明确拒绝 HEAD，避免其触发修改。
 
-服务层定义业务异常，由 Controller 分别映射业务码和 HTTP 状态。已知命令拒绝返回业务码 1006 / HTTP 502；写命令发出后超时、断线、协议异常或无法识别回复时，返回结果未知的业务码 1007 / HTTP 502。此时先通过白名单查询确认实际状态，再决定是否再次操作；所有命令均不自动重试。Service 的非法用户名异常映射业务码 1008 / HTTP 422，HTTP 参数校验仍使用标准 422 响应。原有 1001 至 1005 错误语义保持不变。
+服务层定义业务异常，由 Controller 分别映射业务码和 HTTP 状态。已知命令拒绝返回业务码 1006 / HTTP 502；写命令发出后超时、断线、协议异常或无法识别回复时，返回结果未知的业务码 1007 / HTTP 502。此时先通过白名单查询确认实际状态，再决定是否再次操作；所有命令均不自动重试。Service 的非法用户名异常映射业务码 1008 / HTTP 422，HTTP 参数校验仍使用标准 422 响应。1001 至 1005 的业务码与 HTTP 状态映射保持不变，1004 的 RCON 超时范围扩展为整次操作总时限。
 
 GTNH 性能接口未来放在 `/api/v1/gtnh` 下，不属于 RCON 连接状态检查。当前没有存档 `/save` 接口，也未实现启动、停止或文件备份。
 

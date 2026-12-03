@@ -1,6 +1,8 @@
+import builtins
 import json
 import runpy
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -113,22 +115,46 @@ def test_app_uses_configured_name_and_openapi_title(config_file, monkeypatch):
     assert spec["info"]["title"] == "环境后端"
 
 
-def test_local_entry_passes_configured_host_and_port(config_file, monkeypatch):
+def test_local_entry_patches_before_imports_and_serves_configured_address(
+    config_file, monkeypatch
+):
     write_config(config_file, name="local entry", host="127.0.0.2", port=8123)
     monkeypatch.setenv("APP_HOST", "127.0.0.3")
     monkeypatch.setenv("APP_PORT", "9123")
-    calls = []
+    events = []
+    patch_all = Mock(side_effect=lambda: events.append("patch"))
+    server = Mock()
+    server.serve_forever.side_effect = lambda: events.append("serve")
+    server_factory = Mock(return_value=server)
+    monkeypatch.setattr("gevent.monkey.patch_all", patch_all)
+    monkeypatch.setattr("gevent.pywsgi.WSGIServer", server_factory)
+    original_import = builtins.__import__
 
-    def capture_run(application, **kwargs):
-        calls.append((application, kwargs))
+    def checked_import(name, *args, **kwargs):
+        if name in {"flask", "flask_smorest", "gtnh_admin.api", "gevent.pywsgi"}:
+            assert events == ["patch"]
+        return original_import(name, *args, **kwargs)
 
-    monkeypatch.setattr("flask.Flask.run", capture_run)
+    monkeypatch.setattr(builtins, "__import__", checked_import)
     runpy.run_path(str(Path(app_module.__file__).resolve()), run_name="__main__")
-    assert len(calls) == 1
-    application, arguments = calls[0]
+    patch_all.assert_called_once_with()
+    server_factory.assert_called_once()
+    address, application = server_factory.call_args.args
+    assert address == ("127.0.0.3", 9123)
     assert application.name == "local entry"
-    assert arguments["host"] == "127.0.0.3"
-    assert arguments["port"] == 9123
+    assert server_factory.call_args.kwargs == {"spawn": 64}
+    server.serve_forever.assert_called_once_with()
+    assert events == ["patch", "serve"]
+
+
+def test_importing_app_does_not_patch_or_start_server(monkeypatch):
+    patch_all = Mock()
+    server_factory = Mock()
+    monkeypatch.setattr("gevent.monkey.patch_all", patch_all)
+    monkeypatch.setattr("gevent.pywsgi.WSGIServer", server_factory)
+    runpy.run_path(str(Path(app_module.__file__).resolve()), run_name="imported_app")
+    patch_all.assert_not_called()
+    server_factory.assert_not_called()
 
 
 def test_environment_overrides_each_yaml_field(config_file, monkeypatch):

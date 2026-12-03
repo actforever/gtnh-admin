@@ -18,5 +18,5 @@ gtnh:
   rcon_port: 25575
   # GTNH_RCON_PASSWORD：RCON 密码，留空禁用连接。
   rcon_password: ""
-  # GTNH_RCON_TIMEOUT：socket 操作超时秒数。
+  # GTNH_RCON_TIMEOUT：整次 RCON 连接、认证和命令操作的总秒数。
   rcon_timeout: 5

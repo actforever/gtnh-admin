@@ -37,9 +37,11 @@ gtnh:
 | `gtnh.rcon_host` | `GTNH_RCON_HOST` | `127.0.0.1` | RCON IPv4 地址或可解析为 IPv4 的主机名，不含空白。 |
 | `gtnh.rcon_port` | `GTNH_RCON_PORT` | `25575` | RCON 端口，1 至 65535 的整数。 |
 | `gtnh.rcon_password` | `GTNH_RCON_PASSWORD` | 空 | 原样使用的服务端密码；空值禁用全部 RCON 接口，不影响健康检查。 |
-| `gtnh.rcon_timeout` | `GTNH_RCON_TIMEOUT` | `5` | 每次 socket 操作超时秒数，正整数；不是整个请求的总时限。 |
+| `gtnh.rcon_timeout` | `GTNH_RCON_TIMEOUT` | `5` | 整次 RCON 连接、认证和命令操作的总秒数，正整数；同时作为 socket 超时值。 |
 
 只覆盖已设置的环境变量，其余字段读取文件；无效值会报错，不会悄悄回退。`GTNH_RCON_PASSWORD` 允许空值并覆盖文件中的密码，此时 RCON 接口返回未配置错误。端口和 RCON 超时的环境变量以十进制整数解析，YAML 中必须使用整数，不能使用字符串或布尔值。
+
+RCON 操作共用一个 gevent 总时限，连接、认证、等待命令回复均消耗同一预算，部分回复不会重置计时。读取或登录超时返回业务码 1004 / HTTP 504；白名单写命令发送后超时返回结果未知的 1007 / HTTP 502，先查询名单确认，不能自动重试。此配置不包含 HTTP 请求排队等额外耗时。
 
 先覆盖字段再统一校验，因此环境变量能补齐文件中缺失的字段，或替换同字段的无效值。`app.name`、`app.host`、`app.port` 均必填，`app.docs.enabled` 缺省为 `true`；`gtnh` 节或其字段缺失时使用表中的默认值，兼容已有的仅含 `app` 配置文件。未知文件字段会报错，无关环境变量不参与配置。文件仍必须存在且内容为合法 YAML 映射，文件语法错误或 `app`、`app.docs`、`gtnh` 不是映射时不会被环境变量掩盖。错误以 `ConfigError` 中止启动。
 

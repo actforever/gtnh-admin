@@ -6,6 +6,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
+from gevent import sleep
 from mctools.errors import RCONAuthenticationError, RCONMalformedPacketError
 
 from common.http.schemas import ApiResponseSchema
@@ -585,3 +586,36 @@ for (const pattern of input.patterns) {
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("path", "stage", "status", "code"),
+    [
+        (PLAYERS_URL, "login", 504, 1004),
+        (PLAYERS_URL, "command", 504, 1004),
+        ("/api/v1/gtnh/rcon/status", "login", 504, 1004),
+        ("/api/v1/gtnh/rcon/whitelist/add", "login", 504, 1004),
+        ("/api/v1/gtnh/rcon/whitelist/add", "command", 502, 1007),
+        ("/api/v1/gtnh/rcon/whitelist/remove", "command", 502, 1007),
+    ],
+)
+def test_rcon_deadline_closes_connection_without_retry(
+    configured_client, settings, fake_rcon, monkeypatch, path, stage, status, code
+):
+    settings["rcon_timeout"] = 0.01
+    original = getattr(rcon_service.RCONClient, stage)
+
+    def delayed(self, *args):
+        result = original(self, *args)
+        sleep(1)
+        return result
+
+    monkeypatch.setattr(rcon_service.RCONClient, stage, delayed)
+    response = configured_client.get(path, query_string={"player_name": "Aurenic"})
+    assert response.status_code == status
+    assert response.json["code"] == code
+    assert response.headers["Cache-Control"] == "no-store"
+    assert len(fake_rcon.instances) == 1
+    connection = fake_rcon.instances[0]
+    assert connection.closed
+    assert len(connection.commands) == (1 if stage == "command" else 0)

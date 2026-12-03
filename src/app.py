@@ -1,4 +1,11 @@
-"""Flask 应用工厂及本地启动入口。"""
+"""Flask 应用工厂及 gevent 本地启动入口。"""
+
+# 本地入口须先 patch 再导入 Flask 和网络依赖；普通导入交由 Gunicorn worker 处理。
+# ruff: noqa: E402
+if __name__ == "__main__":
+    from gevent import monkey
+
+    monkey.patch_all()
 
 from flask import Flask
 from flask_smorest import Api
@@ -75,5 +82,8 @@ def create_app() -> Flask:
 
 
 if __name__ == "__main__":
+    from gevent.pywsgi import WSGIServer
+
     app = create_app()
-    app.run(host=app.config["APP_HOST"], port=app.config["APP_PORT"])
+    server = WSGIServer((app.config["APP_HOST"], app.config["APP_PORT"]), app, spawn=64)
+    server.serve_forever()

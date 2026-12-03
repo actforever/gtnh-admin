@@ -5,6 +5,7 @@ import struct
 from contextlib import contextmanager
 from time import perf_counter
 
+from gevent import Timeout
 from mctools import RCONClient
 from mctools.errors import ProtocolError, RCONCommunicationError, RCONError
 from mctools.errors import RCONAuthenticationError as ClientAuthenticationError
@@ -62,12 +63,16 @@ def _connection(settings: dict):
     if not settings.get("rcon_password"):
         raise RconNotConfiguredError("尚未配置 RCON 密码")
     try:
-        with RCONClient(
-            settings["rcon_host"],
-            port=settings["rcon_port"],
-            timeout=settings["rcon_timeout"],
-            format_method=RCONClient.RAW,
-        ) as client:
+        # gevent 计时覆盖整次操作，避免多次 socket 等待累计超过配置上限。
+        with (
+            Timeout(settings["rcon_timeout"], RconTimeoutError("RCON 操作超时")),
+            RCONClient(
+                settings["rcon_host"],
+                port=settings["rcon_port"],
+                timeout=settings["rcon_timeout"],
+                format_method=RCONClient.RAW,
+            ) as client,
+        ):
             if not client.login(settings["rcon_password"]):
                 raise RconAuthenticationError("RCON 认证失败")
             yield client

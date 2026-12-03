@@ -1,0 +1,227 @@
+"""隔离进程验证 gevent/socket 并发模型，不代表 Linux Gunicorn 验收。"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+# 子进程在导入 Flask、HTTP 客户端和应用模块前完成 monkey patch。
+_CHILD_SCRIPT = r"""
+from gevent import monkey
+monkey.patch_all()
+
+import json
+import sys
+import struct
+from http.client import HTTPConnection
+from pathlib import Path
+
+import gevent
+from gevent.event import AsyncResult, Event
+from gevent.pywsgi import WSGIServer
+from gevent.server import StreamServer
+
+from utils import config
+
+mode, config_path = sys.argv[1:]
+expected_command = "whitelist add Steve" if mode == "write_timeout" else "list"
+request_path = (
+    "/api/v1/gtnh/rcon/whitelist/add?player_name=Steve"
+    if mode == "write_timeout" else "/api/v1/gtnh/rcon/list"
+)
+command_received = Event()
+release_reply = Event()
+connection_closed = AsyncResult()
+connections = []
+commands = []
+
+
+def read_exact(connection, size):
+    data = b""
+    while len(data) < size:
+        chunk = connection.recv(size - len(data))
+        if not chunk:
+            raise AssertionError("RCON client closed before sending its request")
+        data += chunk
+    return data
+
+
+def read_packet(connection):
+    size = struct.unpack("<i", read_exact(connection, 4))[0]
+    assert 10 <= size <= 4096
+    body = read_exact(connection, size)
+    assert body[-2:] == b"\x00\x00"
+    request_id, packet_type = struct.unpack("<ii", body[:8])
+    return request_id, packet_type, body[8:-2].decode("utf-8")
+
+
+def packet(request_id, packet_type, text):
+    body = struct.pack("<ii", request_id, packet_type) + text.encode() + b"\x00\x00"
+    return struct.pack("<i", len(body)) + body
+
+
+def trickle_reply(connection, reply):
+    # 每次读都可获得数据，只有整次操作截止时间能及时终止查询。
+    for value in reply:
+        connection.sendall(bytes([value]))
+        gevent.sleep(0.05)
+
+
+def rcon_handler(connection, address):
+    connections.append(connection)
+    sender = None
+    try:
+        request_id, packet_type, text = read_packet(connection)
+        assert packet_type == 3 and text == "test-rcon-password"
+        connection.sendall(packet(request_id, 2, ""))
+        request_id, packet_type, text = read_packet(connection)
+        assert packet_type == 2 and text == expected_command
+        commands.append(text)
+        command_received.set()
+        if mode == "success":
+            assert release_reply.wait(timeout=5), "HTTP health request never completed"
+            connection.sendall(
+                packet(request_id, 0, "There are 1/20 players online: Steve")
+            )
+        else:
+            reply_text = (
+                "Added" + " " * 200 + "Steve to the whitelist"
+                if mode == "write_timeout"
+                else "There are 1/20 players online:" + " " * 200 + "Steve"
+            )
+            reply = packet(request_id, 0, reply_text)
+            sender = gevent.spawn(trickle_reply, connection, reply)
+        assert connection.recv(1) == b"", "Unexpected extra RCON command"
+        connection_closed.set(True)
+    except Exception as exc:
+        connection_closed.set_exception(exc)
+    finally:
+        if sender is not None:
+            sender.kill(block=True)
+        connection.close()
+
+
+rcon_server = StreamServer(("127.0.0.1", 0), rcon_handler)
+rcon_server.start()
+Path(config_path).write_text(
+    json.dumps({
+        "app": {"name": "gevent-test", "host": "127.0.0.1", "port": 8000},
+        "gtnh": {
+            "rcon_host": "127.0.0.1",
+            "rcon_port": rcon_server.server_port,
+            "rcon_password": "test-rcon-password",
+            "rcon_timeout": 5,
+        },
+    }),
+    encoding="utf-8",
+)
+config.CONFIG_PATH = Path(config_path)
+from app import create_app
+
+application = create_app()
+if mode != "success":
+    # 公开配置仍是整数；测试用短截止时间减少等待。
+    application.config["GTNH"]["rcon_timeout"] = 2.0
+http_server = WSGIServer(
+    ("127.0.0.1", 0), application, log=None, error_log=None, spawn=64
+)
+http_server.start()
+
+
+def http_get(path, trace_id):
+    connection = HTTPConnection("127.0.0.1", http_server.server_port, timeout=6)
+    try:
+        connection.request("GET", path, headers={"X-Trace-ID": trace_id})
+        response = connection.getresponse()
+        return (
+            response.status,
+            json.loads(response.read()),
+            response.getheader("X-Trace-ID"),
+        )
+    finally:
+        connection.close()
+
+
+pending = gevent.spawn(http_get, request_path, "rcon-" + mode)
+try:
+    assert command_received.wait(timeout=4), "RCON command did not reach fake server"
+    assert not pending.ready(), "RCON query finished before concurrency check"
+    health = http_get("/api/v1/health", "health-" + mode)
+    assert health == (
+        200, {"code": 0, "message": "ok", "data": {"status": "ok"}}, "health-" + mode
+    )
+    assert not pending.ready(), "Health check waited for the RCON query to finish"
+    release_reply.set()
+    status, body, trace_id = pending.get(timeout=7)
+    assert trace_id == "rcon-" + mode
+    if mode == "success":
+        assert status == 200 and body["code"] == 0
+        assert body["data"] == {
+            "online_count": 1, "max_players": 20, "players": ["Steve"]
+        }
+    else:
+        expected_status, expected_code = (
+            (502, 1007) if mode == "write_timeout" else (504, 1004)
+        )
+        assert status == expected_status and body["code"] == expected_code
+        assert body["data"] is None
+    assert connection_closed.get(timeout=3) is True
+    assert commands == [expected_command] and len(connections) == 1
+    print(json.dumps({
+        "mode": mode, "health_status": health[0], "rcon_status": status,
+        "connection_closed": True,
+    }))
+finally:
+    release_reply.set()
+    pending.kill(block=True)
+    http_server.stop(timeout=1)
+    for connection in connections:
+        connection.close()
+    rcon_server.stop(timeout=1)
+"""
+
+
+@pytest.mark.parametrize(
+    ("mode", "status"), [("success", 200), ("timeout", 504), ("write_timeout", 502)]
+)
+def test_gevent_serves_health_during_rcon_and_closes_connection(tmp_path, mode, status):
+    project_root = Path(__file__).resolve().parents[1]
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("APP_", "GTNH_", "LOG_"))
+    }
+    environment.update(
+        PYTHONPATH=str(project_root / "src"),
+        PYTHONDONTWRITEBYTECODE="1",
+        PYTHONUTF8="1",
+        LOG_DIR="",
+        LOG_LEVEL="ERROR",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-u",
+            "-c",
+            _CHILD_SCRIPT,
+            mode,
+            str(tmp_path / "gevent-config.yaml"),
+        ],
+        cwd=project_root,
+        env=environment,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout) == {
+        "mode": mode,
+        "health_status": 200,
+        "rcon_status": status,
+        "connection_closed": True,
+    }

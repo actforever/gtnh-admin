@@ -2,7 +2,7 @@
 
 redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按需增加的业务功能。项目不限定单一用途；每当需要新能力时，在 `src/` 中新增独立功能模块，并通过 HTTP 接口对外提供服务。
 
-项目采用 Python 3.13、uv、Flask、Flask-Smorest 和 Marshmallow。MCP 协议适配和 AstrBot 插件属于独立客户端项目，不放入本后端。
+项目采用 Python 3.13、uv、Flask、Flask-Smorest 和 Marshmallow，通过 gevent 的 greenlet 协作处理 RCON 网络等待。MCP 协议适配和 AstrBot 插件属于独立客户端项目，不放入本后端。
 
 ## 功能模块
 
@@ -72,6 +72,8 @@ if (-not (Test-Path -LiteralPath config.yaml)) {
 uv run python src/app.py
 ```
 
+本地入口在导入 Flask 前执行 gevent monkey patch，再启动 `gevent.pywsgi.WSGIServer`；业务函数保持同步写法，RCON socket 等待期间可以处理其他请求。
+
 应用名称和监听地址按环境变量 > 根目录 `config.yaml` 的优先级读取，字段 `app.name`、`app.host`、`app.port` 分别对应 `APP_NAME`、`APP_HOST`、`APP_PORT`，修改后重启生效。本地开发服务初始监听 `127.0.0.1:8000`。访问 `GET http://127.0.0.1:8000/api/v1/health`：
 
 ```json
@@ -115,7 +117,7 @@ docker run --rm -p 8000:8000 redstinger:local
 
 需要代理构建时，先填写 `scripts/build.sh` 中的 `PROXY_HOST`，再执行 `sh scripts/build.sh`。
 
-镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn，默认监听容器的 `0.0.0.0:8000`，由非 root 用户运行。通过 `APP_NAME`、`APP_HOST`、`APP_PORT` 覆盖应用配置，Gunicorn 和健康探针读取同一配置；更改端口时同步调整 `-p` 映射。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。
+镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn/gevent，由非 root 用户运行，默认监听容器的 `0.0.0.0:8000`。生产配置为 2 个 gevent worker、每个 worker 连接上限 64，关闭应用预加载；保留镜像的 Gunicorn 启动方式。通过 `APP_NAME`、`APP_HOST`、`APP_PORT` 覆盖应用配置，Gunicorn 和健康探针读取同一配置；更改端口时同步调整 `-p` 映射。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。
 
 
 ## 日志
@@ -126,7 +128,7 @@ docker run --rm -p 8000:8000 redstinger:local
 
 ## GTNH RCON 接口
 
-在 `config.yaml` 配置 `gtnh.rcon_host`、`rcon_port`、`rcon_password`、`rcon_timeout`，对应 `GTNH_RCON_*` 环境变量优先；字段和默认值见 [配置说明](docs/configuration.md)。RCON 密码留空时禁用 RCON 操作，不影响 HTTP 启动和健康检查。
+在 `config.yaml` 配置 `gtnh.rcon_host`、`rcon_port`、`rcon_password`、`rcon_timeout`，对应 `GTNH_RCON_*` 环境变量优先；字段和默认值见 [配置说明](docs/configuration.md)。RCON 密码留空时禁用 RCON 操作，不影响 HTTP 启动和健康检查。`rcon_timeout` 是整次连接、认证和命令操作共用的总秒数，默认 5 秒，同时作为客户端 socket 超时值。
 
 接口统一位于 `/api/v1/gtnh/rcon`，当前公开访问，不接受连接参数或自定义命令；旧的 `/api/v1/gtnh/players` 已移除。
 
@@ -162,7 +164,7 @@ docker run --rm -p 8000:8000 redstinger:local
 | 1001 | 503 | 未配置 RCON 密码 |
 | 1002 | 502 | RCON 登录失败 |
 | 1003 | 502 | 连接失败或中断 |
-| 1004 | 504 | 连接、登录或查询超时 |
+| 1004 | 504 | 连接、登录或读取操作超过 RCON 时限 |
 | 1005 | 502 | 查询回复或名单格式无效 |
 | 1006 | 502 | 服务端明确拒绝命令 |
 | 1007 | 502 | 写命令发出后结果未知，需先查询白名单确认 |

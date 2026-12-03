@@ -9,6 +9,17 @@ from health_check import probe
 GUNICORN_CONFIG = Path(__file__).resolve().parents[1] / "docker" / "gunicorn.conf.py"
 
 
+def test_gunicorn_uses_bounded_gevent_workers_without_preloading(monkeypatch):
+    patch_all = Mock()
+    monkeypatch.setattr("gevent.monkey.patch_all", patch_all)
+    settings = runpy.run_path(str(GUNICORN_CONFIG))
+    assert settings["worker_class"] == "gevent"
+    assert settings["workers"] == 2
+    assert settings["worker_connections"] == 64
+    assert settings["preload_app"] is False
+    patch_all.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("host", "bind", "probe_host"),
     [
