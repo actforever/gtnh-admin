@@ -4,6 +4,9 @@ from marshmallow import Schema, fields, validate
 
 from common.http.schemas import ApiResponseSchema
 
+# 兼容 Python 与 OpenAPI 的 JavaScript 正则，并严格拒绝末尾换行。
+_PLAYER_NAME_PATTERN = r"^[A-Za-z0-9_]{1,16}(?![\s\S])"
+
 
 class OnlinePlayersSchema(Schema):
     online_count = fields.Integer(
@@ -17,7 +20,7 @@ class OnlinePlayersSchema(Schema):
         metadata={"description": "服务端配置的人数上限"},
     )
     players = fields.List(
-        fields.String(validate=validate.Regexp(r"\A[A-Za-z0-9_]{1,16}\Z")),
+        fields.String(validate=validate.Regexp(_PLAYER_NAME_PATTERN)),
         required=True,
         metadata={"description": "在线玩家名列表"},
     )
@@ -30,8 +33,8 @@ class OnlinePlayersResponseSchema(ApiResponseSchema):
 class PlayerNameQuerySchema(Schema):
     player_name = fields.String(
         required=True,
-        validate=validate.Regexp(r"\A[A-Za-z0-9_]{1,16}\Z"),
-        metadata={"description": "玩家名，仅允许 1 至 16 位英文字母、数字或下划线"},
+        validate=validate.Regexp(_PLAYER_NAME_PATTERN),
+        metadata={"description": "1 至 16 位英文字母、数字或下划线，兼容早期短名称"},
     )
 
 
@@ -52,7 +55,7 @@ class RconStatusResponseSchema(ApiResponseSchema):
 class WhitelistSchema(Schema):
     count = fields.Integer(required=True, validate=validate.Range(min=0))
     players = fields.List(
-        fields.String(validate=validate.Regexp(r"\A[A-Za-z0-9_]{1,16}\Z")),
+        fields.String(validate=validate.Regexp(_PLAYER_NAME_PATTERN)),
         required=True,
     )
 

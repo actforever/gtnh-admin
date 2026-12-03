@@ -32,3 +32,5 @@ GTNH 配置测试覆盖四个字段的默认值、环境变量覆盖、端口与
 路由迁移测试验证健康检查、OpenAPI 和 GTNH 接口使用 `/api/v1`，旧的 `/health`、`/openapi.json`、`/api/v1/gtnh/players` 返回 404，容器探针请求新路径。
 
 文档开关测试覆盖 `app.docs.enabled` 缺省兼容、嵌套结构与布尔类型校验、`APP_DOCS_ENABLED` 双向覆盖及无效值拒绝；验证 Swagger UI 位于根路径 `/docs`、旧 `/api/v1/docs` 返回 404；关闭文档后 `/docs` 和 `/api/v1/openapi.json` 均返回 404，而健康检查和 GTNH 路由仍可用。
+
+玩家名正则须兼容 Python 和 JavaScript；本地安装 Node.js 时，测试会用 JavaScript 引擎检查实际 OpenAPI 中的玩家名规则，覆盖合法名称、长度边界及末尾换行。未安装 Node.js 时仅跳过该项跨语言测试，HTTP 参数校验测试仍会运行。

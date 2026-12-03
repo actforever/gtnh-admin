@@ -1,5 +1,8 @@
 """RCON 查询使用替身客户端验证，不连接真实 GTNH 服务端。"""
 
+import json
+import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -323,23 +326,26 @@ def test_invalid_whitelist_output_is_rejected(configured_client, fake_rcon, outp
         ("remove", "Removed Steve from the whitelist", False),
     ],
 )
+@pytest.mark.parametrize("player_name", ["Steve", "Aurenic", "A", "Ab"])
 def test_whitelist_write_executes_once_and_returns_server_reply(
-    configured_client, fake_rcon, action, reply, whitelisted
+    configured_client, fake_rcon, action, reply, whitelisted, player_name
 ):
+    reply = reply.replace("Steve", player_name)
     fake_rcon.response = reply
     response = configured_client.get(
-        f"/api/v1/gtnh/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
+        f"/api/v1/gtnh/rcon/whitelist/{action}",
+        query_string={"player_name": player_name},
     )
     assert response.status_code == 200
     assert response.json["code"] == 0
     assert response.headers["Cache-Control"] == "no-store"
     assert response.json["data"] == {
-        "player_name": "Steve",
+        "player_name": player_name,
         "whitelisted": whitelisted,
         "response": reply,
     }
     assert len(fake_rcon.instances) == 1
-    assert fake_rcon.instances[0].commands == [f"whitelist {action} Steve"]
+    assert fake_rcon.instances[0].commands == [f"whitelist {action} {player_name}"]
     assert fake_rcon.instances[0].closed
 
 
@@ -352,6 +358,8 @@ def test_whitelist_write_executes_once_and_returns_server_reply(
         {"player_name": "invalid-name"},
         {"player_name": "PlayerNameTooLong123"},
         {"player_name": "Steve\nstop"},
+        {"player_name": "Aurenic\n"},
+        {"player_name": "Aurenic\r\n"},
         {"player_name": "玩家"},
         {"player_name": "Steve", "command": "stop"},
     ],
@@ -518,3 +526,62 @@ def test_whitelist_options_does_not_execute_write(configured_client, fake_rcon, 
     )
     assert response.status_code == 200
     assert fake_rcon.instances == []
+
+
+def test_player_name_openapi_patterns_work_in_javascript(client):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("JavaScript 正则回归需要本地 Node.js")
+    spec = client.get("/api/v1/openapi.json").get_json()
+    patterns = [
+        next(
+            parameter["schema"]["pattern"]
+            for parameter in spec["paths"][f"/api/v1/gtnh/rcon/whitelist/{action}"][
+                "get"
+            ]["parameters"]
+            if parameter["name"] == "player_name"
+        )
+        for action in ("add", "remove")
+    ]
+    patterns.extend(
+        spec["components"]["schemas"][name]["properties"]["players"]["items"]["pattern"]
+        for name in ("OnlinePlayers", "Whitelist")
+    )
+    cases = [
+        ("Aurenic", True),
+        ("A", True),
+        ("Ab", True),
+        ("A" * 16, True),
+        ("Player_123", True),
+        ("", False),
+        ("A" * 17, False),
+        ("invalid-name", False),
+        ("玩家", False),
+        (" Aurenic", False),
+        ("Aurenic ", False),
+        ("Aurenic\n", False),
+        ("Aurenic\r\n", False),
+        ("Aurenic\u2028", False),
+        ("Aurenic\u2029", False),
+    ]
+    result = subprocess.run(
+        [
+            node,
+            "-e",
+            """
+const assert = require("node:assert/strict");
+const input = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+for (const pattern of input.patterns) {
+    for (const [name, valid] of input.cases) {
+        assert.equal(new RegExp(pattern).test(name), valid,
+                     JSON.stringify({pattern, name}));
+    }
+}
+""",
+        ],
+        input=json.dumps({"patterns": patterns, "cases": cases}),
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
