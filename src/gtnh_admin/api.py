@@ -57,6 +57,10 @@ bp = Blueprint("gtnh_admin", __name__, description="GTNH 服务端管理")
     headers=TRACE_ID_HEADERS,
 )
 def online_players():
+    """查询 GTNH 当前在线玩家。
+
+    返回在线人数、服务端人数上限和玩家名列表。
+    """
     try:
         data = rcon_service.get_online_players(current_app.config["GTNH"])
     except rcon_service.RconNotConfiguredError:

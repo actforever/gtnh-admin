@@ -9,7 +9,7 @@ docker build -f docker/Dockerfile -t redstinger:local .
 docker run -d --name redstinger --restart unless-stopped -p 8000:8000 redstinger:local
 ```
 
-默认访问 `http://<NAS地址>:8000/api/v1/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。OpenAPI 文档位于 `/api/v1/openapi.json`。
+默认访问 `http://<NAS地址>:8000/api/v1/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。交互式接口文档位于 `/api/v1/docs`，原始 OpenAPI 位于 `/api/v1/openapi.json`。
 
 配置优先级是环境变量 > `/app/config.yaml`。镜像仅将仓库的 `config.example.yaml` 复制为默认配置，不包含开发机真实 `config.yaml`；默认预设 `APP_HOST=0.0.0.0`。自定义名称和端口可改用下面的启动命令：
 

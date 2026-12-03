@@ -82,7 +82,9 @@ uv run python src/app.py
 }
 ```
 
-OpenAPI 文档位于 `GET /api/v1/openapi.json`。使用 Flask-Smorest 的 `Blueprint`，配合 `bp.arguments`、`bp.response` 和模块内的 `schemas.py` 声明接口契约。
+浏览器访问 `http://127.0.0.1:8000/api/v1/docs` 查看 Swagger UI，可按模块浏览接口、查看参数和响应模型，并通过 **Try it out → Execute** 在线调用。页面读取 `/api/v1/openapi.json`，新接口通过 Flask-Smorest 的 `Blueprint`、`bp.arguments`、`bp.response` 和 Marshmallow Schema 声明后自动展示，无需单独维护接口列表。
+
+Swagger UI 的 JavaScript/CSS 固定使用 jsDelivr 上的 5.36.0，浏览器需能访问该 CDN；OpenAPI JSON 和 API 请求由当前后端提供，已关闭外部在线校验器。离线环境可后续改为本地托管静态资源。
 
 ```powershell
 uv run pytest

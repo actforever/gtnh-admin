@@ -28,5 +28,6 @@ bp = Blueprint("health_check", __name__, description="HTTP 服务健康检查")
     headers=TRACE_ID_HEADERS,
 )
 def health_check():
+    """检查 HTTP 服务是否存活。"""
     # 当前服务不依赖外部资源，没有需要映射的业务异常。
     return ok(service.get_status())

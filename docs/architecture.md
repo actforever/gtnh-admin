@@ -12,7 +12,7 @@
 
 Flask-Smorest 默认 HTTP 错误处理器由应用统一处理器覆盖，保持 404、405、422 等错误的响应结构，并保留 `Allow` 等协议头。未处理异常交由 Flask 记录日志并转换为 500，响应不暴露异常详情。请求校验详情放在 `data.errors`。
 
-`GET /api/v1/openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构。所有接口统一使用 `/api/v1`；`GET /api/v1/health` 报告进程存活，`GET /api/v1/gtnh/players` 查询在线玩家。旧的无版本地址不再保留。当前 HTTP 接口按用户要求公开，后续统一实现鉴权。
+`GET /api/v1/openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构；`GET /api/v1/docs` 使用 Flask-Smorest 内置 Swagger UI 展示该文档，按 Blueprint 分组，支持查看参数、响应模型和在线调用，无需新增 Python 依赖或自建前端。所有接口统一使用 `/api/v1`；`GET /api/v1/health` 报告进程存活，`GET /api/v1/gtnh/players` 查询在线玩家。旧的无版本地址不再保留。当前 HTTP 接口按用户要求公开，后续统一实现鉴权。
 
 GTNH Controller 调用 `gtnh_admin/service/rcon_service.py`，后者接收应用启动时加载的 `gtnh` 配置，使用 mctools 1.4.1 为每次请求创建独立 RCON 连接，登录后仅执行固定 `list` 命令，结束时关闭连接。服务层定义业务异常，Controller 分别映射业务码与 HTTP 状态；不自动重试，也不接受调用者传入地址、密码或命令。当前不使用数据库。
 
