@@ -64,7 +64,7 @@ redstinger/
 
 ## 本地开发
 
-使用 Windows 本地 uv 和 Python 3.13：
+以下命令在项目根目录执行，使用 Windows PowerShell、uv 和 Python 3.13：
 
 ```powershell
 uv sync --locked --group dev
@@ -97,6 +97,34 @@ uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 ```
+
+## 使用 Gunicorn 启动（macOS / Linux）
+
+以下命令均在项目根目录执行。Gunicorn 已声明为项目依赖，由 uv 安装到虚拟环境，无需通过 Homebrew 或全局 pip 安装：
+
+```sh
+uv sync --locked
+if [ ! -e config.yaml ]; then
+  cp config.example.yaml config.yaml
+fi
+
+PYTHONPATH=src uv run gunicorn \
+  --config docker/gunicorn.conf.py \
+  --access-logfile - \
+  --error-logfile - \
+  'app:create_app()'
+```
+
+`PYTHONPATH=src` 让配置文件与应用能导入源码模块；`app:create_app()` 表示导入 `src/app.py` 并调用应用工厂。Gunicorn 不执行该文件的 `__main__` 分支，而是由 gevent worker 完成 monkey patch 后加载应用。
+
+配置文件指定 2 个 gevent worker、每个最多 64 个连接，并关闭预加载。不要添加 `--preload` 或覆盖为 sync worker。监听地址和端口仍按环境变量 > `config.yaml` 读取，默认 `127.0.0.1:8000`；需要监听所有 IPv4 接口时，可在上述启动命令前设置：
+
+```sh
+export APP_HOST=0.0.0.0
+export APP_PORT=8000
+```
+
+启动后访问 `/api/v1/health` 和 `/docs` 验证服务，对应模块或文档开关须开启。前台运行时按 Ctrl+C 停止。Windows 本地使用上面的 `uv run python src/app.py`；生产容器按下节启动，镜像已配置 Gunicorn 命令，无需手动进入容器运行。
 
 ## 统一响应与模块约定
 
