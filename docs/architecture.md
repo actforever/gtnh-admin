@@ -1,6 +1,8 @@
 # 架构
 
-应用入口为 `src/app.py`，`create_app()` 创建 Flask 应用并注册 Flask-Smorest Api 和业务 Blueprint。源码运行时以 `src/` 为导入根目录，本项目是 HTTP 应用，不发布 Python wheel。
+应用入口为 `src/app.py`，`create_app()` 创建 Flask 应用并根据业务模块开关注册 Flask-Smorest Api 和业务 Blueprint。源码运行时以 `src/` 为导入根目录，本项目是 HTTP 应用，不发布 Python wheel。
+
+配置加载完成后，应用工厂分别检查 `gtnh.enabled` 和 `health_check.enabled`，只有启用时才导入模块、执行初始化并注册路由、hooks 与 OpenAPI。停用模块没有 HTTP 端点或文档条目，也不会因其业务连接字段或业务环境变量无效而阻止启动。两个业务模块均停用仍可创建应用；共享响应、配置、日志等 `common`、`utils`、`clients` 基础设施不设置开关，文档开关 `app.docs.enabled` 独立生效。新增业务模块按 `<对应配置节>.enabled` 延续此加载顺序。
 
 运行时保留同步 Flask 和 mctools，使用 gevent monkey patch 将 socket 等网络等待变为协作式 I/O；等待 RCON 时当前 greenlet 让出执行机会，同一 worker 可继续响应其他请求。这里使用 greenlet，不使用 asyncio 或 async 视图；CPU 密集工作仍会占用当前 worker。
 
@@ -16,7 +18,7 @@
 
 Flask-Smorest 默认 HTTP 错误处理器由应用统一处理器覆盖，保持 404、405、422 等错误的响应结构，并保留 `Allow` 等协议头。未处理异常交由 Flask 记录日志并转换为 500，响应不暴露异常详情。请求校验详情放在 `data.errors`。
 
-`GET /api/v1/openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构；`GET /docs` 使用 Flask-Smorest 内置 Swagger UI 展示该文档，按 Blueprint 分组，支持查看参数、响应模型和在线调用，无需新增 Python 依赖或自建前端。`app.docs.enabled` 默认开启，关闭时应用工厂不注册 Swagger UI 和 OpenAPI 路由，两个文档地址均返回 404，业务 Blueprint 仍正常注册。业务接口统一使用 `/api/v1`，Swagger UI 页面独立使用根路径 `/docs`；`GET /api/v1/health` 报告进程存活，GTNH RCON 接口位于 `/api/v1/gtnh/rcon`。旧的无版本地址及 `/api/v1/gtnh/players` 不再保留。当前 HTTP 接口按用户要求公开，后续统一实现鉴权。
+`GET /api/v1/openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构；`GET /docs` 使用 Flask-Smorest 内置 Swagger UI 展示该文档，按 Blueprint 分组，支持查看参数、响应模型和在线调用，无需新增 Python 依赖或自建前端。`app.docs.enabled` 默认开启，关闭时应用工厂不注册 Swagger UI 和 OpenAPI 路由，两个文档地址均返回 404，已启用的业务 Blueprint 仍正常注册。业务接口统一使用 `/api/v1`，Swagger UI 页面独立使用根路径 `/docs`；`GET /api/v1/health` 报告进程存活，GTNH RCON 接口位于 `/api/v1/gtnh/rcon`。旧的无版本地址及 `/api/v1/gtnh/players` 不再保留。当前 HTTP 接口按用户要求公开，后续统一实现鉴权。
 
 GTNH Controller 调用 `gtnh_admin/service/rcon_service.py`，后者接收应用启动时加载的 `gtnh` 配置，复用连接与登录代码，使用 mctools 1.4.1 为每次请求创建独立连接并在结束时关闭，不共享长连接。`/status` 仅检测连接与登录，成功返回 `connected`、`authenticated` 和非负的 `elapsed_ms`，不发送游戏命令；`/list` 执行固定 `list`；`/whitelist` 与 `/whitelist/list` 执行相同的 `whitelist list`。当前不使用数据库。
 
@@ -34,6 +36,6 @@ GTNH 性能接口未来放在 `/api/v1/gtnh` 下，不属于 RCON 连接状态�
 
 日志配置不覆盖 root 或第三方 logger，也不在导入时创建文件。文件日志由 concurrent-log-handler 处理多进程轮转，配置与限制见 [logging.md](logging.md)。
 
-应用配置由 `utils/config.py` 先用 safe_load 读取项目根目录 `config.yaml`，再覆盖已设置的 `APP_*`、`GTNH_*`，最后使用 Marshmallow 校验；无效环境值不会回退到文件。路径与工作目录无关，不在导入时读取，也不缓存或热更新。仓库只维护 `config.example.yaml`，真实配置不跟踪，容器从示例生成默认配置。
+应用配置由 `utils/config.py` 先用 safe_load 读取项目根目录 `config.yaml`，再覆盖已设置的 `APP_*`、`GTNH_ENABLED`、`HEALTH_CHECK_ENABLED` 并校验开关；只对启用模块继续合并和校验业务字段，例如 `GTNH_RCON_*`。停用模块的结果只包含 `enabled: false`，无效或未知业务字段被忽略。开关自身、全局 app、根未知字段及 YAML/模块映射结构始终校验；启用时无效环境值不会回退到文件。路径与工作目录无关，不在导入时读取，也不缓存或热更新。仓库只维护 `config.example.yaml`，真实配置不跟踪，容器从示例生成默认配置。
 
-`app.name` 设置 Flask 应用名称和 OpenAPI 标题；`app.host`、`app.port` 由本地入口、`docker/gunicorn.conf.py` 和 `health_check/probe.py` 共用。镜像预设 `APP_HOST=0.0.0.0`；探针将通配监听地址转换为对应回环地址，端口跟随配置，使用 HTTPConnection 避免代理环境变量干扰。
+`app.name` 设置 Flask 应用名称和 OpenAPI 标题；`app.host`、`app.port` 由本地入口、`docker/gunicorn.conf.py` 和 `health_check/probe.py` 共用。镜像预设 `APP_HOST=0.0.0.0`；探针将通配监听地址转换为对应回环地址，端口跟随配置，使用 HTTPConnection 避免代理环境变量干扰。健康检查关闭时 `/api/v1/health` 返回 404；独立探针在发送 HTTP 前明确报错，部署方须同时关闭 Docker 的镜像健康探针。

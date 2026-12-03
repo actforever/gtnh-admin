@@ -10,7 +10,7 @@ from utils import config
 @pytest.fixture(autouse=True)
 def config_file(monkeypatch, tmp_path_factory):
     for name in tuple(os.environ):
-        if name.startswith(("APP_", "GTNH_")):
+        if name.startswith(("APP_", "GTNH_", "HEALTH_CHECK_")):
             monkeypatch.delenv(name)
     example = Path(__file__).resolve().parents[1] / "config.example.yaml"
     path = tmp_path_factory.mktemp("config") / "config.yaml"

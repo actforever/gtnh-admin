@@ -22,10 +22,14 @@ app:
   docs:
     enabled: true
 gtnh:
+  enabled: true
   rcon_host: 127.0.0.1
   rcon_port: 25575
   rcon_password: ""
   rcon_timeout: 5
+
+health_check:
+  enabled: true
 ```
 
 | 配置字段 | 环境变量 | 示例值 | 说明 |
@@ -34,16 +38,20 @@ gtnh:
 | `app.host` | `APP_HOST` | `127.0.0.1` | 不含空白的监听主机地址，本地入口和 Gunicorn 共用。IPv6 使用不带方括号的地址，如 `::`。 |
 | `app.port` | `APP_PORT` | `8000` | 1 至 65535 的整数，本地入口、Gunicorn 和容器健康探针共用。 |
 | `app.docs.enabled` | `APP_DOCS_ENABLED` | `true` | 同时控制 Swagger UI 页面和 OpenAPI JSON，关闭后两个文档地址返回 404，业务接口不受影响。 |
+| `gtnh.enabled` | `GTNH_ENABLED` | `true` | 是否加载 GTNH 管理模块；关闭后不注册 RCON 接口或文档。 |
+| `health_check.enabled` | `HEALTH_CHECK_ENABLED` | `true` | 是否加载健康检查模块；关闭后健康接口返回 404。 |
 | `gtnh.rcon_host` | `GTNH_RCON_HOST` | `127.0.0.1` | RCON IPv4 地址或可解析为 IPv4 的主机名，不含空白。 |
 | `gtnh.rcon_port` | `GTNH_RCON_PORT` | `25575` | RCON 端口，1 至 65535 的整数。 |
-| `gtnh.rcon_password` | `GTNH_RCON_PASSWORD` | 空 | 原样使用的服务端密码；空值禁用全部 RCON 接口，不影响健康检查。 |
+| `gtnh.rcon_password` | `GTNH_RCON_PASSWORD` | 空 | 原样使用的服务端密码；模块启用时空值使 RCON 调用返回 1001 / HTTP 503，不移除接口。 |
 | `gtnh.rcon_timeout` | `GTNH_RCON_TIMEOUT` | `5` | 整次 RCON 连接、认证和命令操作的总秒数，正整数；同时作为 socket 超时值。 |
 
-只覆盖已设置的环境变量，其余字段读取文件；无效值会报错，不会悄悄回退。`GTNH_RCON_PASSWORD` 允许空值并覆盖文件中的密码，此时 RCON 接口返回未配置错误。端口和 RCON 超时的环境变量以十进制整数解析，YAML 中必须使用整数，不能使用字符串或布尔值。
+只覆盖已设置的环境变量，其余字段读取文件；参与校验的无效值会报错，不会悄悄回退。停用模块的业务字段和业务环境变量不参与校验。GTNH 模块启用时，`GTNH_RCON_PASSWORD` 允许空值并覆盖文件中的密码，此时 RCON 接口返回未配置错误。端口和 RCON 超时的环境变量以十进制整数解析，YAML 中必须使用整数，不能使用字符串或布尔值。
 
 RCON 操作共用一个 gevent 总时限，连接、认证、等待命令回复均消耗同一预算，部分回复不会重置计时。读取或登录超时返回业务码 1004 / HTTP 504；白名单写命令发送后超时返回结果未知的 1007 / HTTP 502，先查询名单确认，不能自动重试。此配置不包含 HTTP 请求排队等额外耗时。
 
-先覆盖字段再统一校验，因此环境变量能补齐文件中缺失的字段，或替换同字段的无效值。`app.name`、`app.host`、`app.port` 均必填，`app.docs.enabled` 缺省为 `true`；`gtnh` 节或其字段缺失时使用表中的默认值，兼容已有的仅含 `app` 配置文件。未知文件字段会报错，无关环境变量不参与配置。文件仍必须存在且内容为合法 YAML 映射，文件语法错误或 `app`、`app.docs`、`gtnh` 不是映射时不会被环境变量掩盖。错误以 `ConfigError` 中止启动。
+先覆盖环境变量再校验，因此环境变量能补齐文件中缺失的字段，或替换同字段的无效值。`app.name`、`app.host`、`app.port` 均必填；`app.docs.enabled`、`gtnh.enabled`、`health_check.enabled` 缺省为 `true`，缺少对应配置节也兼容旧配置。GTNH 启用时，缺失连接字段使用表中的默认值。
+
+文件必须存在且内容为合法 YAML 映射；全局 `app`、根级未知字段以及 `app`、`app.docs`、`gtnh`、`health_check` 的映射结构始终校验，文件语法或映射结构错误不能由环境变量掩盖。启用模块拒绝未知业务字段；停用模块忽略所有业务字段及业务环境变量，包括无效的 `GTNH_RCON_PORT` 和未知模块业务字段，只返回 `{"enabled": false}`。开关 `enabled` 自身仍须有效，错误以 `ConfigError` 中止启动。无关环境变量不参与配置。
 
 ```python
 from utils.config import load_config
@@ -52,7 +60,11 @@ settings = load_config()
 app_name = settings["app"]["name"]
 ```
 
-`app.docs.enabled` 在 YAML 中必须使用布尔值 `true`/`false`，不能写成字符串或数字。`APP_DOCS_ENABLED` 接受 `true`/`false`，忽略大小写；空值、额外空白、`1`/`0` 等均报错，不回退到文件。缺少整个 `app.docs` 节或设置为空映射时默认开启，兼容旧配置。
+`app.docs.enabled`、`gtnh.enabled`、`health_check.enabled` 在 YAML 中必须使用布尔值 `true`/`false`，不能写成字符串或数字。对应环境变量 `APP_DOCS_ENABLED`、`GTNH_ENABLED`、`HEALTH_CHECK_ENABLED` 只接受大小写不敏感的 `true`/`false`；空值、额外空白、`1`/`0` 均报错，不回退到文件。合法环境值可以覆盖 YAML 中同一开关的错误值；缺少开关时默认开启。
+
+设置 `gtnh.enabled: false` 会跳过 GTNH 模块导入、初始化和路由/hooks/OpenAPI 注册，接口返回 404。设置 `health_check.enabled: false` 同样移除健康检查接口；两个模块均关闭时应用仍可启动。`common`、`utils`、`clients` 是基础设施，不提供模块开关；`app.docs.enabled` 仅控制 Swagger UI 和 OpenAPI，保持独立。
+
+GTNH 模块关闭和密码留空含义不同：关闭模块时接口不存在；模块开启但密码为空时接口及文档仍存在，RCON 请求返回未配置错误。Docker 中关闭健康模块时须使用 `--no-healthcheck`，否则独立探针会明确失败且不会发送 HTTP。
 
 模块导入时不读取文件；每次调用重新读取文件及环境变量。运行中的应用不自动重载，修改配置后重启生效。日志实例名仍固定为 `redstinger`。
 
@@ -75,6 +87,6 @@ Docker 只将 `config.example.yaml` 复制为镜像的 `/app/config.yaml`，不�
 | `LOG_LEVEL` | `INFO` | 日志最低级别：DEBUG、INFO、WARNING、ERROR、CRITICAL，大小写不敏感。无效值使启动失败。 |
 | `LOG_DIR` | 空 | 空值仅输出控制台；非空时同时写 default.log 和 error.log。相对路径按进程工作目录解析，支持用户目录 ~，目录必须可创建且可写。 |
 
-`.env.example` 列出所有应用、GTNH 和日志环境变量，但应用不会自动读取 `.env`。可在启动前设置进程环境变量，或给 Docker 使用 `--env-file`。
+`.env.example` 列出所有应用、GTNH、健康模块和日志环境变量，但应用不会自动读取 `.env`。可在启动前设置进程环境变量，或给 Docker 使用 `--env-file`。
 
 不需要文件日志时，将 `LOG_DIR` 留空或移除该变量。Docker 工作目录为 `/app`，由非 root 用户运行，文件日志应使用可写的绝对路径和持久挂载，见 [logging.md](logging.md)。当前没有数据库或 Redis 配置。

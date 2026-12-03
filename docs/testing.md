@@ -19,9 +19,9 @@ uv run ruff format --check .
 
 日志测试覆盖默认控制台、配置目录后的文件分级、字典与惰性格式化、异常堆栈、trace ID 一致性、重复初始化及无效配置。文件操作仅使用 Windows 本地临时目录，不代表 Linux/NAS 上多进程轮转已验收。
 
-配置测试从 `config.example.yaml` 生成临时文件并隔离 APP_*、GTNH_* 环境变量，不依赖本机真实 `config.yaml`。覆盖文件定位、安全加载、字段校验、环境变量优先级和局部回退、Flask 名称/OpenAPI 标题、本地入口、Gunicorn 绑定及健康探针端口。入口参数与探针单元测试替换 WSGIServer、HTTPConnection；Gunicorn 配置测试检查 gevent worker、2 个进程、每进程 64 个连接及关闭预加载。单元测试不执行 Docker；下面的并发测试会在回环地址监听临时端口。
+配置测试从 `config.example.yaml` 生成临时文件并隔离 APP_*、GTNH_*、HEALTH_CHECK_* 环境变量，不依赖本机真实 `config.yaml`。覆盖文件定位、安全加载、字段校验、环境变量优先级和局部回退、Flask 名称/OpenAPI 标题、本地入口、Gunicorn 绑定及健康探针端口。入口参数与探针单元测试替换 WSGIServer、HTTPConnection；Gunicorn 配置测试检查 gevent worker、2 个进程、每进程 64 个连接及关闭预加载。单元测试不执行 Docker；下面的并发测试会在回环地址监听临时端口。
 
-GTNH 配置测试覆盖四个字段的默认值、环境变量覆盖、端口与超时校验、空密码禁用连接，以及兼容旧配置。RCON 测试替换客户端，覆盖配置传参、认证、连接关闭，以及 `/status` 只连接登录而不发送命令；不连接真实 GTNH。
+GTNH 配置测试覆盖连接字段与模块开关的默认值、环境变量覆盖、端口与超时校验、空密码禁用连接，以及兼容旧配置。RCON 测试替换客户端，覆盖配置传参、认证、连接关闭，以及 `/status` 只连接登录而不发送命令；不连接真实 GTNH。
 
 名单测试覆盖固定 `list`、`whitelist list` 命令，旧/新英文格式、颜色码、换行、逗号与 `and` 分隔、零人数、人数不符及重复/非法名字。白名单旧标题的 `seen` 不映射为人数上限或开关状态；未知回复返回错误。
 
@@ -31,10 +31,16 @@ GTNH 配置测试覆盖四个字段的默认值、环境变量覆盖、端口与
 
 路由迁移测试验证健康检查、OpenAPI 和 GTNH 接口使用 `/api/v1`，旧的 `/health`、`/openapi.json`、`/api/v1/gtnh/players` 返回 404，容器探针请求新路径。
 
-文档开关测试覆盖 `app.docs.enabled` 缺省兼容、嵌套结构与布尔类型校验、`APP_DOCS_ENABLED` 双向覆盖及无效值拒绝；验证 Swagger UI 位于根路径 `/docs`、旧 `/api/v1/docs` 返回 404；关闭文档后 `/docs` 和 `/api/v1/openapi.json` 均返回 404，而健康检查和 GTNH 路由仍可用。
+文档开关测试覆盖 `app.docs.enabled` 缺省兼容、嵌套结构与布尔类型校验、`APP_DOCS_ENABLED` 双向覆盖及无效值拒绝；验证 Swagger UI 位于根路径 `/docs`、旧 `/api/v1/docs` 返回 404；关闭文档后 `/docs` 和 `/api/v1/openapi.json` 均返回 404，而已启用的健康检查和 GTNH 路由仍可用。
 
 玩家名正则须兼容 Python 和 JavaScript；本地安装 Node.js 时，测试会用 JavaScript 引擎检查实际 OpenAPI 中的玩家名规则，覆盖合法名称、长度边界及末尾换行。未安装 Node.js 时仅跳过该项跨语言测试，HTTP 参数校验测试仍会运行。
 
 gevent 并发测试使用 Windows 本地的隔离 Python 子进程，在导入 Flask 和网络模块前 patch，然后启动 gevent WSGIServer 和回环假 RCON 服务。测试走真实 HTTP 与 RCON socket，验证慢 RCON 等待期间健康检查继续响应、并发请求 trace ID 不串用、连接/认证/读取共用总时限，以及写命令发送后超时归类为结果未知且不重试。子进程隔离避免全局 monkey patch 影响 pytest 主进程；所有端口与配置均为测试临时资源。
 
 这类测试没有连接真实 GTNH，也没有启动 Linux Gunicorn 或 Docker。生产验收还须验证 gevent worker 的加载顺序、慢请求期间的健康响应、超时和 trace 隔离，具体步骤见 [部署说明](deployment.md#gunicorngevent-并发验收)。
+
+业务模块开关测试覆盖 `gtnh.enabled`、`health_check.enabled` 的缺省开启、YAML 严格布尔类型、环境变量优先和严格 `true`/`false` 解析；合法环境值可覆盖文件中的错误开关值。停用 GTNH 时，无效连接字段、未知模块业务字段及无效 `GTNH_RCON_*` 不参与校验，加载结果只保留 `enabled: false`；全局 app、根未知字段、YAML 语法、模块映射结构和开关本身仍须校验。
+
+应用测试验证关闭模块不注册路由、hooks 或 OpenAPI，两个模块均关闭仍能启动，文档开关独立生效；使用隔离子进程验证条件判断发生在业务模块导入与初始化之前。GTNH 停用时路由返回 404，模块启用且密码为空时仍注册并返回 1001 / HTTP 503。健康模块关闭时独立探针明确报错，且不会调用 HTTPConnection。
+
+开关相关验证只使用 Windows 本地模拟和子进程；未启动 Docker 或连接真实 GTNH。容器中使用 `--no-healthcheck` 的实际部署效果由用户验收。

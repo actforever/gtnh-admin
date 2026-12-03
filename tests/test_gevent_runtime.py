@@ -192,7 +192,7 @@ def test_gevent_serves_health_during_rcon_and_closes_connection(tmp_path, mode, 
     environment = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("APP_", "GTNH_", "LOG_"))
+        if not key.startswith(("APP_", "GTNH_", "HEALTH_CHECK_", "LOG_"))
     }
     environment.update(
         PYTHONPATH=str(project_root / "src"),

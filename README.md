@@ -6,15 +6,17 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 
 ## 功能模块
 
-| 模块 | 用途 | 初始化范围 |
-| --- | --- | --- |
-| `gtnh_admin` | 管理 GTNH 服务端 | 已实现 RCON 连接检测、在线玩家查询与白名单查询/增删 |
-| `health_check` | 提供 HTTP 健康检查 | 实现 `GET /api/v1/health` |
-| `utils` | 全项目共用工具 | 请求 trace ID 与日志器 |
-| `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 |
-| `clients` | 第三方 API 客户端封装 | 预留模块 |
+| 模块 | 用途 | 当前能力 | 开关 |
+| --- | --- | --- | --- |
+| `gtnh_admin` | 管理 GTNH 服务端 | RCON 连接检测、在线玩家查询与白名单查询/增删 | `gtnh.enabled`，默认开启 |
+| `health_check` | HTTP 健康检查 | `GET /api/v1/health` | `health_check.enabled`，默认开启 |
+| `utils` | 全项目共用工具 | 配置、请求 trace ID 与日志器 | 基础设施，无开关 |
+| `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 | 基础设施，无开关 |
+| `clients` | 第三方 API 客户端封装 | 预留模块 | 基础设施，无开关 |
 
 健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。GTNH RCON 接口按请求连接配置的服务端；启动、停止、存档、备份和性能监控尚未实现。
+
+设置 `GTNH_ENABLED=false` 或 `HEALTH_CHECK_ENABLED=false` 可关闭对应业务模块，环境变量优先于文件。关闭后应用不导入、初始化或注册该模块，接口返回 404，也不出现在 OpenAPI 中；该模块的业务配置和业务环境变量不参与校验。两个模块都关闭时应用仍可启动，文档由独立的 `app.docs.enabled` 控制。开关格式与校验边界见 [配置说明](docs/configuration.md)。
 
 ## 目录结构
 
@@ -86,7 +88,7 @@ uv run python src/app.py
 
 接口文档默认开启，浏览器访问 `http://127.0.0.1:8000/docs` 查看 Swagger UI，可按模块浏览接口、查看参数和响应模型，并通过 **Try it out → Execute** 在线调用。页面读取 `/api/v1/openapi.json`，新接口通过 Flask-Smorest 的 `Blueprint`、`bp.arguments`、`bp.response` 和 Marshmallow Schema 声明后自动展示，无需单独维护接口列表。
 
-通过 `app.docs.enabled: false` 或环境变量 `APP_DOCS_ENABLED=false` 关闭文档，重启后 `/docs` 和 `/api/v1/openapi.json` 均返回 404，业务接口和健康检查不受影响；环境变量优先。
+通过 `app.docs.enabled: false` 或环境变量 `APP_DOCS_ENABLED=false` 关闭文档，重启后 `/docs` 和 `/api/v1/openapi.json` 均返回 404，业务接口和已启用的健康检查不受影响；环境变量优先。
 
 Swagger UI 的 JavaScript/CSS 固定使用 jsDelivr 上的 5.36.0，浏览器需能访问该 CDN；OpenAPI JSON 和 API 请求由当前后端提供，已关闭外部在线校验器。离线环境可后续改为本地托管静态资源。
 
@@ -117,7 +119,7 @@ docker run --rm -p 8000:8000 redstinger:local
 
 需要代理构建时，先填写 `scripts/build.sh` 中的 `PROXY_HOST`，再执行 `sh scripts/build.sh`。
 
-镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn/gevent，由非 root 用户运行，默认监听容器的 `0.0.0.0:8000`。生产配置为 2 个 gevent worker、每个 worker 连接上限 64，关闭应用预加载；保留镜像的 Gunicorn 启动方式。通过 `APP_NAME`、`APP_HOST`、`APP_PORT` 覆盖应用配置，Gunicorn 和健康探针读取同一配置；更改端口时同步调整 `-p` 映射。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。
+镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn/gevent，由非 root 用户运行，默认监听容器的 `0.0.0.0:8000`。生产配置为 2 个 gevent worker、每个 worker 连接上限 64，关闭应用预加载；保留镜像的 Gunicorn 启动方式。通过 `APP_NAME`、`APP_HOST`、`APP_PORT` 覆盖应用配置，Gunicorn 和健康探针读取同一配置；更改端口时同步调整 `-p` 映射。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。关闭健康检查模块时，Docker 启动必须加 `--no-healthcheck`；独立探针会明确报错，不会把停用状态当作健康。
 
 
 ## 日志
@@ -128,7 +130,7 @@ docker run --rm -p 8000:8000 redstinger:local
 
 ## GTNH RCON 接口
 
-在 `config.yaml` 配置 `gtnh.rcon_host`、`rcon_port`、`rcon_password`、`rcon_timeout`，对应 `GTNH_RCON_*` 环境变量优先；字段和默认值见 [配置说明](docs/configuration.md)。RCON 密码留空时禁用 RCON 操作，不影响 HTTP 启动和健康检查。`rcon_timeout` 是整次连接、认证和命令操作共用的总秒数，默认 5 秒，同时作为客户端 socket 超时值。
+在 `config.yaml` 配置 `gtnh.rcon_host`、`rcon_port`、`rcon_password`、`rcon_timeout`，对应 `GTNH_RCON_*` 环境变量优先；字段和默认值见 [配置说明](docs/configuration.md)。`gtnh.enabled=false` 会移除整个模块的接口；模块启用但 RCON 密码留空时，接口仍注册，调用返回业务码 1001 / HTTP 503，不影响 HTTP 启动和已启用的健康检查。`rcon_timeout` 是整次连接、认证和命令操作共用的总秒数，默认 5 秒，同时作为客户端 socket 超时值。
 
 接口统一位于 `/api/v1/gtnh/rcon`，当前公开访问，不接受连接参数或自定义命令；旧的 `/api/v1/gtnh/players` 已移除。
 

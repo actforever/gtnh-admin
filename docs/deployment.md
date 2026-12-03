@@ -23,6 +23,22 @@ Gunicorn 和健康探针都通过同一个加载器读取 `APP_HOST`、`APP_PORT
 
 也可用 Docker 的 `--env-file` 读取自行准备的环境文件，变量见 `.env.example`；应用本身不自动读取 `.env`。文件配置可用只读挂载覆盖 `/app/config.yaml`，环境变量仍优先。日志配置和挂载见 [配置说明](configuration.md) 与 [日志说明](logging.md)。
 
+## 业务模块开关
+
+`gtnh.enabled`、`health_check.enabled` 默认开启，分别可用 `GTNH_ENABLED`、`HEALTH_CHECK_ENABLED` 覆盖；布尔环境值只接受 `true`/`false`，修改后重启。关闭 GTNH 后不导入和初始化模块、不注册 RCON 路由/hooks/OpenAPI，相关接口返回 404；无效连接字段或 `GTNH_RCON_*` 环境变量也会被忽略。模块启用而密码为空时，接口仍存在，调用返回业务码 1001 / HTTP 503。
+
+关闭健康模块后 `/api/v1/health` 返回 404，必须同时关闭 Docker 镜像中的健康探针，例如：
+
+```sh
+docker run -d --name redstinger --restart unless-stopped \
+  --no-healthcheck -e HEALTH_CHECK_ENABLED=false \
+  -p 8000:8000 redstinger:local
+```
+
+独立运行健康探针时，它会识别健康模块关闭并明确报错，不发送 HTTP，也不会把停用状态伪装成健康。两个业务模块都可关闭，服务仍能启动；`APP_DOCS_ENABLED` 独立决定 `/docs` 与 OpenAPI 是否存在。
+
+部署验收应分别验证开关的环境覆盖、关闭模块的接口 404 和 OpenAPI 条目消失、两模块均关闭仍能启动。全局应用配置、YAML 语法、模块节映射结构及 enabled 本身仍需合法，不能通过关闭模块跳过这些检查。
+
 ## 使用代理构建
 
 先编辑 `scripts/build.sh` 顶部的 `PROXY_HOST` 常量，填写完整代理地址（协议、主机、端口），例如 `http://192.168.1.10:7890`。该地址仅为格式示例，须替换为构建环境能够访问的实际代理；默认留空，未填写时脚本会提示并退出。
@@ -49,9 +65,11 @@ Gunicorn 配置为 `worker_class="gevent"`、`workers=2`、`worker_connections=6
 
 Windows 本地仍用 `uv run python src/app.py`，入口在导入 Flask 前 patch，再运行 gevent WSGIServer；这是本地运行与测试方式，生产继续使用 Gunicorn。
 
-健康检查每 30 秒调用配置主机和端口的 `/api/v1/health`；通配地址 `0.0.0.0`、`::` 分别转为 `127.0.0.1`、`::1`。HTTP 请求超时为 3 秒，Docker 检查超时为 5 秒，连续失败 3 次标记 unhealthy，启动宽限期 10 秒。检查只验证 HTTP 服务存活，unhealthy 状态不会自行触发 Docker 重启。
+默认启用健康模块时，镜像探针每 30 秒调用配置主机和端口的 `/api/v1/health`；通配地址 `0.0.0.0`、`::` 分别转为 `127.0.0.1`、`::1`。HTTP 请求超时为 3 秒，Docker 检查超时为 5 秒，连续失败 3 次标记 unhealthy，启动宽限期 10 秒。检查只验证 HTTP 服务存活，unhealthy 状态不会自行触发 Docker 重启。
 
 ## 检查与停止
+
+使用 `--no-healthcheck` 时容器没有健康状态，跳过下面读取 `State.Health.Status` 的命令。
 
 ```sh
 docker logs redstinger
@@ -76,7 +94,7 @@ Windows 本地测试验证配置合并、Gunicorn 配置值、健康探针参数
 
 部署时使用真实配置的只读挂载或 `--env-file` 提供 `GTNH_RCON_HOST`、`GTNH_RCON_PORT`、`GTNH_RCON_PASSWORD`、`GTNH_RCON_TIMEOUT`，不要把密码写入镜像。Docker 桥接网络下的 `127.0.0.1` 指向后端容器自身，需要配置容器实际可访问的 GTNH 服务地址；当前 mctools RCON 客户端使用 IPv4 socket。
 
-启动 HTTP 服务不会连接 GTNH。部署验收按以下顺序进行：
+启动 HTTP 服务不会连接 GTNH。以下验收需启用 `gtnh.enabled` 和 `health_check.enabled`，按顺序进行：
 
 1. 请求 `/api/v1/health` 确认 HTTP 服务存活，再请求 `GET /api/v1/gtnh/rcon/status`，确认 `connected` 和 `authenticated` 为 `true`、`elapsed_ms` 非负；此接口不发送游戏命令。
 2. 请求 `GET /api/v1/gtnh/rcon/list`，对照服务端控制台 `list` 的在线人数、人数上限和名字，验证无人在线时返回空数组。
@@ -92,7 +110,7 @@ Windows 本地验证使用模拟客户端、Flask test client，以及隔离子�
 
 ## Gunicorn/gevent 并发验收
 
-以下验收由用户在 Linux/NAS 的隔离环境完成，不在本地运行 Docker 或修改生产服务器。使用真实 Gunicorn 配置与可控制延迟的测试 RCON 服务，保持 `worker_class="gevent"` 和 `preload_app=False`：
+以下验收由用户在 Linux/NAS 的隔离环境完成，不在本地运行 Docker 或修改生产服务器。使用真实 Gunicorn 配置与可控制延迟的测试 RCON 服务，启用 GTNH 与健康模块，并保持 `worker_class="gevent"` 和 `preload_app=False`：
 
 1. 同时发起至少 3 个等待 RCON 回复的只读请求，使其等待时间足以观察；等待期间持续请求 `/api/v1/health`，应保持 HTTP 200，无需等慢请求结束或超时。
 2. 分别让连接/登录或读取阶段超过 `GTNH_RCON_TIMEOUT`，检查业务码 1004 / HTTP 504，并确认连接关闭后能继续处理新请求；分段缓慢回复也不能反复重置整次操作时限。

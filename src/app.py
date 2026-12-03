@@ -13,8 +13,6 @@ from werkzeug.exceptions import HTTPException
 
 from common.http.api_response import error
 from common.http.schemas import TRACE_ID_HEADERS, ApiResponseSchema
-from gtnh_admin.api import bp as gtnh_admin_bp
-from health_check.api import bp as health_check_bp
 from utils.config import load_config
 from utils.log import configure_logging, log
 from utils.trace_context import get_trace_id
@@ -31,7 +29,6 @@ def create_app() -> Flask:
         API_TITLE=settings["name"],
         APP_HOST=settings["host"],
         APP_PORT=settings["port"],
-        GTNH=config["gtnh"],
         API_VERSION="v1",
         OPENAPI_VERSION="3.0.3",
         OPENAPI_URL_PREFIX="/" if settings["docs"]["enabled"] else None,
@@ -53,8 +50,16 @@ def create_app() -> Flask:
         },
         lazy=True,
     )
-    for blueprint in (health_check_bp, gtnh_admin_bp):
-        api.register_blueprint(blueprint, url_prefix="/api/v1")
+    # 判断开关后再导入，禁用模块的依赖和导入副作用不能影响应用启动。
+    if config["health_check"]["enabled"]:
+        from health_check.api import bp as health_check_bp
+
+        api.register_blueprint(health_check_bp, url_prefix="/api/v1")
+    if config["gtnh"]["enabled"]:
+        from gtnh_admin.api import bp as gtnh_admin_bp
+
+        app.config["GTNH"] = config["gtnh"]
+        api.register_blueprint(gtnh_admin_bp, url_prefix="/api/v1")
 
     @app.after_request
     def add_trace_header(response):

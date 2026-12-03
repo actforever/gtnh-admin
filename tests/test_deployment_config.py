@@ -1,3 +1,4 @@
+import json
 import runpy
 from pathlib import Path
 from unittest.mock import Mock
@@ -62,3 +63,23 @@ def test_probe_closes_connection_on_request_failure(monkeypatch):
     with pytest.raises(OSError, match="connection unavailable"):
         probe.check_health()
     connection.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("use_environment", [False, True])
+def test_disabled_health_module_does_not_run_docker_probe(
+    config_file, monkeypatch, use_environment
+):
+    if use_environment:
+        monkeypatch.setenv("HEALTH_CHECK_ENABLED", "false")
+    else:
+        document = {
+            "app": {"name": "probe-test", "host": "127.0.0.1", "port": 8000},
+            "health_check": {"enabled": False},
+        }
+        config_file.write_text(json.dumps(document), encoding="utf-8")
+        monkeypatch.delenv("HEALTH_CHECK_ENABLED", raising=False)
+    connection_factory = Mock()
+    monkeypatch.setattr(probe, "HTTPConnection", connection_factory)
+    with pytest.raises(RuntimeError, match="--no-healthcheck"):
+        probe.check_health()
+    connection_factory.assert_not_called()
