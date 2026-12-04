@@ -192,7 +192,7 @@ status 只包含 state、running、container_id、checked_at，是 Engine inspec
 
 runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，多个 worker 共用。启停不加锁；旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
 
-stop 保留挂载目录和卷；世界与配置仍须通过 volumes 持久化。超时不会取消 Docker 已收到的请求，也不会触发自动重试或强杀。镜像入口必须能正常停止，详见 [部署说明](docs/deployment.md)。
+stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出则由 Engine 终止进程，确认退出后删除容器并保留挂载目录和卷。后端任务超时不会取消 Engine 已收到的请求，也不自动重试。世界与配置仍须通过 volumes 持久化，镜像入口应能处理停止信号并及时保存，详见 [部署说明](docs/deployment.md)。
 
 ## 独立 Minecraft RCON
 

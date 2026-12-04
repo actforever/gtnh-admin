@@ -92,12 +92,12 @@ Co-authored-by: Codex <codex@openai.com>
 - container_name 可省略、null 或空字符串。有效配置值优先；未配置时读取 runtime/gtnh/container_name，不存在才生成 redstinger-gtnh-<UUID>，在独立 container_name.lock 内原子持久化；已有名称直接读取，名称锁不用于启停。配置值不覆盖已有备用名称文件；生成文件损坏时拒绝重新生成，显式配置可覆盖。
 - 容器仅通过准确名称选择，后续写操作固定 ID；允许管理已有同名容器，不校验 owner 标签，不创建或读取 operation.lock/owner/owner.lock/operation.json，不继承历史 unconfirmed_stop。自定义 labels 原样传入。
 - 常用容器参数同时覆盖 YAML/环境变量校验和 SDK 映射；cpus 转 nano_cpus，restart 转 restart_policy，可选 null 不传给 Engine。配置加载器不得导入 Docker，保持停用模块依赖隔离。
-- start 创建并运行；stop 确认停止后删除；restart 停止、删除后重建。保持挂载数据与卷，不强杀，不删除卷。
+- start 创建并运行；stop 确认停止后删除；restart 停止、删除后重建。保持挂载数据与卷，删除使用 force=False、v=False，不删除卷。
 - start/stop 先同步调用 status；已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false 与明确提示，不派发任务。仍存在的已退出容器需由 stop 清理。
 - 需要执行时派发 gevent greenlet，返回 202、accepted=true、in_progress=true 和“操作已提交”。各请求独立执行，不设置操作锁、忙碌判断或任务去重；in_progress 仅描述本次请求。写接口不返回 operation 快照。
 - 后台执行前再次检查准确名称与当前状态，随后固定容器 ID 操作。并发请求由 Engine 处理冲突，后端不串行化多步操作，不承诺 start/stop/restart 组合原子性。
 - status 只读 Engine，只返回 state/running/container_id/checked_at，不等待启停任务；网络受 engine.timeout 限制。running 不代表游戏就绪，absent 表示未创建/已删除。
 - info 返回控制器健康与精简 Engine 信息，不泄露环境、凭据或证书；URL 只允许 Unix socket 或 HTTPS 双向 TLS。
-- 支持停止 restarting 容器；stop 使用 timeout=-1，客户端超时不取消 Engine 操作。created/exited 直接删除，不按退出码、OOM 或停止配置拦截；运行中仍校验停止信号和 AutoRemove，确认 exited 后再删除。未确认停止则不删除或继续重启。失败记录安全日志，不自动重试；下一次显式调用重新检查 Docker 实况，不受旧文件阻止。
+- 支持停止 restarting 容器；stop 不传 timeout，沿用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒），到期由 Engine 发送 SIGKILL；禁止覆盖为无限等待。gtnh.control.timeout 仅限制后台任务总时长，客户端超时不取消 Engine 操作。created/exited 直接删除，不按退出码、OOM 或停止配置拦截；运行中仍校验停止信号和 AutoRemove，确认 exited 后再删除。未确认停止则不删除或继续重启。失败记录安全日志，不自动重试；下一次显式调用重新检查 Docker 实况，不受旧文件阻止。
 - worker 退出不自动恢复任务；后续请求重新判断状态。名称生成锁随进程退出释放，文件可保留。升级须重启所有 worker，旧文件残留无需清理。
 - 本地用真实 SDK 加模拟 HTTP 验证停止、删除、失败和并发；覆盖重复请求独立提交、旧操作锁忽略、容器名跨进程复用与配置优先级。真实 Linux/Gunicorn/Engine/GTNH 验收由用户完成，见 docs/deployment.md。

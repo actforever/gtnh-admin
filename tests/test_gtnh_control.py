@@ -127,7 +127,8 @@ def engine(monkeypatch):
             result.status_code = 204
         elif path == f"/containers/{state.id}/stop":
             assert request.method == "POST"
-            assert parse_qs(url.query) == {"t": ["-1"]}
+            # 不覆盖 Docker 的停止等待时间，尤其不能发送 t=-1 无限等待。
+            assert parse_qs(url.query) == {}
             if not state.ignore_stop:
                 state.status = "exited"
             result.status_code = 204

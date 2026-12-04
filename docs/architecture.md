@@ -36,7 +36,7 @@ POST start/stop 同步查实况，目标状态已满足则返回 200、accepted=
 
 各请求使用独立 SDK 会话，再次查询名称与状态，随后固定容器 ID 操作。Engine 处理并发冲突，后端不串行化这些操作，也不把多步调用视为事务。start 创建并运行；stop 停止并删除；restart 在一个后台任务中停止删除后重建。已存在但未运行的容器需先 stop 清理。
 
-stop 对 running/restarting 使用 timeout=-1，确认 exited 后以 force=False、v=False 删除；已有 created/exited 直接删除，不检查退出码、OOM 或停止配置。运行中仍拒绝 AutoRemove 和不安全停止信号，其他不支持的状态或未确认退出时不删除。失败仅记录安全日志，不自动重试，之后的显式请求重新根据 Docker 状态判断。
+stop 对 running/restarting 不传 timeout，遵循容器 StopTimeout 或 Engine 默认宽限期；Engine 到期可发送 SIGKILL，确认 exited 后以 force=False、v=False 删除；已有 created/exited 直接删除，不检查退出码、OOM 或停止配置。运行中仍拒绝 AutoRemove 和不安全停止信号，其他不支持的状态或未确认退出时不删除。失败仅记录安全日志，不自动重试，之后的显式请求重新根据 Docker 状态判断。
 
 不维护 operation.lock、operation.json、owner 或 owner.lock；旧文件不读取、不修改。任务结果仅存于当前 greenlet，进程退出不恢复执行；后续请求重新读实况，不受历史任务影响。所有 worker 使用相同配置与 runtime，以复用持久化容器名。
 

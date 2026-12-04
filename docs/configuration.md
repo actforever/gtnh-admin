@@ -45,7 +45,7 @@ gtnh.enabled 是 GTNH 模块唯一开关：启用时校验驱动配置、初始�
 
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
-| gtnh.control.timeout | GTNH_CONTROL_TIMEOUT | 120，整次后台任务总秒数，重启两步共用 |
+| gtnh.control.timeout | GTNH_CONTROL_TIMEOUT | 120，整次后台任务总秒数，重启两步共用，不是 Docker 停止宽限期 |
 | gtnh.control.driver.type | GTNH_CONTROL_DRIVER_TYPE | docker |
 | gtnh.control.driver.config.engine.url | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_URL | unix:///var/run/docker.sock |
 | gtnh.control.driver.config.engine.cert_dir | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_CERT_DIR | 空；HTTPS 时为包含 ca.pem、cert.pem、key.pem 的绝对目录 |
@@ -109,7 +109,7 @@ export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_ENVIRONMENT='{"EULA":"true"}'
 
 command/entrypoint 为 null 时继承默认行为；提供 entrypoint 而 command 为 null 时清空镜像 CMD，遵循 Compose 语义。复杂参数建议使用数组。
 
-restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)，不是 redstinger 对失败 API 操作的自动重试；POST stop 仍会先停止再删除容器。处于 restarting 的容器也会先停止；确认 exited 后删除，退出码和 OOM 记录不阻止清理。
+restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)，不是 redstinger 对失败 API 操作的自动重试；POST stop 仍会先停止再删除容器。处于 restarting 的容器也会先停止；stop 不覆盖容器 StopTimeout 或 Engine 默认宽限期，等待到期由 Engine 终止进程。确认 exited 后删除，退出码和 OOM 记录不阻止清理。
 
 参数仅在创建容器时应用；修改后重启 redstinger，再通过 POST restart 重建已有容器才会生效。start 对已经运行的容器保持幂等，不原地修改它的参数。
 

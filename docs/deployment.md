@@ -95,7 +95,7 @@ Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API �
 
 status/info 同步读 Engine，不创建查询任务、不等启停任务，仍可能等待网络，受 engine.timeout 限制。status 网络失败为 1101/502 或 1104/504；info 返回 healthy=false。running 不等于游戏已就绪，另查 RCON 和游戏登录。
 
-[Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 使用 timeout=-1，后端不会因等待超时强杀。gtnh.control.timeout 限制整个后台任务，但超时不取消已发给 Engine 的操作。失败或超时后记录日志，不会自动重试；后续显式请求重新查询当前 Docker 状态。若容器一直运行，应检查镜像入口是否正确转发停止信号以及服务端停机日志；本次改动不会让忽略信号的容器自动退出。
+[Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 不指定 timeout，使用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒）；先发送停止信号，到期仍未退出则由 Engine 发送 SIGKILL。后端确认 exited 后才删除容器，不再用 -1 覆盖为无限等待。gtnh.control.timeout 是后台任务总时限，超时不会撤销 Engine 操作，也不触发自动重试。镜像入口应正确转发停止信号并在宽限期内保存退出，否则 Engine 终止进程可能导致未保存的数据丢失。
 
 后台错误写入服务日志，包含动作、容器名和安全业务错误；不再保存任务文件。ControlConflict 表示名称、信号或状态冲突；TargetNotFound 表示镜像未准备；ControlUncertain 表示写入后结果未知。created/exited 直接删除，退出码、OOM 和停止配置不阻止清理。运行中仍校验停止信号和 AutoRemove；停止失败、超时或仍未退出时，不删除或继续重启。容器已退出不代表世界已正确保存。
 

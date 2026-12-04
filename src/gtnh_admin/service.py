@@ -342,8 +342,8 @@ class DockerGTNHControl(GTNHControl):
 
     def _stop(self, container, client):
         if container.status in ("running", "restarting"):
-            # 不在等待超时后强杀；客户端超时不会撤销 Engine 已接收的停止。
-            container.stop(timeout=-1)
+            # 沿用容器/Engine 的停止宽限期，避免覆盖为无限等待。
+            container.stop()
             container.reload()
             if container.status != "exited":
                 raise ControlUncertain()
