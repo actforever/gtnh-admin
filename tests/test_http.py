@@ -131,7 +131,7 @@ def test_enabled_documentation_exposes_ui_and_api_schema(client):
     assert "/api/v1/openapi.json" in response.get_data(as_text=True)
     spec_response = client.get("/api/v1/openapi.json")
     assert spec_response.status_code == 200
-    assert {"/api/v1/health", "/api/v1/gtnh/rcon/list"} <= set(
+    assert {"/api/v1/health", "/api/v1/rcon/list"} <= set(
         spec_response.get_json()["paths"]
     )
 
@@ -144,6 +144,6 @@ def test_disabled_documentation_keeps_api_routes_available(monkeypatch):
         assert response.status_code == 404
         assert ApiResponseSchema().validate(response.get_json()) == {}
     assert client.get("/api/v1/health").status_code == 200
-    players = client.get("/api/v1/gtnh/rcon/list")
+    players = client.get("/api/v1/rcon/list")
     assert players.status_code == 503
     assert players.get_json()["code"] == 1001

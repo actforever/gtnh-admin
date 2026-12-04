@@ -1,82 +1,43 @@
 # 配置
 
-## 应用配置与优先级
+项目使用根目录的 config.yaml，优先级为 **环境变量 > 配置文件 > 字段默认值**。文件定位不受工作目录影响，必须存在且为合法 YAML 映射；仓库只跟踪 config.example.yaml。修改后重启应用，应用不自动读取 .env 或热更新配置。
 
-`utils/config.py` 的 `load_config()` 以 **环境变量 > config.yaml** 的优先级合并配置，返回嵌套字典。文件路径根据模块源码位置确定，不受当前工作目录影响。
+首次使用时复制示例，不覆盖已有配置：
 
-仓库提供带注释的 `config.example.yaml`。首次开发时复制为 `config.yaml`，不要覆盖已有配置：
-
-```powershell
+~~~powershell
 if (-not (Test-Path -LiteralPath config.yaml)) {
     Copy-Item -LiteralPath config.example.yaml -Destination config.yaml
 }
-```
+~~~
 
-真实的 `config.yaml` 已被 Git 忽略，不能提交密钥或本地配置。初始示例内容：
+## 应用与模块
 
-```yaml
-app:
-  name: redstinger
-  host: 127.0.0.1
-  port: 8000
-  docs:
-    enabled: true
-gtnh:
-  enabled: true
-  rcon_host: 127.0.0.1
-  rcon_port: 25575
-  rcon_password: ""
-  rcon_timeout: 5
+| 配置 | 环境变量 | 默认值 / 说明 |
+| --- | --- | --- |
+| app.name | APP_NAME | 必填，非空应用名称 |
+| app.host | APP_HOST | 必填，HTTP 监听地址，不含空白 |
+| app.port | APP_PORT | 必填，1–65535 的整数 |
+| app.docs.enabled | APP_DOCS_ENABLED | true；Swagger UI 在 /docs，OpenAPI 在 /api/v1/openapi.json |
+| rcon.enabled | RCON_ENABLED | true；独立 RCON 模块 |
+| gtnh.enabled | GTNH_ENABLED | true；GTNH 管理模块，不影响 RCON |
+| health_check.enabled | HEALTH_CHECK_ENABLED | true；健康检查模块 |
 
-health_check:
-  enabled: true
-```
+模块关闭时不导入、初始化、注册路由、hooks 或 OpenAPI，结果只保留 enabled: false，跳过业务字段与业务环境变量校验。三个模块都关闭仍能启动。YAML 语法、根未知字段、app、模块映射结构和开关本身始终校验；启用模块拒绝未知字段。
 
-| 配置字段 | 环境变量 | 示例值 | 说明 |
-| --- | --- | --- | --- |
-| `app.name` | `APP_NAME` | `redstinger` | 非空白字符串，用于 Flask 应用名称和 OpenAPI 标题。 |
-| `app.host` | `APP_HOST` | `127.0.0.1` | 不含空白的监听主机地址，本地入口和 Gunicorn 共用。IPv6 使用不带方括号的地址，如 `::`。 |
-| `app.port` | `APP_PORT` | `8000` | 1 至 65535 的整数，本地入口、Gunicorn 和容器健康探针共用。 |
-| `app.docs.enabled` | `APP_DOCS_ENABLED` | `true` | 同时控制 Swagger UI 页面和 OpenAPI JSON，关闭后两个文档地址返回 404，业务接口不受影响。 |
-| `gtnh.enabled` | `GTNH_ENABLED` | `true` | 是否加载 GTNH 管理模块；关闭后不注册 RCON 接口或文档。 |
-| `health_check.enabled` | `HEALTH_CHECK_ENABLED` | `true` | 是否加载健康检查模块；关闭后健康接口返回 404。 |
-| `gtnh.rcon_host` | `GTNH_RCON_HOST` | `127.0.0.1` | RCON IPv4 地址或可解析为 IPv4 的主机名，不含空白。 |
-| `gtnh.rcon_port` | `GTNH_RCON_PORT` | `25575` | RCON 端口，1 至 65535 的整数。 |
-| `gtnh.rcon_password` | `GTNH_RCON_PASSWORD` | 空 | 原样使用的服务端密码；模块启用时空值使 RCON 调用返回 1001 / HTTP 503，不移除接口。 |
-| `gtnh.rcon_timeout` | `GTNH_RCON_TIMEOUT` | `5` | 整次 RCON 连接、认证和命令操作的总秒数，正整数；同时作为 socket 超时值。 |
+YAML 开关只接受布尔值；开关环境变量只接受大小写不敏感的 true/false，不接受空值、空白或 1/0。先覆盖环境变量再校验，合法环境值可以替换文件中的错误值。整数环境变量按十进制读取；整数 YAML 字段不接受字符串、布尔值或小数。
 
-只覆盖已设置的环境变量，其余字段读取文件；参与校验的无效值会报错，不会悄悄回退。停用模块的业务字段和业务环境变量不参与校验。GTNH 模块启用时，`GTNH_RCON_PASSWORD` 允许空值并覆盖文件中的密码，此时 RCON 接口返回未配置错误。端口和 RCON 超时的环境变量以十进制整数解析，YAML 中必须使用整数，不能使用字符串或布尔值。
+镜像设置 APP_HOST=0.0.0.0；本地入口、Gunicorn 和健康探针使用相同配置。健康模块关闭时部署须加 --no-healthcheck，独立探针会明确失败。
 
-RCON 操作共用一个 gevent 总时限，连接、认证、等待命令回复均消耗同一预算，部分回复不会重置计时。读取或登录超时返回业务码 1004 / HTTP 504；白名单写命令发送后超时返回结果未知的 1007 / HTTP 502，先查询名单确认，不能自动重试。此配置不包含 HTTP 请求排队等额外耗时。
+## 独立 RCON 模块
 
-先覆盖环境变量再校验，因此环境变量能补齐文件中缺失的字段，或替换同字段的无效值。`app.name`、`app.host`、`app.port` 均必填；`app.docs.enabled`、`gtnh.enabled`、`health_check.enabled` 缺省为 `true`，缺少对应配置节也兼容旧配置。GTNH 启用时，缺失连接字段使用表中的默认值。
+| 配置 | 环境变量 | 默认值 / 说明 |
+| --- | --- | --- |
+| rcon.host | RCON_HOST | 127.0.0.1，IPv4 地址或能解析为 IPv4 的主机名 |
+| rcon.port | RCON_PORT | 25575，1–65535 |
+| rcon.password | RCON_PASSWORD | 空字符串；留空时接口返回 1001 / HTTP 503 |
+| rcon.timeout | RCON_TIMEOUT | 5，连接、认证和命令共用的总秒数，正整数 |
 
-文件必须存在且内容为合法 YAML 映射；全局 `app`、根级未知字段以及 `app`、`app.docs`、`gtnh`、`health_check` 的映射结构始终校验，文件语法或映射结构错误不能由环境变量掩盖。启用模块拒绝未知业务字段；停用模块忽略所有业务字段及业务环境变量，包括无效的 `GTNH_RCON_PORT` 和未知模块业务字段，只返回 `{"enabled": false}`。开关 `enabled` 自身仍须有效，错误以 `ConfigError` 中止启动。无关环境变量不参与配置。
-
-```python
-from utils.config import load_config
-
-settings = load_config()
-app_name = settings["app"]["name"]
-```
-
-`app.docs.enabled`、`gtnh.enabled`、`health_check.enabled` 在 YAML 中必须使用布尔值 `true`/`false`，不能写成字符串或数字。对应环境变量 `APP_DOCS_ENABLED`、`GTNH_ENABLED`、`HEALTH_CHECK_ENABLED` 只接受大小写不敏感的 `true`/`false`；空值、额外空白、`1`/`0` 均报错，不回退到文件。合法环境值可以覆盖 YAML 中同一开关的错误值；缺少开关时默认开启。
-
-设置 `gtnh.enabled: false` 会跳过 GTNH 模块导入、初始化和路由/hooks/OpenAPI 注册，接口返回 404。设置 `health_check.enabled: false` 同样移除健康检查接口；两个模块均关闭时应用仍可启动。`common`、`utils`、`clients` 是基础设施，不提供模块开关；`app.docs.enabled` 仅控制 Swagger UI 和 OpenAPI，保持独立。
-
-GTNH 模块关闭和密码留空含义不同：关闭模块时接口不存在；模块开启但密码为空时接口及文档仍存在，RCON 请求返回未配置错误。Docker 中关闭健康模块时须使用 `--no-healthcheck`，否则独立探针会明确失败且不会发送 HTTP。
-
-模块导入时不读取文件；每次调用重新读取文件及环境变量。运行中的应用不自动重载，修改配置后重启生效。日志实例名仍固定为 `redstinger`。
-
-Windows PowerShell 覆盖示例：
-
-```powershell
-$env:APP_NAME = "redstinger-dev"
-$env:APP_PORT = "9000"
-uv run python src/app.py
-```
-
-Docker 只将 `config.example.yaml` 复制为镜像的 `/app/config.yaml`，不会打包开发机真实配置。镜像预设 `APP_HOST=0.0.0.0`，使默认发布端口可从容器外访问；需要更改主机时使用环境变量覆盖它。端口默认来自示例配置，设置 `APP_PORT` 后须同步调整端口映射。部署示例见 [deployment.md](deployment.md)。
+超时也用于 socket。接收部分回复不重置总时限；写命令发送后的超时或断线返回结果未知，不能自动重试。
 
 ## 生命周期驱动
 
@@ -105,3 +66,5 @@ Docker 只将 `config.example.yaml` 复制为镜像的 `/app/config.yaml`，不�
 `.env.example` 列出所有应用、GTNH、健康模块和日志环境变量，但应用不会自动读取 `.env`。可在启动前设置进程环境变量，或给 Docker 使用 `--env-file`。
 
 不需要文件日志时，将 `LOG_DIR` 留空或移除该变量。Docker 工作目录为 `/app`，由非 root 用户运行，文件日志应使用可写的绝对路径和持久挂载，见 [logging.md](logging.md)。当前没有数据库或 Redis 配置。
+
+RCON 已独立：旧 gtnh.rcon_* 配置移至 rcon.*，GTNH_RCON_* 改为 RCON_*，使用 RCON_ENABLED 控制模块。

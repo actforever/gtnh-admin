@@ -8,15 +8,16 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 
 | 模块 | 用途 | 当前能力 | 开关 |
 | --- | --- | --- | --- |
-| `gtnh_admin` | 管理 GTNH 服务端 | RCON 查询与白名单增删、按需启用 Docker 生命周期控制 | `gtnh.enabled`，默认开启 |
+| `gtnh_admin` | 管理 GTNH 服务端 | 按需启用 Docker 生命周期控制 | `gtnh.enabled`，默认开启 |
+| `rcon` | Minecraft RCON | 连接检测、在线玩家、白名单增删 | `rcon.enabled`，默认开启 |
 | `health_check` | HTTP 健康检查 | `GET /api/v1/health` | `health_check.enabled`，默认开启 |
 | `utils` | 全项目共用工具 | 配置、请求 trace ID 与日志器 | 基础设施，无开关 |
 | `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 | 基础设施，无开关 |
 | `clients` | 第三方 API 客户端封装 | 预留模块 | 基础设施，无开关 |
 
-健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。GTNH RCON 接口按请求连接配置的服务端；容器启停由独立开关控制。存档、备份和性能监控尚未实现。
+健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。独立 RCON 接口按请求连接配置的服务端；容器启停由独立开关控制。存档、备份和性能监控尚未实现。
 
-设置 `GTNH_ENABLED=false` 或 `HEALTH_CHECK_ENABLED=false` 可关闭对应业务模块，环境变量优先于文件。关闭后应用不导入、初始化或注册该模块，接口返回 404，也不出现在 OpenAPI 中；该模块的业务配置和业务环境变量不参与校验。两个模块都关闭时应用仍可启动，文档由独立的 `app.docs.enabled` 控制。开关格式与校验边界见 [配置说明](docs/configuration.md)。
+设置 `GTNH_ENABLED=false`、`RCON_ENABLED=false` 或 `HEALTH_CHECK_ENABLED=false` 可关闭对应业务模块，环境变量优先于文件。关闭后应用不导入、初始化或注册该模块，接口返回 404，也不出现在 OpenAPI 中；该模块的业务配置和业务环境变量不参与校验。三个模块都关闭时应用仍可启动，文档由独立的 `app.docs.enabled` 控制。开关格式与校验边界见 [配置说明](docs/configuration.md)。
 
 ## 目录结构
 
@@ -38,13 +39,12 @@ redstinger/
 │   │   └── model.py              # Model：数据库实体；当前无实体
 │   ├── gtnh_admin/
 │   │   ├── api/
-│   │   │   ├── cron_api.py       # RCON 查询与白名单接口
 │   │   │   └── control_api.py    # 生命周期接口
 │   │   ├── schemas.py            # GTNH 参数与响应模型
 │   │   ├── model.py              # 暂无数据库实体
 │   │   └── service/
-│   │       ├── control_service.py # 生命周期策略与 Docker 驱动
-│   │       └── rcon_service.py   # RCON 连接、固定命令与结果解析
+│   │       └── control_service.py # 生命周期策略与 Docker 驱动
+│   ├── rcon/                    # 独立 RCON，api.py/service.py/schemas.py/model.py
 │   ├── common/
 │   │   ├── http/
 │   │   │   ├── schemas.py        # ApiResponseSchema
@@ -170,55 +170,38 @@ docker run --rm -p 8000:8000 redstinger:local
 | `POST /api/v1/gtnh/stop` | 请求停止，已停止时直接返回 |
 | `POST /api/v1/gtnh/restart` | 确认停止后启动，原本已停止时直接启动 |
 
-请求无需参数或正文。成功时 `data` 形如 `{"driver":"docker","state":"running","running":true}`。容器运行时 GTNH 可能仍在加载，可另查 `/api/v1/gtnh/rcon/status` 确认 RCON 登录。启停不依赖 RCON 密码。
+请求无需参数或正文。成功时 `data` 形如 `{"driver":"docker","state":"running","running":true}`。容器运行时 GTNH 可能仍在加载，可另查 `/api/v1/rcon/info` 确认 RCON 登录。启停不依赖 RCON 密码。
 
 HTTP 当前无鉴权。启用前请限制访问来源，并验证容器能正常保存世界、响应停止信号。具体配置、错误处理和验收见 [配置说明](docs/configuration.md#生命周期驱动) 和 [部署说明](docs/deployment.md#docker-生命周期控制)。
 
-## GTNH RCON 接口
+## 独立 Minecraft RCON
 
-在 `config.yaml` 配置 `gtnh.rcon_host`、`rcon_port`、`rcon_password`、`rcon_timeout`，对应 `GTNH_RCON_*` 环境变量优先；字段和默认值见 [配置说明](docs/configuration.md)。`gtnh.enabled=false` 会移除整个模块的接口；模块启用但 RCON 密码留空时，接口仍注册，调用返回业务码 1001 / HTTP 503，不影响 HTTP 启动和已启用的健康检查。`rcon_timeout` 是整次连接、认证和命令操作共用的总秒数，默认 5 秒，同时作为客户端 socket 超时值。
+模块位于 src/rcon，配置为 rcon.enabled、host、port、password、timeout，对应 RCON_ENABLED/HOST/PORT/PASSWORD/TIMEOUT。它独立于 GTNH，可用于兼容当前命令及英文回复格式的其他 Minecraft 服务端。
 
-接口统一位于 `/api/v1/gtnh/rcon`，当前公开访问，不接受连接参数或自定义命令；旧的 `/api/v1/gtnh/players` 已移除。
+| 方法与路径 | 用途 |
+| --- | --- |
+| GET /api/v1/rcon/info | 返回 host、port、healthy、connected、authenticated、elapsed_ms |
+| GET /api/v1/rcon/list | 查询 online_count、max_players、players |
+| GET /api/v1/rcon/whitelist | 查询 count、players |
+| GET /api/v1/rcon/whitelist/list | 同上 |
+| POST /api/v1/rcon/whitelist/add?player_name=Steve | 添加白名单玩家 |
+| POST /api/v1/rcon/whitelist/remove?player_name=Steve | 移除白名单玩家 |
 
-| 方法与相对路径 | 用途 | 成功响应的 data |
+写操作仍通过 player_name 查询参数传名，改用 POST；GET/HEAD 返回 405，不执行命令。名字支持 1–16 位英文字母、数字、下划线。所有响应 no-store，不接受任意目标、凭据或命令。
+
+密码为空时接口仍注册，调用返回 1001/503；rcon.enabled=false 才移除接口。info 的 elapsed_ms 是连接、认证及关闭总耗时，不是游戏性能指标。白名单列表不代表白名单限制是否开启。
+
+| 业务码 | HTTP | 含义 |
 | --- | --- | --- |
-| `GET /status` | 仅连接并登录，检测 RCON 是否可用 | `connected: true`、`authenticated: true`、非负的 `elapsed_ms` |
-| `GET /list` | 执行 `list`，查询在线玩家 | `online_count`、`max_players`、`players` |
-| `GET /whitelist` | 查询白名单 | `count`、`players` |
-| `GET /whitelist/list` | 与 `/whitelist` 相同 | `count`、`players` |
-| `GET /whitelist/add?player_name=Steve` | 添加白名单玩家 | `player_name`、`whitelisted: true`、`response` |
-| `GET /whitelist/remove?player_name=Steve` | 移除白名单玩家 | `player_name`、`whitelisted: false`、`response` |
-
-`response` 是服务端的成功回复文本。白名单查询只返回名单，不表示白名单功能是否开启；旧版回复中的 `seen` 也不是人数上限。`/status` 检测连接和认证，不代表游戏性能。
-
-白名单增删按当前接口约定使用 GET，请求即执行修改；客户端不要预取或自动重试这些地址。所有 RCON 响应均带 `Cache-Control: no-store`，写端点拒绝 HEAD 并返回 405。用户名只能包含 1 至 16 个英文字母、数字或下划线，兼容早期单字符、双字符名称；缺少必填参数、非法值或未知查询参数返回 422。
-
-`GET /api/v1/gtnh/rcon/list` 成功示例：
-
-```json
-{
-  "code": 0,
-  "message": "ok",
-  "data": {
-    "online_count": 2,
-    "max_players": 20,
-    "players": ["Steve", "Alex"]
-  }
-}
-```
-
-| 业务码 | HTTP 状态 | 含义 |
-| --- | --- | --- |
-| 1001 | 503 | 未配置 RCON 密码 |
-| 1002 | 502 | RCON 登录失败 |
+| 1001 | 503 | 密码未配置 |
+| 1002 | 502 | 认证失败 |
 | 1003 | 502 | 连接失败或中断 |
-| 1004 | 504 | 连接、登录或读取操作超过 RCON 时限 |
-| 1005 | 502 | 查询回复或名单格式无效 |
-| 1006 | 502 | 服务端明确拒绝命令 |
-| 1007 | 502 | 写命令发出后结果未知，需先查询白名单确认 |
-| 1008 | 422 | Service 拒绝非法玩家名 |
-| 422 | 422 | HTTP 查询参数校验失败 |
+| 1004 | 504 | 整次读取/连接操作超时 |
+| 1005 | 502 | 查询回复格式无效 |
+| 1006 | 502 | 明确拒绝白名单修改 |
+| 1007 | 502 | 写入结果未知，先查名单，不自动重试 |
+| 1008 | 422 | Service 玩家名无效 |
 
-业务码与 HTTP 状态分别表示业务结果和 HTTP 结果。写入后超时、断线、协议异常或无法识别回复不会被当作明确失败，也不会自动重试；应先查询白名单，再决定下一次操作。
+HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace ID 仅在 X-Trace-ID 头中。HTTP 当前公开，后续统一鉴权。
 
-错误正文仍为 `code`、`message`、`data`，追踪标识位于 `X-Trace-ID` 响应头。名单解析支持原版英文旧/新格式、颜色码和逗号或 `and` 分隔，模组或语言修改的格式需按实际输出适配。性能接口未来放在 `/api/v1/gtnh` 下；存档 `/save` 和文件备份尚未实现。实际 GTNH/NAS 验收见 [部署说明](docs/deployment.md)。
+旧 /api/v1/gtnh/rcon/* 和 RCON status 已移除；配置 gtnh.rcon_* 移至 rcon.*，GTNH_RCON_* 改为 RCON_*。

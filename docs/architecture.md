@@ -2,7 +2,7 @@
 
 应用入口为 `src/app.py`，`create_app()` 创建 Flask 应用并根据业务模块开关注册 Flask-Smorest Api 和业务 Blueprint。源码运行时以 `src/` 为导入根目录，本项目是 HTTP 应用，不发布 Python wheel。
 
-配置加载完成后，应用工厂分别检查 `gtnh.enabled` 和 `health_check.enabled`，只有启用时才导入模块、执行初始化并注册路由、hooks 与 OpenAPI。停用模块没有 HTTP 端点或文档条目，也不会因其业务连接字段或业务环境变量无效而阻止启动。两个业务模块均停用仍可创建应用；共享响应、配置、日志等 `common`、`utils`、`clients` 基础设施不设置开关，文档开关 `app.docs.enabled` 独立生效。新增业务模块按 `<对应配置节>.enabled` 延续此加载顺序。
+配置加载完成后，应用工厂分别检查 `rcon.enabled`、`gtnh.enabled` 和 `health_check.enabled`，只有启用时才导入模块、执行初始化并注册路由、hooks 与 OpenAPI。停用模块没有 HTTP 端点或文档条目，也不会因其业务连接字段或业务环境变量无效而阻止启动。三个业务模块均停用仍可创建应用；共享响应、配置、日志等 `common`、`utils`、`clients` 基础设施不设置开关，文档开关 `app.docs.enabled` 独立生效。新增业务模块按 `<对应配置节>.enabled` 延续此加载顺序。
 
 运行时保留同步 Flask 和 mctools，使用 gevent monkey patch 将 socket 等网络等待变为协作式 I/O；等待 RCON 时当前 greenlet 让出执行机会，同一 worker 可继续响应其他请求。这里使用 greenlet，不使用 asyncio 或 async 视图；CPU 密集工作仍会占用当前 worker。
 
@@ -18,17 +18,18 @@
 
 Flask-Smorest 默认 HTTP 错误处理器由应用统一处理器覆盖，保持 404、405、422 等错误的响应结构，并保留 `Allow` 等协议头。未处理异常交由 Flask 记录日志并转换为 500，响应不暴露异常详情。请求校验详情放在 `data.errors`。
 
-`GET /api/v1/openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构；`GET /docs` 使用 Flask-Smorest 内置 Swagger UI 展示该文档，按 Blueprint 分组，支持查看参数、响应模型和在线调用，无需新增 Python 依赖或自建前端。`app.docs.enabled` 默认开启，关闭时应用工厂不注册 Swagger UI 和 OpenAPI 路由，两个文档地址均返回 404，已启用的业务 Blueprint 仍正常注册。业务接口统一使用 `/api/v1`，Swagger UI 页面独立使用根路径 `/docs`；`GET /api/v1/health` 报告进程存活，GTNH RCON 接口位于 `/api/v1/gtnh/rcon`。旧的无版本地址及 `/api/v1/gtnh/players` 不再保留。当前 HTTP 接口按用户要求公开，后续统一实现鉴权。
+`GET /api/v1/openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构；`GET /docs` 使用 Flask-Smorest 内置 Swagger UI 展示该文档，按 Blueprint 分组，支持查看参数、响应模型和在线调用，无需新增 Python 依赖或自建前端。`app.docs.enabled` 默认开启，关闭时应用工厂不注册 Swagger UI 和 OpenAPI 路由，两个文档地址均返回 404，已启用的业务 Blueprint 仍正常注册。业务接口统一使用 `/api/v1`，Swagger UI 页面独立使用根路径 `/docs`；`GET /api/v1/health` 报告进程存活，GTNH RCON 接口位于 `/api/v1/rcon`。旧的无版本地址及 `/api/v1/gtnh/players` 不再保留。当前 HTTP 接口按用户要求公开，后续统一实现鉴权。
 
-RCON 控制器 `gtnh_admin/api/cron_api.py` 调用 `gtnh_admin/service/rcon_service.py`，后者接收应用启动时加载的 `gtnh` 配置，复用连接与登录代码，使用 mctools 1.4.1 为每次请求创建独立连接并在结束时关闭，不共享长连接。`/status` 仅检测连接与登录，成功返回 `connected`、`authenticated` 和非负的 `elapsed_ms`，不发送游戏命令；`/list` 执行固定 `list`；`/whitelist` 与 `/whitelist/list` 执行相同的 `whitelist list`。当前不使用数据库。
+## 独立 RCON
 
-`gtnh.rcon_timeout` 对一次 RCON 连接、认证和命令操作设置共同的总时限，socket 仍使用同值作为自身超时；收到部分数据不会重新获得完整的操作预算。超时会关闭本次连接，读取或登录阶段返回业务码 1004 / HTTP 504，写命令发送后返回结果未知的 1007 / HTTP 502。计时范围是 RCON 操作，不保证 HTTP 排队、应用处理及网络传输的总耗时；总时限依赖 gevent 的协作调度。
 
-Service 解析原版英文旧格式和新版格式，兼容颜色码、换行、逗号及 `and` 分隔的名单。在线列表返回 `online_count`、`max_players`、`players`；白名单返回 `count`、`players`，旧回复中的 `seen` 是历史见过的玩家数，不是容量，也不能据此判断白名单是否开启。空列表必须有明确的零人数回复；未知文本、名单数量不符或重复/非法用户名返回上游错误。模组改变格式或语言时需根据实际回复新增解析与测试。RCON 协议没有 HTTP 请求头，因此不发送 X-Trace-ID 给 RCON 服务端。
+rcon/api.py 调用 rcon/service.py，使用独立 rcon 配置。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，写操作通过 player_name 查询参数传名。原 /api/v1/gtnh/rcon/* 和 RCON status 均移除。
 
-`/whitelist/add` 和 `/whitelist/remove` 按用户指定使用 GET，以 `player_name` 查询参数选择玩家，执行固定的白名单增删命令。Schema 和 Service 均限制用户名为 1 至 16 个英文字母、数字或下划线；Controller 拒绝未知查询参数，调用方不能传入目标、凭据或任意命令。成功数据为 `player_name`、`whitelisted` 和服务端成功回复 `response`；这不代表白名单开关状态。所有 RCON 响应带 `Cache-Control: no-store`，写端点明确拒绝 HEAD，避免其触发修改。
+info 只连接、认证并关闭，返回 host、port、healthy、connected、authenticated、elapsed_ms；elapsed_ms 是连接、认证及关闭总耗时，不是 ICMP ping 或游戏 tick 延迟。认证和网络失败沿用各自业务错误，不伪装成功。
 
-服务层定义业务异常，由 Controller 分别映射业务码和 HTTP 状态。已知命令拒绝返回业务码 1006 / HTTP 502；写命令发出后超时、断线、协议异常或无法识别回复时，返回结果未知的业务码 1007 / HTTP 502。此时先通过白名单查询确认实际状态，再决定是否再次操作；所有命令均不自动重试。Service 的非法用户名异常映射业务码 1008 / HTTP 422，HTTP 参数校验仍使用标准 422 响应。1001 至 1005 的业务码与 HTTP 状态映射保持不变，1004 的 RCON 超时范围扩展为整次操作总时限。
+名单解析保留原版新旧英文格式、颜色码、逗号及 and 分隔支持；未知格式、人数不符或非法/重复名字拒绝。名字允许 1–16 位英文字母、数字、下划线，兼容历史短名字。白名单列表不代表是否开启白名单限制。写参数在 HTTP 与 Service 层都校验，不能传目标、凭据或任意命令。
+
+rcon.timeout 限制整次连接、认证、命令操作；socket 超时使用同值。读取超时为 1004/504，写命令发出后的超时、断线或未知回复为 1007/502，须查名单后再决定，不自动重试。所有响应 no-store；GET/HEAD 访问写路径返回 405，无副作用。
 
 GTNH 性能接口未来放在 `/api/v1/gtnh` 下，不属于 RCON 连接状态检查。存档和文件备份尚未实现。
 
@@ -40,6 +41,6 @@ GTNH 性能接口未来放在 `/api/v1/gtnh` 下，不属于 RCON 连接状态�
 
 日志配置不覆盖 root 或第三方 logger，也不在导入时创建文件。文件日志由 concurrent-log-handler 处理多进程轮转，配置与限制见 [logging.md](logging.md)。
 
-应用配置由 `utils/config.py` 先用 safe_load 读取项目根目录 `config.yaml`，再覆盖已设置的 `APP_*`、`GTNH_ENABLED`、`HEALTH_CHECK_ENABLED` 并校验开关；只对启用模块继续合并和校验业务字段，例如 `GTNH_RCON_*`。停用模块的结果只包含 `enabled: false`，无效或未知业务字段被忽略。开关自身、全局 app、根未知字段及 YAML/模块映射结构始终校验；启用时无效环境值不会回退到文件。路径与工作目录无关，不在导入时读取，也不缓存或热更新。仓库只维护 `config.example.yaml`，真实配置不跟踪，容器从示例生成默认配置。
+应用配置由 `utils/config.py` 先用 safe_load 读取项目根目录 `config.yaml`，再覆盖已设置的 `APP_*`、`GTNH_ENABLED`、`HEALTH_CHECK_ENABLED` 并校验开关；只对启用模块继续合并和校验业务字段，例如 `RCON_*`。停用模块的结果只包含 `enabled: false`，无效或未知业务字段被忽略。开关自身、全局 app、根未知字段及 YAML/模块映射结构始终校验；启用时无效环境值不会回退到文件。路径与工作目录无关，不在导入时读取，也不缓存或热更新。仓库只维护 `config.example.yaml`，真实配置不跟踪，容器从示例生成默认配置。
 
 `app.name` 设置 Flask 应用名称和 OpenAPI 标题；`app.host`、`app.port` 由本地入口、`docker/gunicorn.conf.py` 和 `health_check/probe.py` 共用。镜像预设 `APP_HOST=0.0.0.0`；探针将通配监听地址转换为对应回环地址，端口跟随配置，使用 HTTPConnection 避免代理环境变量干扰。健康检查关闭时 `/api/v1/health` 返回 404；独立探针在发送 HTTP 前明确报错，部署方须同时关闭 Docker 的镜像健康探针。

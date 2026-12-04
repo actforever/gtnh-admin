@@ -21,13 +21,13 @@ uv run ruff format --check .
 
 配置测试从 `config.example.yaml` 生成临时文件并隔离 APP_*、GTNH_*、HEALTH_CHECK_* 环境变量，不依赖本机真实 `config.yaml`。覆盖文件定位、安全加载、字段校验、环境变量优先级和局部回退、Flask 名称/OpenAPI 标题、本地入口、Gunicorn 绑定及健康探针端口。入口参数与探针单元测试替换 WSGIServer、HTTPConnection；Gunicorn 配置测试检查 gevent worker、2 个进程、每进程 64 个连接及关闭预加载。单元测试不执行 Docker；下面的并发测试会在回环地址监听临时端口。
 
-GTNH 配置测试覆盖连接字段与模块开关的默认值、环境变量覆盖、端口与超时校验、空密码禁用连接，以及兼容旧配置。RCON 测试替换客户端，覆盖配置传参、认证、连接关闭，以及 `/status` 只连接登录而不发送命令；不连接真实 GTNH。
+RCON 配置测试覆盖连接字段与模块开关的默认值、环境变量覆盖、端口与超时校验、空密码禁用连接，以及兼容旧配置。RCON 测试替换客户端，覆盖配置传参、认证、连接关闭，以及 `/info` 只连接登录而不发送命令；不连接真实 GTNH。
 
 名单测试覆盖固定 `list`、`whitelist list` 命令，旧/新英文格式、颜色码、换行、逗号与 `and` 分隔、零人数、人数不符及重复/非法名字。白名单旧标题的 `seen` 不映射为人数上限或开关状态；未知回复返回错误。
 
 白名单写操作测试覆盖固定命令拼接、Service 用户名校验、成功回复、已知拒绝、写入后超时/断线/协议异常及未知回复，不自动重试。结果未知使用业务码 1007，调用方须查询白名单后再决定是否操作；本地模拟测试不证明真实服务端已修改白名单。
 
-接口测试覆盖 `/api/v1/gtnh/rcon` 下的 `/status`、`/list`、`/whitelist`、`/whitelist/list`、`/whitelist/add`、`/whitelist/remove`；验证两个白名单查询地址等价、公开访问、业务码与 HTTP 状态分别映射、OpenAPI、trace 头和 `Cache-Control: no-store`。参数缺失、非法用户名或未知参数应在执行命令前被拒绝；写端点的 HEAD 返回 405 且没有副作用。
+接口测试覆盖 `/api/v1/rcon` 下的 `/info`、`/list`、`/whitelist`、`/whitelist/list`、`/whitelist/add`、`/whitelist/remove`；验证两个白名单查询地址等价、公开访问、业务码与 HTTP 状态分别映射、OpenAPI、trace 头和 `Cache-Control: no-store`。参数缺失、非法用户名或未知参数应在执行命令前被拒绝；写端点 GET/HEAD 返回 405 且没有副作用。
 
 路由迁移测试验证健康检查、OpenAPI 和 GTNH 接口使用 `/api/v1`，旧的 `/health`、`/openapi.json`、`/api/v1/gtnh/players` 返回 404，容器探针请求新路径。
 
@@ -39,10 +39,12 @@ gevent 并发测试使用 Windows 本地的隔离 Python 子进程，在导入 F
 
 这类测试没有连接真实 GTNH，也没有启动 Linux Gunicorn 或 Docker。生产验收还须验证 gevent worker 的加载顺序、慢请求期间的健康响应、超时和 trace 隔离，具体步骤见 [部署说明](deployment.md#gunicorngevent-并发验收)。
 
-业务模块开关测试覆盖 `gtnh.enabled`、`health_check.enabled` 的缺省开启、YAML 严格布尔类型、环境变量优先和严格 `true`/`false` 解析；合法环境值可覆盖文件中的错误开关值。停用 GTNH 时，无效连接字段、未知模块业务字段及无效 `GTNH_RCON_*` 不参与校验，加载结果只保留 `enabled: false`；全局 app、根未知字段、YAML 语法、模块映射结构和开关本身仍须校验。
+业务模块开关测试覆盖 `rcon.enabled`、`health_check.enabled` 的缺省开启、YAML 严格布尔类型、环境变量优先和严格 `true`/`false` 解析；合法环境值可覆盖文件中的错误开关值。停用 RCON 时，无效连接字段、未知模块业务字段及无效 `RCON_*` 不参与校验，加载结果只保留 `enabled: false`；全局 app、根未知字段、YAML 语法、模块映射结构和开关本身仍须校验。
 
-应用测试验证关闭模块不注册路由、hooks 或 OpenAPI，两个模块均关闭仍能启动，文档开关独立生效；使用隔离子进程验证条件判断发生在业务模块导入与初始化之前。GTNH 停用时路由返回 404，模块启用且密码为空时仍注册并返回 1001 / HTTP 503。健康模块关闭时独立探针明确报错，且不会调用 HTTPConnection。
+应用测试验证关闭模块不注册路由、hooks 或 OpenAPI，两个模块均关闭仍能启动，文档开关独立生效；使用隔离子进程验证条件判断发生在业务模块导入与初始化之前。RCON 停用时路由返回 404，模块启用且密码为空时仍注册并返回 1001 / HTTP 503。健康模块关闭时独立探针明确报错，且不会调用 HTTPConnection。
 
 开关相关验证只使用 Windows 本地模拟和子进程；未启动 Docker 或连接真实 GTNH。容器中使用 `--no-healthcheck` 的实际部署效果由用户验收。
 
 生命周期集成测试使用 Flask 和真实 Docker SDK，在 HTTP 传输层模拟 Engine。覆盖同 ID 重启、停止超时与异常退出、中止后续操作、幂等启停、双向 TLS 参数及跨进程写锁。未连接真实 Engine，未验证证书握手或 GTNH 存档。
+
+RCON 独立于 GTNH，配置使用 rcon.* / RCON_*，白名单写接口使用 POST，查询参数 player_name 保持不变；测试覆盖旧路径移除和 info 的目标信息及响应 Schema。

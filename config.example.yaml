@@ -11,17 +11,21 @@ app:
     # APP_DOCS_ENABLED：开启接口文档，默认访问 http://127.0.0.1:8000/docs。
     enabled: true
 
+rcon:
+  # RCON_ENABLED：开启独立 Minecraft RCON 模块。
+  enabled: true
+  # RCON_HOST：服务端地址。
+  host: 127.0.0.1
+  # RCON_PORT：RCON 端口。
+  port: 25575
+  # RCON_PASSWORD：RCON 密码，留空禁用连接。
+  password: ""
+  # RCON_TIMEOUT：连接、认证及命令操作的总秒数。
+  timeout: 5
+
 gtnh:
   # GTNH_ENABLED：是否启用 GTNH 管理模块。
   enabled: true
-  # GTNH_RCON_HOST：RCON 服务地址。
-  rcon_host: 127.0.0.1
-  # GTNH_RCON_PORT：RCON 端口。
-  rcon_port: 25575
-  # GTNH_RCON_PASSWORD：RCON 密码，留空禁用连接。
-  rcon_password: ""
-  # GTNH_RCON_TIMEOUT：整次 RCON 连接、认证和命令操作的总秒数。
-  rcon_timeout: 5
   control:
     # GTNH_CONTROL_ENABLED 开启容器状态和启停接口。
     enabled: false

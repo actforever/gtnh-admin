@@ -55,11 +55,13 @@ def create_app() -> Flask:
         from health_check.api import bp as health_check_bp
 
         api.register_blueprint(health_check_bp, url_prefix="/api/v1")
-    if config["gtnh"]["enabled"]:
-        from gtnh_admin.api.cron_api import bp as rcon_bp
+    if config["rcon"]["enabled"]:
+        from rcon.api import bp as rcon_bp
 
-        app.config["GTNH"] = config["gtnh"]
+        app.config["RCON"] = config["rcon"]
         api.register_blueprint(rcon_bp, url_prefix="/api/v1")
+    if config["gtnh"]["enabled"]:
+        app.config["GTNH"] = config["gtnh"]
         if config["gtnh"]["control"]["enabled"]:
             from gtnh_admin.api.control_api import bp as control_bp
 

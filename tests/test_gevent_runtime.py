@@ -29,8 +29,8 @@ from utils import config
 mode, config_path = sys.argv[1:]
 expected_command = "whitelist add Steve" if mode == "write_timeout" else "list"
 request_path = (
-    "/api/v1/gtnh/rcon/whitelist/add?player_name=Steve"
-    if mode == "write_timeout" else "/api/v1/gtnh/rcon/list"
+    "/api/v1/rcon/whitelist/add?player_name=Steve"
+    if mode == "write_timeout" else "/api/v1/rcon/list"
 )
 command_received = Event()
 release_reply = Event()
@@ -109,11 +109,11 @@ rcon_server.start()
 Path(config_path).write_text(
     json.dumps({
         "app": {"name": "gevent-test", "host": "127.0.0.1", "port": 8000},
-        "gtnh": {
-            "rcon_host": "127.0.0.1",
-            "rcon_port": rcon_server.server_port,
-            "rcon_password": "test-rcon-password",
-            "rcon_timeout": 5,
+        "rcon": {
+            "host": "127.0.0.1",
+            "port": rcon_server.server_port,
+            "password": "test-rcon-password",
+            "timeout": 5,
         },
     }),
     encoding="utf-8",
@@ -124,7 +124,7 @@ from app import create_app
 application = create_app()
 if mode != "success":
     # 公开配置仍是整数；测试用短截止时间减少等待。
-    application.config["GTNH"]["rcon_timeout"] = 2.0
+    application.config["RCON"]["timeout"] = 2.0
 http_server = WSGIServer(
     ("127.0.0.1", 0), application, log=None, error_log=None, spawn=64
 )
@@ -134,7 +134,8 @@ http_server.start()
 def http_get(path, trace_id):
     connection = HTTPConnection("127.0.0.1", http_server.server_port, timeout=6)
     try:
-        connection.request("GET", path, headers={"X-Trace-ID": trace_id})
+        method = "POST" if "/whitelist/add?" in path else "GET"
+        connection.request(method, path, headers={"X-Trace-ID": trace_id})
         response = connection.getresponse()
         return (
             response.status,
@@ -192,7 +193,7 @@ def test_gevent_serves_health_during_rcon_and_closes_connection(tmp_path, mode, 
     environment = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("APP_", "GTNH_", "HEALTH_CHECK_", "LOG_"))
+        if not key.startswith(("APP_", "GTNH_", "RCON_", "HEALTH_CHECK_", "LOG_"))
     }
     environment.update(
         PYTHONPATH=str(project_root / "src"),

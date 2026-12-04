@@ -25,7 +25,7 @@ Gunicorn 和健康探针都通过同一个加载器读取 `APP_HOST`、`APP_PORT
 
 ## 业务模块开关
 
-`gtnh.enabled`、`health_check.enabled` 默认开启，分别可用 `GTNH_ENABLED`、`HEALTH_CHECK_ENABLED` 覆盖；布尔环境值只接受 `true`/`false`，修改后重启。关闭 GTNH 后不导入和初始化模块、不注册 RCON 路由/hooks/OpenAPI，相关接口返回 404；无效连接字段或 `GTNH_RCON_*` 环境变量也会被忽略。模块启用而密码为空时，接口仍存在，调用返回业务码 1001 / HTTP 503。
+gtnh.enabled、rcon.enabled、health_check.enabled 独立控制模块，对应 GTNH_ENABLED、RCON_ENABLED、HEALTH_CHECK_ENABLED，均默认开启。关闭模块不导入、初始化或注册其路由及文档，并跳过业务校验。RCON 密码为空仅使其调用返回 1001/503，不阻止 HTTP 启动。
 
 关闭健康模块后 `/api/v1/health` 返回 404，必须同时关闭 Docker 镜像中的健康探针，例如：
 
@@ -35,9 +35,9 @@ docker run -d --name redstinger --restart unless-stopped \
   -p 8000:8000 redstinger:local
 ```
 
-独立运行健康探针时，它会识别健康模块关闭并明确报错，不发送 HTTP，也不会把停用状态伪装成健康。两个业务模块都可关闭，服务仍能启动；`APP_DOCS_ENABLED` 独立决定 `/docs` 与 OpenAPI 是否存在。
+独立运行健康探针时，它会识别健康模块关闭并明确报错，不发送 HTTP，也不会把停用状态伪装成健康。三个业务模块都可关闭，服务仍能启动；`APP_DOCS_ENABLED` 独立决定 `/docs` 与 OpenAPI 是否存在。
 
-部署验收应分别验证开关的环境覆盖、关闭模块的接口 404 和 OpenAPI 条目消失、两模块均关闭仍能启动。全局应用配置、YAML 语法、模块节映射结构及 enabled 本身仍需合法，不能通过关闭模块跳过这些检查。
+部署验收应分别验证开关的环境覆盖、关闭模块的接口 404 和 OpenAPI 条目消失、所有模块均关闭仍能启动。全局应用配置、YAML 语法、模块节映射结构及 enabled 本身仍需合法，不能通过关闭模块跳过这些检查。
 
 ## 使用代理构建
 
@@ -88,32 +88,25 @@ Windows 本地测试验证配置合并、Gunicorn 配置值、健康探针参数
 
 基础 Python 镜像使用可更新的 3.13 标签；若要求镜像逐位可复现，需要额外固定镜像 digest。构建只拉取 Docker Hub 的 Python 镜像，安装 uv 和依赖仍需访问 Python 包索引。安装方式参考 [uv 官方 PyPI 安装说明](https://docs.astral.sh/uv/getting-started/installation/#pypi)。
 
-## GTNH RCON 连接与验收
+## 模块与 RCON
 
-在 GTNH 服务端的 `server.properties` 中启用 `enable-rcon=true`，配置 `rcon.port` 和 `rcon.password`，按服务端要求重启后生效。后端的 `gtnh.rcon_host`、`gtnh.rcon_port`、`gtnh.rcon_password` 必须对应此服务端，`rcon_timeout` 是整次 RCON 连接、认证和命令操作共用的总秒数，同时传给 socket 作为超时值；HTTP 排队等额外耗时不在此预算内。
+gtnh.enabled、rcon.enabled、health_check.enabled 独立控制模块，对应 GTNH_ENABLED、RCON_ENABLED、HEALTH_CHECK_ENABLED。关闭健康模块时部署须加 --no-healthcheck。RCON 密码为空仅使其调用返回 1001/503，不影响 HTTP 启动。
 
-部署时使用真实配置的只读挂载或 `--env-file` 提供 `GTNH_RCON_HOST`、`GTNH_RCON_PORT`、`GTNH_RCON_PASSWORD`、`GTNH_RCON_TIMEOUT`，不要把密码写入镜像。Docker 桥接网络下的 `127.0.0.1` 指向后端容器自身，需要配置容器实际可访问的 GTNH 服务地址；当前 mctools RCON 客户端使用 IPv4 socket。
+配置 RCON_HOST、RCON_PORT、RCON_PASSWORD、RCON_TIMEOUT，确认服务端已开启 RCON，在可信内网使用。隔离验收时：
 
-启动 HTTP 服务不会连接 GTNH。以下验收需启用 `gtnh.enabled` 和 `health_check.enabled`，按顺序进行：
+1. GET /api/v1/rcon/info 检查目标、认证和总连接耗时。
+2. GET /api/v1/rcon/list 与实际在线玩家比较；GET /api/v1/rcon/whitelist 与实际白名单比较。
+3. POST /api/v1/rcon/whitelist/add?player_name=RconTestPlayer，查询确认后，再 POST remove 并查询确认。
+4. GET/HEAD 访问写路径应为 405 且无副作用。结果未知（1007/502）先查名单，不能自动重试。
 
-1. 请求 `/api/v1/health` 确认 HTTP 服务存活，再请求 `GET /api/v1/gtnh/rcon/status`，确认 `connected` 和 `authenticated` 为 `true`、`elapsed_ms` 非负；此接口不发送游戏命令。
-2. 请求 `GET /api/v1/gtnh/rcon/list`，对照服务端控制台 `list` 的在线人数、人数上限和名字，验证无人在线时返回空数组。
-3. 请求 `GET /api/v1/gtnh/rcon/whitelist` 和 `GET /api/v1/gtnh/rcon/whitelist/list`，确认两个接口与控制台 `whitelist list` 返回相同的 `count`、`players`；不以此推断白名单开关状态。
-4. 在隔离服务端使用专用测试玩家，调用 `GET /api/v1/gtnh/rcon/whitelist/add?player_name=RconTestPlayer`，查询确认后，再调用相应的 `/whitelist/remove` 并再次查询，检查服务端成功回复和实际名单。测试玩家名须是 1 至 16 个英文字母、数字或下划线。
-5. 验证未配置密码、错误密码和连接失败均返回对应业务错误，健康检查仍正常；非法或未知查询参数返回 422，写端点 HEAD 返回 405 且不修改名单，RCON 响应均带 `Cache-Control: no-store`。
-
-白名单增删按当前约定使用 GET，访问 URL 就会触发修改；客户端和代理不得对这些地址预取或自动重试。收到业务码 1006 表示服务端明确拒绝命令；收到 1007 表示写入结果未知，应先通过白名单查询确认实际状态，再决定是否再次操作。连接断开或超时不证明命令未生效。
-
-当前 HTTP 接口按用户要求公开；RCON 密码仅用于后端连接，不是 HTTP 鉴权凭据。RCON 不提供传输加密，部署时限定在可信内网。RCON 只能操作正在运行的服务端，容器启停使用下文的独立驱动。存档、备份和性能监控尚未实现。
-
-Windows 本地验证使用模拟客户端、Flask test client，以及隔离子进程中的 gevent HTTP 服务和回环假 RCON；实际 RCON 端口连通性、模组回复格式、白名单修改及 Linux/NAS 容器连接仍需由用户在部署环境验收。
+旧 /api/v1/gtnh/rcon/* 和 RCON status 已移除，名字允许 1–16 位英文字母、数字或下划线。当前未实现存档 /save、文件备份、性能监控。
 
 ## Gunicorn/gevent 并发验收
 
 以下验收由用户在 Linux/NAS 的隔离环境完成，不在本地运行 Docker 或修改生产服务器。使用真实 Gunicorn 配置与可控制延迟的测试 RCON 服务，启用 GTNH 与健康模块，并保持 `worker_class="gevent"` 和 `preload_app=False`：
 
 1. 同时发起至少 3 个等待 RCON 回复的只读请求，使其等待时间足以观察；等待期间持续请求 `/api/v1/health`，应保持 HTTP 200，无需等慢请求结束或超时。
-2. 分别让连接/登录或读取阶段超过 `GTNH_RCON_TIMEOUT`，检查业务码 1004 / HTTP 504，并确认连接关闭后能继续处理新请求；分段缓慢回复也不能反复重置整次操作时限。
+2. 分别让连接/登录或读取阶段超过 `RCON_TIMEOUT`，检查业务码 1004 / HTTP 504，并确认连接关闭后能继续处理新请求；分段缓慢回复也不能反复重置整次操作时限。
 3. 在隔离服务端让白名单写命令发出后延迟回复，检查返回业务码 1007 / HTTP 502；确认没有自动重复发送，随后查询真实名单判断结果。
 4. 给并发请求分别设置不同的 `X-Trace-ID`，例如 `rcon-a`、`rcon-b`、`health-c`，核对每个响应原样返回自己的 ID；出现业务或异常日志时，同一请求的日志与响应 ID 必须一致。
 5. 查看 Gunicorn 启动日志和实际加载配置，确认使用 gevent 与 2 个 worker，未通过环境变量或启动参数改为 sync 或预加载。再次确认 `/docs`、OpenAPI、健康检查和现有 RCON 返回格式保持不变。

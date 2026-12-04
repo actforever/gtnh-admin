@@ -60,20 +60,20 @@ class RconInvalidPlayerError(RconServiceError):
 
 @contextmanager
 def _connection(settings: dict):
-    if not settings.get("rcon_password"):
+    if not settings.get("password"):
         raise RconNotConfiguredError("尚未配置 RCON 密码")
     try:
         # gevent 计时覆盖整次操作，避免多次 socket 等待累计超过配置上限。
         with (
-            Timeout(settings["rcon_timeout"], RconTimeoutError("RCON 操作超时")),
+            Timeout(settings["timeout"], RconTimeoutError("RCON 操作超时")),
             RCONClient(
-                settings["rcon_host"],
-                port=settings["rcon_port"],
-                timeout=settings["rcon_timeout"],
+                settings["host"],
+                port=settings["port"],
+                timeout=settings["timeout"],
                 format_method=RCONClient.RAW,
             ) as client,
         ):
-            if not client.login(settings["rcon_password"]):
+            if not client.login(settings["password"]):
                 raise RconAuthenticationError("RCON 认证失败")
             yield client
     except TimeoutError as exc:
@@ -81,7 +81,7 @@ def _connection(settings: dict):
     except ClientAuthenticationError as exc:
         raise RconAuthenticationError("RCON 认证失败") from exc
     except (OSError, ProtocolError, RCONCommunicationError) as exc:
-        raise RconConnectionError("无法连接 GTNH 服务端或连接已中断") from exc
+        raise RconConnectionError("无法连接 Minecraft 服务端或连接已中断") from exc
     except (RCONError, UnicodeError, struct.error) as exc:
         raise RconResponseError("RCON 服务端返回了无效数据") from exc
 
@@ -124,12 +124,15 @@ def get_online_players(settings: dict) -> dict:
     return _parse_players(response)
 
 
-def get_rcon_status(settings: dict) -> dict:
+def get_rcon_info(settings: dict) -> dict:
     """检测本次连接和认证，结束后关闭连接，不判断服务端进程状态。"""
     start = perf_counter()
     with _connection(settings):
         pass
     return {
+        "host": settings["host"],
+        "port": settings["port"],
+        "healthy": True,
         "connected": True,
         "authenticated": True,
         "elapsed_ms": round((perf_counter() - start) * 1000, 3),

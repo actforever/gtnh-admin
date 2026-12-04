@@ -10,18 +10,18 @@ from gevent import sleep
 from mctools.errors import RCONAuthenticationError, RCONMalformedPacketError
 
 from common.http.schemas import ApiResponseSchema
-from gtnh_admin.service import rcon_service
+from rcon import service as rcon_service
 
-PLAYERS_URL = "/api/v1/gtnh/rcon/list"
+PLAYERS_URL = "/api/v1/rcon/list"
 
 
 @pytest.fixture
 def settings():
     return {
-        "rcon_host": "configured-server",
-        "rcon_port": 25576,
-        "rcon_password": "private-rcon-password",
-        "rcon_timeout": 7,
+        "host": "configured-server",
+        "port": 25576,
+        "password": "private-rcon-password",
+        "timeout": 7,
     }
 
 
@@ -69,7 +69,7 @@ def fake_rcon(monkeypatch):
 
 @pytest.fixture
 def configured_client(app, settings):
-    app.config["GTNH"] = settings
+    app.config["RCON"] = settings
     return app.test_client()
 
 
@@ -129,7 +129,7 @@ def test_invalid_list_output_is_not_reported_as_success(settings, fake_rcon, res
 
 
 def test_empty_rcon_password_does_not_connect(settings, fake_rcon):
-    settings["rcon_password"] = ""
+    settings["password"] = ""
     with pytest.raises(rcon_service.RconNotConfiguredError):
         rcon_service.get_online_players(settings)
     assert fake_rcon.instances == []
@@ -156,7 +156,7 @@ def test_players_endpoint_allows_anonymous_query_and_returns_trace(
 def test_unconfigured_endpoint_keeps_health_available(
     configured_client, settings, fake_rcon
 ):
-    settings["rcon_password"] = ""
+    settings["password"] = ""
     response = configured_client.get(PLAYERS_URL)
     assert response.status_code == 503
     assert response.json["code"] == 1001
@@ -243,13 +243,20 @@ def test_legacy_players_route_is_removed(configured_client, fake_rcon):
     assert fake_rcon.instances == []
 
 
-def test_status_authenticates_without_sending_a_command(configured_client, fake_rcon):
-    response = configured_client.get("/api/v1/gtnh/rcon/status")
+def test_info_authenticates_without_sending_a_command(configured_client, fake_rcon):
+    response = configured_client.get("/api/v1/rcon/info")
     assert response.status_code == 200
     assert response.json["code"] == 0
     assert response.headers["Cache-Control"] == "no-store"
     data = response.json["data"]
-    assert set(data) == {"connected", "authenticated", "elapsed_ms"}
+    assert set(data) == {
+        "host",
+        "port",
+        "healthy",
+        "connected",
+        "authenticated",
+        "elapsed_ms",
+    }
     assert data["connected"] is True
     assert data["authenticated"] is True
     assert isinstance(data["elapsed_ms"], float)
@@ -260,11 +267,9 @@ def test_status_authenticates_without_sending_a_command(configured_client, fake_
     assert connection.closed
 
 
-def test_status_rejected_login_is_not_reported_as_connected(
-    configured_client, fake_rcon
-):
+def test_info_rejected_login_is_not_reported_as_connected(configured_client, fake_rcon):
     fake_rcon.authenticated = False
-    response = configured_client.get("/api/v1/gtnh/rcon/status")
+    response = configured_client.get("/api/v1/rcon/info")
     assert response.status_code == 502
     assert response.json["code"] == 1002
     assert response.json["data"] is None
@@ -295,7 +300,7 @@ def test_whitelist_query_aliases_return_players(
     configured_client, fake_rcon, suffix, output, players
 ):
     fake_rcon.response = output
-    response = configured_client.get(f"/api/v1/gtnh/rcon/{suffix}")
+    response = configured_client.get(f"/api/v1/rcon/{suffix}")
     assert response.status_code == 200
     assert response.json["code"] == 0
     assert response.headers["Cache-Control"] == "no-store"
@@ -314,7 +319,7 @@ def test_whitelist_query_aliases_return_players(
 )
 def test_invalid_whitelist_output_is_rejected(configured_client, fake_rcon, output):
     fake_rcon.response = output
-    response = configured_client.get("/api/v1/gtnh/rcon/whitelist")
+    response = configured_client.get("/api/v1/rcon/whitelist")
     assert response.status_code == 502
     assert response.json["code"] == 1005
     assert fake_rcon.instances[0].closed
@@ -333,8 +338,8 @@ def test_whitelist_write_executes_once_and_returns_server_reply(
 ):
     reply = reply.replace("Steve", player_name)
     fake_rcon.response = reply
-    response = configured_client.get(
-        f"/api/v1/gtnh/rcon/whitelist/{action}",
+    response = configured_client.post(
+        f"/api/v1/rcon/whitelist/{action}",
         query_string={"player_name": player_name},
     )
     assert response.status_code == 200
@@ -368,8 +373,8 @@ def test_whitelist_write_executes_once_and_returns_server_reply(
 def test_whitelist_write_rejects_invalid_query_before_connecting(
     configured_client, fake_rcon, action, query
 ):
-    response = configured_client.get(
-        f"/api/v1/gtnh/rcon/whitelist/{action}", query_string=query
+    response = configured_client.post(
+        f"/api/v1/rcon/whitelist/{action}", query_string=query
     )
     assert response.status_code == 422
     assert response.headers["Cache-Control"] == "no-store"
@@ -377,12 +382,12 @@ def test_whitelist_write_rejects_invalid_query_before_connecting(
 
 
 @pytest.mark.parametrize("action", ["add", "remove"])
-@pytest.mark.parametrize("method", ["HEAD", "POST"])
+@pytest.mark.parametrize("method", ["GET", "HEAD", "PUT"])
 def test_whitelist_writes_reject_other_http_methods_without_connecting(
     configured_client, fake_rcon, action, method
 ):
     response = configured_client.open(
-        f"/api/v1/gtnh/rcon/whitelist/{action}?player_name=Steve", method=method
+        f"/api/v1/rcon/whitelist/{action}?player_name=Steve", method=method
     )
     assert response.status_code == 405
     assert response.headers["Cache-Control"] == "no-store"
@@ -394,8 +399,8 @@ def test_whitelist_write_login_failure_never_sends_command(
     configured_client, fake_rcon, action
 ):
     fake_rcon.authenticated = False
-    response = configured_client.get(
-        f"/api/v1/gtnh/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
+    response = configured_client.post(
+        f"/api/v1/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
     )
     assert response.status_code == 502
     assert response.json["code"] == 1002
@@ -418,8 +423,8 @@ def test_whitelist_write_transport_failure_has_unknown_result_and_no_retry(
     configured_client, fake_rcon, action, exception
 ):
     fake_rcon.failure = ("command", exception)
-    response = configured_client.get(
-        f"/api/v1/gtnh/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
+    response = configured_client.post(
+        f"/api/v1/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
     )
     assert response.status_code == 502
     assert response.json["code"] == 1007
@@ -442,8 +447,8 @@ def test_whitelist_explicit_rejection_is_distinct_from_unknown_result(
     configured_client, fake_rcon, action, reply
 ):
     fake_rcon.response = reply
-    response = configured_client.get(
-        f"/api/v1/gtnh/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
+    response = configured_client.post(
+        f"/api/v1/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
     )
     assert response.status_code == 502
     assert response.json["code"] == 1006
@@ -459,8 +464,8 @@ def test_unrecognized_whitelist_write_reply_is_uncertain(
     configured_client, fake_rcon, reply
 ):
     fake_rcon.response = reply
-    response = configured_client.get(
-        "/api/v1/gtnh/rcon/whitelist/add", query_string={"player_name": "Steve"}
+    response = configured_client.post(
+        "/api/v1/rcon/whitelist/add", query_string={"player_name": "Steve"}
     )
     assert response.status_code == 502
     assert response.json["code"] == 1007
@@ -483,14 +488,14 @@ def test_service_rejects_invalid_player_names_before_connecting(
     assert fake_rcon.instances == []
 
 
-def test_rcon_openapi_lists_status_and_whitelist_queries(client):
+def test_rcon_openapi_lists_info_and_whitelist_queries(client):
     spec = client.get("/api/v1/openapi.json").get_json()
     assert "/api/v1/gtnh/players" not in spec["paths"]
     paths = {
-        f"/api/v1/gtnh/rcon/{suffix}"
+        f"/api/v1/rcon/{suffix}"
         for suffix in (
             "list",
-            "status",
+            "info",
             "whitelist",
             "whitelist/list",
             "whitelist/add",
@@ -499,7 +504,8 @@ def test_rcon_openapi_lists_status_and_whitelist_queries(client):
     }
     assert paths <= set(spec["paths"])
     for path in paths:
-        assert "get" in spec["paths"][path]
+        method = "post" if path.endswith(("/add", "/remove")) else "get"
+        assert method in spec["paths"][path]
         trace_parameter = next(
             entry
             for entry in spec["paths"][path]["parameters"]
@@ -508,7 +514,7 @@ def test_rcon_openapi_lists_status_and_whitelist_queries(client):
         assert trace_parameter["schema"]["type"] == "string"
         assert not trace_parameter.get("required", False)
     for action in ("add", "remove"):
-        operation = spec["paths"][f"/api/v1/gtnh/rcon/whitelist/{action}"]["get"]
+        operation = spec["paths"][f"/api/v1/rcon/whitelist/{action}"]["post"]
         player_parameter = next(
             entry
             for entry in operation["parameters"]
@@ -523,7 +529,7 @@ def test_rcon_openapi_lists_status_and_whitelist_queries(client):
 @pytest.mark.parametrize("action", ["add", "remove"])
 def test_whitelist_options_does_not_execute_write(configured_client, fake_rcon, action):
     response = configured_client.open(
-        f"/api/v1/gtnh/rcon/whitelist/{action}?player_name=Steve", method="OPTIONS"
+        f"/api/v1/rcon/whitelist/{action}?player_name=Steve", method="OPTIONS"
     )
     assert response.status_code == 200
     assert fake_rcon.instances == []
@@ -537,9 +543,9 @@ def test_player_name_openapi_patterns_work_in_javascript(client):
     patterns = [
         next(
             parameter["schema"]["pattern"]
-            for parameter in spec["paths"][f"/api/v1/gtnh/rcon/whitelist/{action}"][
-                "get"
-            ]["parameters"]
+            for parameter in spec["paths"][f"/api/v1/rcon/whitelist/{action}"]["post"][
+                "parameters"
+            ]
             if parameter["name"] == "player_name"
         )
         for action in ("add", "remove")
@@ -593,16 +599,16 @@ for (const pattern of input.patterns) {
     [
         (PLAYERS_URL, "login", 504, 1004),
         (PLAYERS_URL, "command", 504, 1004),
-        ("/api/v1/gtnh/rcon/status", "login", 504, 1004),
-        ("/api/v1/gtnh/rcon/whitelist/add", "login", 504, 1004),
-        ("/api/v1/gtnh/rcon/whitelist/add", "command", 502, 1007),
-        ("/api/v1/gtnh/rcon/whitelist/remove", "command", 502, 1007),
+        ("/api/v1/rcon/info", "login", 504, 1004),
+        ("/api/v1/rcon/whitelist/add", "login", 504, 1004),
+        ("/api/v1/rcon/whitelist/add", "command", 502, 1007),
+        ("/api/v1/rcon/whitelist/remove", "command", 502, 1007),
     ],
 )
 def test_rcon_deadline_closes_connection_without_retry(
     configured_client, settings, fake_rcon, monkeypatch, path, stage, status, code
 ):
-    settings["rcon_timeout"] = 0.01
+    settings["timeout"] = 0.01
     original = getattr(rcon_service.RCONClient, stage)
 
     def delayed(self, *args):
@@ -611,7 +617,10 @@ def test_rcon_deadline_closes_connection_without_retry(
         return result
 
     monkeypatch.setattr(rcon_service.RCONClient, stage, delayed)
-    response = configured_client.get(path, query_string={"player_name": "Aurenic"})
+    method = "POST" if path.endswith(("/add", "/remove")) else "GET"
+    response = configured_client.open(
+        path, method=method, query_string={"player_name": "Aurenic"}
+    )
     assert response.status_code == status
     assert response.json["code"] == code
     assert response.headers["Cache-Control"] == "no-store"
@@ -619,3 +628,19 @@ def test_rcon_deadline_closes_connection_without_retry(
     connection = fake_rcon.instances[0]
     assert connection.closed
     assert len(connection.commands) == (1 if stage == "command" else 0)
+
+
+def test_rcon_info_contains_target_and_matches_schema(configured_client, fake_rcon):
+    from rcon.schemas import RconInfoResponseSchema
+
+    response = configured_client.get("/api/v1/rcon/info")
+    assert response.json["data"]["host"] == "configured-server"
+    assert response.json["data"]["port"] == 25576
+    assert response.json["data"]["healthy"] is True
+    assert RconInfoResponseSchema().validate(response.json) == {}
+    for path in (
+        "/api/v1/rcon/status",
+        "/api/v1/gtnh/rcon/info",
+        "/api/v1/gtnh/rcon/list",
+    ):
+        assert configured_client.get(path).status_code == 404

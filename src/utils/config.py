@@ -46,14 +46,15 @@ class _ControlSchema(_EnabledSchema):
 
 class _GtnhSchema(_EnabledSchema):
     control = fields.Dict(required=True)
-    rcon_host = fields.String(
-        load_default="127.0.0.1", validate=validate.Regexp(r"\A\S+\Z")
-    )
-    rcon_port = fields.Integer(
+
+
+class _RconSchema(_EnabledSchema):
+    host = fields.String(load_default="127.0.0.1", validate=validate.Regexp(r"\A\S+\Z"))
+    port = fields.Integer(
         load_default=25575, strict=True, validate=validate.Range(min=1, max=65535)
     )
-    rcon_password = fields.String(load_default="")
-    rcon_timeout = fields.Integer(
+    password = fields.String(load_default="")
+    timeout = fields.Integer(
         load_default=5, strict=True, validate=validate.Range(min=1)
     )
 
@@ -61,6 +62,7 @@ class _GtnhSchema(_EnabledSchema):
 class _ConfigSchema(Schema):
     app = fields.Nested(_AppSchema, required=True)
     gtnh = fields.Nested(_GtnhSchema, required=True)
+    rcon = fields.Nested(_RconSchema, required=True)
     health_check = fields.Nested(_EnabledSchema, required=True)
 
 
@@ -136,9 +138,10 @@ def load_config() -> dict:
     for section, field_names in (
         ("app", ("name", "host", "port")),
         (
-            "gtnh",
-            ("rcon_host", "rcon_port", "rcon_password", "rcon_timeout"),
+            "rcon",
+            ("host", "port", "password", "timeout"),
         ),
+        ("gtnh", ()),
         ("health_check", ()),
     ):
         settings = data.setdefault(section, {})
@@ -156,7 +159,7 @@ def load_config() -> dict:
             env_name = f"{section}_{field}".upper()
             if env_name in os.environ:
                 value = os.environ[env_name]
-                if field in ("port", "rcon_port", "rcon_timeout"):
+                if field in ("port", "timeout"):
                     try:
                         value = int(value, 10)
                     except ValueError as exc:

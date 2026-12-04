@@ -5,34 +5,33 @@ from http import HTTPStatus
 from flask import current_app, request
 from flask_smorest import Blueprint
 from marshmallow import RAISE
-from werkzeug.exceptions import MethodNotAllowed
 
 from common.http.api_response import (
-    CODE_GTNH_NOT_CONFIGURED,
     CODE_RCON_AUTHENTICATION_FAILED,
     CODE_RCON_COMMAND_REJECTED,
     CODE_RCON_CONNECTION_FAILED,
     CODE_RCON_INVALID_PLAYER,
     CODE_RCON_INVALID_RESPONSE,
+    CODE_RCON_NOT_CONFIGURED,
     CODE_RCON_TIMEOUT,
     CODE_RCON_WRITE_UNCERTAIN,
     fail,
     ok,
 )
 from common.http.schemas import TRACE_ID_HEADERS, TRACE_PARAMETERS, ApiResponseSchema
-from gtnh_admin.schemas import (
+from rcon import service as rcon_service
+from rcon.schemas import (
     OnlinePlayersResponseSchema,
     PlayerNameQuerySchema,
-    RconStatusResponseSchema,
+    RconInfoResponseSchema,
     WhitelistChangeResponseSchema,
     WhitelistResponseSchema,
 )
-from gtnh_admin.service import rcon_service
 
-bp = Blueprint("gtnh_admin", __name__, description="GTNH RCON 命令")
+bp = Blueprint("rcon", __name__, description="Minecraft RCON 命令")
 _ERROR_RESPONSES = {
     rcon_service.RconNotConfiguredError: (
-        CODE_GTNH_NOT_CONFIGURED,
+        CODE_RCON_NOT_CONFIGURED,
         HTTPStatus.SERVICE_UNAVAILABLE,
         "尚未配置 RCON 密码",
     ),
@@ -80,20 +79,10 @@ def handle_rcon_error(exc):
     return fail(message, code=code, http=status)
 
 
-@bp.before_request
-def prevent_head_writes():
-    # Flask 会为 GET 自动注册 HEAD，不能让它执行白名单写命令。
-    if request.method == "HEAD" and request.endpoint in {
-        "gtnh_admin.whitelist_add",
-        "gtnh_admin.whitelist_remove",
-    }:
-        raise MethodNotAllowed(valid_methods=["GET", "OPTIONS"])
-
-
 @bp.after_app_request
 def disable_rcon_cache(response):
-    # 包含路由匹配阶段的 405，避免 GET 写操作或查询结果被缓存。
-    if request.path.startswith("/api/v1/gtnh/rcon/"):
+    # 包含路由匹配阶段的 405，统一禁用接口缓存。
+    if request.path.startswith("/api/v1/rcon/"):
         response.cache_control.no_store = True
     return response
 
@@ -123,59 +112,59 @@ def _rcon_response(schema):
     return decorate
 
 
-@bp.route("/gtnh/rcon/list", methods=["GET"], parameters=TRACE_PARAMETERS)
+@bp.route("/rcon/list", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_rcon_response(OnlinePlayersResponseSchema)
 def online_players():
     """执行 list，查询当前在线玩家。"""
-    return ok(rcon_service.get_online_players(current_app.config["GTNH"]))
+    return ok(rcon_service.get_online_players(current_app.config["RCON"]))
 
 
-@bp.route("/gtnh/rcon/status", methods=["GET"], parameters=TRACE_PARAMETERS)
-@_rcon_response(RconStatusResponseSchema)
-def rcon_status():
+@bp.route("/rcon/info", methods=["GET"], parameters=TRACE_PARAMETERS)
+@_rcon_response(RconInfoResponseSchema)
+def rcon_info():
     """检查 RCON 连接和认证。
 
     仅检测本次连接并在结束后关闭，不执行游戏命令，不代表服务端进程状态。
     """
-    return ok(rcon_service.get_rcon_status(current_app.config["GTNH"]))
+    return ok(rcon_service.get_rcon_info(current_app.config["RCON"]))
 
 
-@bp.route("/gtnh/rcon/whitelist", methods=["GET"], parameters=TRACE_PARAMETERS)
-@bp.route("/gtnh/rcon/whitelist/list", methods=["GET"], parameters=TRACE_PARAMETERS)
+@bp.route("/rcon/whitelist", methods=["GET"], parameters=TRACE_PARAMETERS)
+@bp.route("/rcon/whitelist/list", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_rcon_response(WhitelistResponseSchema)
 def whitelist_list():
     """执行 whitelist list，查询白名单成员。
 
     两个查询地址等价，返回名单不表示服务端已启用白名单限制。
     """
-    return ok(rcon_service.get_whitelist(current_app.config["GTNH"]))
+    return ok(rcon_service.get_whitelist(current_app.config["RCON"]))
 
 
-@bp.route("/gtnh/rcon/whitelist/add", methods=["GET"], parameters=TRACE_PARAMETERS)
+@bp.route("/rcon/whitelist/add", methods=["POST"], parameters=TRACE_PARAMETERS)
 @bp.arguments(PlayerNameQuerySchema, location="query", unknown=RAISE)
 @_rcon_response(WhitelistChangeResponseSchema)
 def whitelist_add(arguments):
     """执行 whitelist add，添加白名单玩家。
 
-    此 GET 会修改服务端状态；结果未知时先查询名单，不要直接重试。
+    此 POST 会修改服务端状态；结果未知时先查询名单，不要直接重试。
     """
     return ok(
         rcon_service.add_whitelist_player(
-            current_app.config["GTNH"], arguments["player_name"]
+            current_app.config["RCON"], arguments["player_name"]
         )
     )
 
 
-@bp.route("/gtnh/rcon/whitelist/remove", methods=["GET"], parameters=TRACE_PARAMETERS)
+@bp.route("/rcon/whitelist/remove", methods=["POST"], parameters=TRACE_PARAMETERS)
 @bp.arguments(PlayerNameQuerySchema, location="query", unknown=RAISE)
 @_rcon_response(WhitelistChangeResponseSchema)
 def whitelist_remove(arguments):
     """执行 whitelist remove，移除白名单玩家。
 
-    此 GET 会修改服务端状态；结果未知时先查询名单，不要直接重试。
+    此 POST 会修改服务端状态；结果未知时先查询名单，不要直接重试。
     """
     return ok(
         rcon_service.remove_whitelist_player(
-            current_app.config["GTNH"], arguments["player_name"]
+            current_app.config["RCON"], arguments["player_name"]
         )
     )
