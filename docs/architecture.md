@@ -30,17 +30,17 @@ rcon.timeout 限制整次连接、认证、命令操作；socket 超时使用同
 
 gtnh_admin 的 api.py/service.py 为扁平结构；GTNHControl 提供 start、stop、restart、status、info。Docker 启动配置通过受限字段白名单校验；cpus/restart 转为 SDK 参数，其他常用字段按配置传递，labels 不附加归属标签。
 
-容器按准确名称识别。有效配置 container_name 优先，否则读取 runtime/gtnh/container_name；首次生成 UUID 名称，在 operation.lock 内通过临时文件、fsync、原子替换持久化，保证多个 worker 共用同一名称。已有文件直接读取，不等待正在执行的启停操作；无效文件不自动重置。配置名称不覆盖备用名称文件，取消配置后可复用原生成名称。
+容器按准确名称识别。有效配置 container_name 优先，否则读取 runtime/gtnh/container_name；首次生成 UUID 名称，在 container_name.lock 内通过临时文件、fsync、原子替换持久化，保证多个 worker 共用同一名称。名称锁只用于首次生成，已有文件直接读取；无效文件不自动重置。配置名称不覆盖备用名称文件，取消配置后可复用原生成名称。
 
-POST start/stop/restart 先尝试获取 operation.lock。start/stop 同步查实况，目标状态已满足则返回 200、accepted=false、in_progress=false；否则派发 gevent greenlet 并返回 202、accepted=true、in_progress=true。无法取得锁则返回 202、accepted=false、in_progress=true 和等待提示。响应包含 message，不含 operation 快照。
+POST start/stop 同步查实况，目标状态已满足则返回 200、accepted=false、in_progress=false；否则与 restart 一样派发独立 gevent greenlet，返回 202、accepted=true、in_progress=true 和“操作已提交”。不设置执行期间锁或任务去重；in_progress 仅描述本次请求，不表示控制器全局忙碌。
 
-锁只约束共用 runtime 的后端进程，不能把 inspect 和 Docker 写操作变成一个事务。后台使用独立 SDK 会话再次查询名称与状态，随后固定容器 ID 操作。start 创建并运行；stop 停止并删除；restart 在一个后台任务中停止删除后重建。已存在但未运行的容器需先 stop 清理。
+各请求使用独立 SDK 会话，再次查询名称与状态，随后固定容器 ID 操作。Engine 处理并发冲突，后端不串行化这些操作，也不把多步调用视为事务。start 创建并运行；stop 停止并删除；restart 在一个后台任务中停止删除后重建。已存在但未运行的容器需先 stop 清理。
 
 stop 使用 timeout=-1；确认正常退出后才以 force=False、v=False 删除。异常状态、AutoRemove、不安全信号、OOM、异常退出码仍拒绝删除或重建。失败仅记录安全日志，不自动重试，之后的显式请求重新根据 Docker 状态判断。
 
-不维护 operation.json、owner 或 owner.lock；旧文件不读取、不修改。任务结果仅存于当前 greenlet，进程退出不恢复执行，操作锁由操作系统释放。锁文件存在不表示忙碌；后续请求取得锁后重新读实况，不受旧 unconfirmed_stop 限制。所有 worker 必须使用相同配置与 runtime；这不协调外部 Docker 操作。
+不维护 operation.lock、operation.json、owner 或 owner.lock；旧文件不读取、不修改。任务结果仅存于当前 greenlet，进程退出不恢复执行；后续请求重新读实况，不受历史任务影响。所有 worker 使用相同配置与 runtime，以复用持久化容器名。
 
-GET status 是有界的只读 Engine inspect，只返回 state/running/container_id/checked_at，不等待启停锁。没有容器返回 absent，running 不代表游戏就绪。GET info 返回 type、healthy、URL、elapsed_ms 与精简 Engine 信息；错误不输出环境、凭据或证书内容。
+GET status 是有界的只读 Engine inspect，只返回 state/running/container_id/checked_at，不等待启停任务。没有容器返回 absent，running 不代表游戏就绪。GET info 返回 type、healthy、URL、elapsed_ms 与精简 Engine 信息；错误不输出环境、凭据或证书内容。
 
 ## 配置与日志
 

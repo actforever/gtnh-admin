@@ -82,7 +82,7 @@ container 的环境变量统一使用前缀 GTNH_CONTROL_DRIVER_CONFIG_CONTAINER
 | labels | LABELS | 自定义字符串标签映射，标签名不能为空 |
 | restart | RESTART | "no"、always、unless-stopped、on-failure 或 on-failure:3 |
 
-container_name 的非空配置优先（环境变量 > YAML）；否则读取 runtime/gtnh/container_name，不存在才生成 redstinger-gtnh-<UUID> 并原子持久化。空环境变量可覆盖 YAML 名称以启用自动命名。配置名称不会覆盖已有的备用名称文件；配置指定的同名容器可直接管理，不检查 owner 标签。
+container_name 的非空配置优先（环境变量 > YAML）；否则读取 runtime/gtnh/container_name，不存在才生成 redstinger-gtnh-<UUID> 并在 container_name.lock 内原子持久化；该锁仅用于首次名称生成。空环境变量可覆盖 YAML 名称以启用自动命名。配置名称不会覆盖已有的备用名称文件；配置指定的同名容器可直接管理，不检查 owner 标签。
 
 其余可选字段省略或设为 null 时不覆盖镜像/Engine 默认值；列表和映射也可使用 [] / {}。YAML 中 init/tty/stdin_open/read_only 只接受布尔值，环境变量只接受大小写不敏感的 true/false。restart 的 "no" 在 YAML 中须加引号，避免被解析为布尔值。
 
@@ -124,11 +124,11 @@ restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/
 - engine_url、cert_dir 移到 driver.config.engine.url/cert_dir。
 - container_name 移到 driver.config.container.container_name，并配置 image 和持久化挂载。
 - 旧 GTNH_CONTROL_ENGINE_URL/CONTAINER_NAME/CERT_DIR/DRIVER 环境变量不再读取。
-- 直接使用配置的 container_name 管理同名容器，不再校验归属标签；旧 owner、owner.lock、operation.json 不再读取，残留无需清理。升级后重启所有 worker。
+- 直接使用配置的 container_name 管理同名容器，不再校验归属标签；旧 operation.lock、owner、owner.lock、operation.json 不再读取，残留无需清理。升级后重启所有 worker。
 
 ## 运行目录与日志
 
-启动时总会创建项目根 runtime/，GTNH 使用 runtime/gtnh/，使用 container_name 保存自动生成的名称，operation.lock 协调正在执行的操作；显式配置名称时无需创建名称文件。runtime/ 已被 Git 和镜像构建上下文忽略。不要删除或替换正在使用的运行目录，部署重建时应保留挂载，详见 [部署说明](deployment.md)。
+启动时总会创建项目根 runtime/，GTNH 使用 runtime/gtnh/，使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成，不参与启停；显式配置名称时无需创建名称文件或名称锁。runtime/ 已被 Git 和镜像构建上下文忽略。不要删除或替换正在使用的运行目录，部署重建时应保留挂载，详见 [部署说明](deployment.md)。
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |

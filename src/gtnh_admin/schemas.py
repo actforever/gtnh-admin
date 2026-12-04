@@ -23,7 +23,8 @@ class SubmissionSchema(Schema):
         required=True, metadata={"description": "是否创建了新任务"}
     )
     in_progress = fields.Boolean(
-        required=True, metadata={"description": "是否正在预检查或执行启停任务"}
+        required=True,
+        metadata={"description": "本次请求是否已提交后台执行，不表示全局忙碌状态"},
     )
     message = fields.String(required=True)
 

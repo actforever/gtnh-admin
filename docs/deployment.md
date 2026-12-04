@@ -60,7 +60,7 @@ start 从 Engine 已有镜像创建并运行专用容器；stop 停止并删除�
 
 container_name 可选：显式配置的名称直接作为控制目标，已有同名容器也会被管理；未配置时在 runtime/gtnh/container_name 生成并保存名称。后续配置值优先，详见配置说明。
 
-为 redstinger 持久挂载 /app/runtime，运行用户 UID 为 10001，宿主机 bind mount 必须可写。自动生成的容器名与操作锁位于 /app/runtime/gtnh，所有 worker 必须共享此目录和同一配置。不要在运行时删除锁文件；进程退出后实际锁会释放，文件本身可保留。
+为 redstinger 持久挂载 /app/runtime，运行用户 UID 为 10001，宿主机 bind mount 必须可写。自动生成的容器名位于 /app/runtime/gtnh/container_name，所有 worker 共享此目录和同一配置。container_name.lock 仅用于首次名称生成，不参与启停；不要在运行时删除名称文件或名称锁文件。
 
 以下仅供已准备好配置文件与可写 runtime 目录的 Linux 隔离环境使用：
 
@@ -91,25 +91,25 @@ Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API �
 
 接口不接受参数或正文。start/stop 先同步检查状态：已运行的 start 返回“服务已经启动”，不存在的 stop 返回“服务已经停止”，HTTP 200、code=0、accepted=false、in_progress=false。已退出但仍存在的容器仍需 stop 异步删除，保持 stop 的清理语义。
 
-新任务返回 202、accepted=true、in_progress=true；已有预检查或启停任务返回 202、accepted=false、in_progress=true 和等待提示。响应不再包含 operation 快照。预检查失败直接返回错误，不创建任务。status 只包含 state/running/container_id/checked_at，通过 state 查询运行情况或确认删除（absent），不再轮询任务快照。
+新任务返回 202、accepted=true、in_progress=true 和“操作已提交”；重复请求独立检查并提交，不设置执行期间锁或忙碌拦截。in_progress 仅描述本次请求，响应不包含 operation 快照。预检查失败直接返回错误，不创建任务。status 只包含 state/running/container_id/checked_at，通过 state 查询运行情况或确认删除（absent），不再轮询任务快照。
 
-status/info 同步读 Engine，不创建查询任务、不等启停锁，仍可能等待网络，受 engine.timeout 限制。status 网络失败为 1101/502 或 1104/504；info 返回 healthy=false。running 不等于游戏已就绪，另查 RCON 和游戏登录。
+status/info 同步读 Engine，不创建查询任务、不等启停任务，仍可能等待网络，受 engine.timeout 限制。status 网络失败为 1101/502 或 1104/504；info 返回 healthy=false。running 不等于游戏已就绪，另查 RCON 和游戏登录。
 
-[Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 使用 timeout=-1，后端不会因等待超时强杀。gtnh.control.timeout 限制整个后台任务，但超时不取消已发给 Engine 的操作。失败或超时后记录日志并释放本地锁，不会自动重试；后续显式请求重新查询当前 Docker 状态。若容器一直运行，应检查镜像入口是否正确转发停止信号以及服务端停机日志；本次改动不会让忽略信号的容器自动退出。
+[Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 使用 timeout=-1，后端不会因等待超时强杀。gtnh.control.timeout 限制整个后台任务，但超时不取消已发给 Engine 的操作。失败或超时后记录日志，不会自动重试；后续显式请求重新查询当前 Docker 状态。若容器一直运行，应检查镜像入口是否正确转发停止信号以及服务端停机日志；本次改动不会让忽略信号的容器自动退出。
 
 后台错误写入服务日志，包含动作、容器名和安全业务错误；不再保存任务文件。ControlConflict 表示名称、信号或状态冲突；TargetNotFound 表示镜像未准备；ControlUncertain 表示写入后结果未知。异常退出、OOM、自动删除或不安全信号不做删除/重启，须检查日志。退出码正常也不能证明世界已保存。
 
-worker 退出不会自动恢复任务，操作系统释放锁；新请求以 Docker 实况重新判断。旧 operation.json、owner、owner.lock 即使损坏也不会读取或阻止操作，无需清理这些文件来解锁。升级须重启全部 worker，持久化 container_name 保留自动生成的目标名称。
+worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断。旧 operation.lock、operation.json、owner、owner.lock 不再使用，即使残留也不会阻止操作。升级须重启全部 worker，持久化 container_name 保留自动生成的目标名称。
 
-文件锁仅协调共享 runtime 的 worker，不协调外部 Docker、其他部署或旧 MCP 恢复流程；恢复期间停用本控制入口，避免多方同时修改。
+启停请求不串行化，Engine 处理冲突；多步 start/stop/restart 不保证组合原子性。接受请求不代表执行成功，失败见日志。
 
 ## 隔离验收
 
 1. start 后核对新容器配置、挂载、容器名称、RCON 和游戏连接；再次 start 应直接返回 200 与“服务已经启动”。
 2. stop 后确认保存日志、容器删除、挂载目录和卷仍存在；再次 stop 应直接返回 200 与“服务已经停止”，再 start 验证世界可用。
 3. restart 应改变容器 ID 并保留数据，失败不得继续下一步。
-4. 慢停止时重复 start/stop 提示等待且不派发第二个任务，健康检查及 status 可响应。
-5. 模拟超时、异常退出、worker 重启，核对错误日志与锁释放；后续请求重新查实况，不自动重试、不强杀、不删除异常容器。
+4. 慢停止时再次 stop 仍可独立提交，start 按当前状态判断，健康检查及 status 可响应。
+5. 模拟超时、异常退出、worker 重启，核对错误日志与后续请求；后续请求重新查实况，不自动重试、不强杀、不删除异常容器。
 6. 重建 redstinger 并复用 runtime，确认自动生成的名称不变；添加显式配置后应优先使用配置的容器。
 
 本地只模拟 Engine/RCON 并使用回环测试服务，未构建镜像、连接真实 Engine/GTNH 或验证真实证书握手和存档。用户在 Linux/NAS 的隔离服务器上验收，不能用生产服做首次测试。

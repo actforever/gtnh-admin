@@ -1,4 +1,4 @@
-"""GTNH 容器生命周期：后台启停、同步快照及跨 worker 操作互斥。"""
+"""GTNH 容器生命周期：后台启停与同步状态快照。"""
 
 import os
 import re
@@ -78,23 +78,15 @@ class DockerGTNHControl(GTNHControl):
         self.container_name = self._resolve_container_name()
         self.task = None
 
-    def _lock(self):
-        return portalocker.Lock(
-            self.workspace / "operation.lock",
-            mode="a",
-            timeout=0,
-            fail_when_locked=True,
-        )
-
     def _resolve_container_name(self):
         configured = self.options["container"].get("container_name")
         if configured:
             return configured
         path = self.workspace / "container_name"
         if not path.exists():
-            # 复用操作锁协调首次生成；已有文件直接读取，不等待正在执行的任务。
+            # 只锁定名称首次生成，已有名称直接读取；启停操作不使用此锁。
             with portalocker.Lock(
-                self.workspace / "operation.lock", mode="a", timeout=5
+                self.workspace / "container_name.lock", mode="a", timeout=5
             ):
                 if not path.exists():
                     temporary = self.workspace / f"{uuid4().hex}.tmp"
@@ -213,47 +205,32 @@ class DockerGTNHControl(GTNHControl):
         return self._submit("restart")
 
     def _submit(self, action):
-        lock = self._lock()
-        try:
-            lock.acquire()
-        except portalocker.exceptions.AlreadyLocked:
-            return {
-                "accepted": False,
-                "in_progress": True,
-                "message": "已有启动/停止操作正在执行，请等待",
-            }
-        handed_off = False
-        try:
-            if action in ("start", "stop"):
-                state = self.status()
-                if (action == "start" and state["running"]) or (
-                    action == "stop" and state["state"] == "absent"
-                ):
-                    return {
-                        "accepted": False,
-                        "in_progress": False,
-                        "message": (
-                            "服务已经启动" if action == "start" else "服务已经停止"
-                        ),
-                    }
-                if action == "start" and state["state"] != "absent":
-                    raise ControlConflict()
-            self.task = gevent.spawn(self._run, action, lock)
-            handed_off = True
-        finally:
-            if not handed_off:
-                lock.release()
+        if action in ("start", "stop"):
+            state = self.status()
+            if (action == "start" and state["running"]) or (
+                action == "stop" and state["state"] == "absent"
+            ):
+                return {
+                    "accepted": False,
+                    "in_progress": False,
+                    "message": (
+                        "服务已经启动" if action == "start" else "服务已经停止"
+                    ),
+                }
+            if action == "start" and state["state"] != "absent":
+                raise ControlConflict()
+        self.task = gevent.spawn(self._run, action)
         return {
             "accepted": True,
             "in_progress": True,
-            "message": "操作已接受，请通过 status 查询服务状态",
+            "message": "操作已提交",
         }
 
-    def _run(self, action, lock):
+    def _run(self, action):
         written = False
         try:
             with self._client(write=True) as client:
-                # 外部 Docker 操作不受本地锁约束，执行前再次读取当前目标。
+                # 执行前再次读取目标，后续操作固定容器 ID。
                 container = self._container(client)
                 if action in ("stop", "restart") and container is not None:
                     self._check_stop(container)
@@ -306,8 +283,6 @@ class DockerGTNHControl(GTNHControl):
                 else "failed",
                 "error": type(error).__name__,
             }
-        finally:
-            lock.release()
 
     def _create_options(self):
         options = self.options["container"]

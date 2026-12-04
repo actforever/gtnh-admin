@@ -186,11 +186,11 @@ gtnh.enabled 控制模块初始化和全部控制接口；gtnh.control.driver �
 
 接口不接受参数或正文。已运行的 start 返回“服务已经启动”，不存在的 stop 返回“服务已经停止”；HTTP 200、业务码 0，data 为 accepted=false、in_progress=false、message。已退出但仍存在的容器由 stop 异步清理，随后才可重新 start。
 
-需要执行时返回 202、accepted=true、in_progress=true；已有预检查或启停任务时返回 202、accepted=false、in_progress=true 与等待提示。写接口不再返回 operation。后台完成或失败写入日志，不自动重试；之后的显式调用重新查询 Docker，不受历史任务状态影响。
+需要执行时返回 202、accepted=true、in_progress=true，提示“操作已提交”。各请求独立提交，不设置执行期间锁或忙碌拦截；in_progress 仅表示本次请求已提交后台执行。后台完成或失败写入日志，不自动重试。
 
-status 只包含 state、running、container_id、checked_at，是 Engine inspect 的受限视图，不读取任务记录、不等待启停锁。查询受 engine.timeout 限制；running 不等于游戏就绪，另查 RCON 或游戏连接。
+status 只包含 state、running、container_id、checked_at，是 Engine inspect 的受限视图，不读取任务记录、不等待启停任务。查询受 engine.timeout 限制；running 不等于游戏就绪，另查 RCON 或游戏连接。
 
-runtime/gtnh/ 仅维护自动生成的 container_name 和操作期间的 operation.lock，多个 worker 共用。锁文件可保留，任务结束或进程退出会释放实际锁。旧 operation.json、owner、owner.lock 不再读写，残留不影响运行；升级后重启所有 worker 即可。Docker 部署须持久挂载可写 /app/runtime。
+runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，多个 worker 共用。启停不加锁；旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
 
 stop 保留挂载目录和卷；世界与配置仍须通过 volumes 持久化。超时不会取消 Docker 已收到的请求，也不会触发自动重试或强杀。镜像入口必须能正常停止，详见 [部署说明](docs/deployment.md)。
 

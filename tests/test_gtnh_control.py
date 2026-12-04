@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import docker
 import gevent
+import portalocker
 import pytest
 import yaml
 from gevent.event import Event
@@ -164,6 +165,8 @@ def finish(engine, action):
     result = engine.client.post(BASE + "/" + action, headers={"X-Trace-ID": "op-1"})
     assert result.status_code == 202
     assert result.json["data"]["accepted"]
+    assert result.json["message"] == "操作已提交"
+    assert result.json["data"]["message"] == "操作已提交"
     assert result.headers["X-Trace-ID"] == "op-1"
     assert result.headers["Cache-Control"] == "no-store"
     engine.control.task.join(timeout=2)
@@ -265,8 +268,7 @@ def test_already_in_target_state_does_not_write(engine, action):
     assert writes(engine) == []
     assert engine.control.task is None
     assert not (engine.control.workspace / "operation.json").exists()
-    with engine.control._lock():
-        pass
+    assert not (engine.control.workspace / "operation.lock").exists()
 
 
 @pytest.mark.parametrize("status", ["created", "exited"])
@@ -287,9 +289,7 @@ def test_start_conflicting_state_is_rejected_before_scheduling(engine, status):
 
 @pytest.mark.parametrize("action", ["start", "stop"])
 @pytest.mark.parametrize("failure", ["connection", "timeout"])
-def test_preflight_failure_does_not_accept_a_task_and_releases_lock(
-    engine, action, failure
-):
+def test_preflight_failure_does_not_accept_a_task(engine, action, failure):
     if action == "stop":
         existing(engine)
     path = "/containers/redstinger-gtnh/json"
@@ -304,35 +304,31 @@ def test_preflight_failure_does_not_accept_a_task_and_releases_lock(
     assert "private" not in result.text
     assert engine.control.task is None and writes(engine) == []
     assert not (engine.control.workspace / "operation.json").exists()
-    with engine.control._lock():
-        pass
+    assert not (engine.control.workspace / "operation.lock").exists()
     engine.fail = engine.delay = None
     assert finish(engine, action)["status"] == "succeeded"
 
 
-def test_preflight_holds_lock_across_workers_without_blocking_health(engine):
+def test_preflight_does_not_block_other_workers(engine):
     engine.delay = "/containers/redstinger-gtnh/json"
     first_request = gevent.spawn(engine.client.post, BASE + "/start")
+    other = create_app()
     try:
         assert engine.entered.wait(timeout=1)
         assert not first_request.ready() and writes(engine) == []
-        other = create_app().test_client()
-        previous_calls = list(engine.calls)
+        engine.delay = None
         with gevent.Timeout(0.5):
-            repeat = other.post(BASE + "/stop")
-            assert other.get("/api/v1/health").status_code == 200
-        assert repeat.status_code == 202
-        assert repeat.json["data"]["accepted"] is False
-        assert repeat.json["data"]["in_progress"] is True
-        assert "operation" not in repeat.json["data"]
-        assert "请等待" in repeat.json["message"]
-        assert engine.calls == previous_calls
+            result = other.test_client().post(BASE + "/start")
+            assert other.test_client().get("/api/v1/health").status_code == 200
+        assert result.status_code == 202 and result.json["data"]["accepted"]
+        other.extensions["gtnh_control"].task.join(timeout=2)
+        assert engine.created == 1 and not first_request.ready()
     finally:
         engine.gate.set()
         result = first_request.get(timeout=2)
-    assert result.status_code == 202
-    engine.control.task.join(timeout=2)
-    assert engine.created == 1
+    assert result.status_code == 200 and result.json["message"] == "服务已经启动"
+    assert engine.control.task is None
+    assert not (engine.control.workspace / "operation.lock").exists()
 
 
 @pytest.mark.parametrize("action", ["start", "stop"])
@@ -428,55 +424,42 @@ def test_stop_timeout_does_not_block_later_explicit_requests(engine, caplog):
     assert not engine.exists
 
 
-def test_duplicate_cross_worker_returns_current_job_and_reads_do_not_wait(engine):
-    existing(engine)
-    engine.delay = "/containers/" + engine.id + "/stop"
-    first = engine.client.post(BASE + "/stop").json["data"]
-    assert engine.entered.wait(timeout=1)
-    other = create_app()
-    other_client = other.test_client()
-    repeat = other_client.post(BASE + "/start")
-    assert repeat.status_code == 202
-    assert repeat.json["data"]["accepted"] is False
-    assert repeat.json["data"]["in_progress"] is True
-    assert "operation" not in repeat.json["data"] and first["accepted"]
-    assert "请等待" in repeat.json["message"]
-    with gevent.Timeout(0.5):
-        snapshot = other_client.get(BASE + "/status").json["data"]
-        assert "operation" not in snapshot
-        assert snapshot["state"] == "running"
-        assert other_client.get("/api/v1/health").status_code == 200
-    engine.gate.set()
-    engine.control.task.join(timeout=2)
-    assert other_client.get(BASE + "/status").json["data"]["state"] == "absent"
-
-
-def test_process_lock_is_held_only_during_operation(engine):
-    accepted = engine.client.post(BASE + "/start").json["data"]
-    assert accepted["accepted"] and "operation" not in accepted
-    code = """
-import portalocker, sys
-try:
-    with portalocker.Lock(sys.argv[1], mode="a", timeout=0, fail_when_locked=True):
-        raise AssertionError("lock unexpectedly available")
-except portalocker.exceptions.AlreadyLocked:
-    print("locked")
-"""
-    result = subprocess.run(
-        [sys.executable, "-c", code, str(engine.control.workspace / "operation.lock")],
-        capture_output=True,
-        text=True,
-        timeout=10,
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
+@pytest.mark.parametrize("other_worker", [False, True])
+def test_repeated_operations_are_submitted_independently(engine, action, other_worker):
+    if action != "start":
+        existing(engine)
+    engine.delay = (
+        "/containers/create" if action == "start" else f"/containers/{engine.id}/stop"
     )
-    assert result.returncode == 0 and result.stdout.strip() == "locked"
-    engine.control.task.join(timeout=2)
-    with engine.control._lock():
-        pass
-    second = create_app().test_client()
-    snapshot = second.get(BASE + "/status").json["data"]
-    assert "operation" not in snapshot and snapshot["state"] == "running"
-    assert second.post(BASE + "/start").status_code == 200
-    assert not (engine.control.workspace / "operation.json").exists()
+    first = engine.client.post(BASE + "/" + action)
+    first_task = engine.control.task
+    assert engine.entered.wait(timeout=1)
+    other = create_app() if other_worker else engine.app
+    other_client = other.test_client()
+    try:
+        repeat = other_client.post(BASE + "/" + action)
+        second_task = other.extensions["gtnh_control"].task
+        for response in (first, repeat):
+            assert response.status_code == 202
+            assert response.json["data"] == {
+                "accepted": True,
+                "in_progress": True,
+                "message": "操作已提交",
+            }
+            assert response.json["message"] == "操作已提交"
+        assert first_task is not second_task
+        gevent.sleep(0)
+        assert sum(path == engine.delay for _, path, _ in engine.calls) == 2
+        with gevent.Timeout(0.5):
+            assert other_client.get(BASE + "/status").status_code == 200
+            assert other_client.get("/api/v1/health").status_code == 200
+        assert not (engine.control.workspace / "operation.lock").exists()
+    finally:
+        engine.gate.set()
+        first_task.join(timeout=2)
+        other.extensions["gtnh_control"].task.join(timeout=2)
+    assert first_task.ready() and second_task.ready()
 
 
 def test_info_is_minimal_and_engine_failure_reports_unhealthy(engine):
@@ -604,7 +587,7 @@ def test_host_network_rejects_ports_and_environment_supplies_missing_sections(
     "contents", ["{", "[]", '{"status":"uncertain","unconfirmed_stop":true}']
 )
 def test_legacy_journal_and_owner_files_are_ignored(engine, contents):
-    for name in ("operation.json", "owner", "owner.lock"):
+    for name in ("operation.json", "operation.lock", "owner", "owner.lock"):
         (engine.control.workspace / name).write_text(contents, encoding="utf-8")
     existing(engine)
     other = create_app()
@@ -616,11 +599,11 @@ def test_legacy_journal_and_owner_files_are_ignored(engine, contents):
     assert result.status_code == 200 and result.json["message"] == "服务已经启动"
     assert finish(engine, "stop")["status"] == "succeeded"
     assert finish(engine, "start")["status"] == "succeeded"
-    for name in ("operation.json", "owner", "owner.lock"):
+    for name in ("operation.json", "operation.lock", "owner", "owner.lock"):
         assert (engine.control.workspace / name).read_text(encoding="utf-8") == contents
 
 
-def test_dispatch_failure_releases_lock_without_engine_writes(engine, monkeypatch):
+def test_dispatch_failure_does_not_write_to_engine(engine, monkeypatch):
     def fail_to_spawn(*args):
         raise RuntimeError("simulated dispatch failure")
 
@@ -628,8 +611,7 @@ def test_dispatch_failure_releases_lock_without_engine_writes(engine, monkeypatc
     with pytest.raises(RuntimeError):
         engine.control.start()
     assert engine.calls and writes(engine) == [] and engine.control.task is None
-    with engine.control._lock():
-        pass
+    assert not (engine.control.workspace / "operation.lock").exists()
 
 
 def test_failed_delete_never_creates_replacement(engine):
@@ -916,7 +898,7 @@ def test_new_fields_are_skipped_when_gtnh_is_disabled(monkeypatch):
     assert load_config()["gtnh"] == {"enabled": False}
 
 
-def test_process_exit_releases_lock_even_when_file_remains(engine, tmp_path):
+def test_legacy_operation_lock_is_ignored_even_when_held(engine, tmp_path):
     lock_path = engine.control.workspace / "operation.lock"
     ready = tmp_path / "ready"
     code = """
@@ -934,9 +916,8 @@ with portalocker.Lock(sys.argv[1], mode="a", timeout=0):
         ):
             time.sleep(0.02)
         assert ready.exists()
-        result = engine.client.post(BASE + "/start")
-        assert result.status_code == 202 and not result.json["data"]["accepted"]
-        assert engine.calls == []
+        assert finish(engine, "start")["status"] == "succeeded"
+        assert finish(engine, "stop")["status"] == "succeeded"
     finally:
         child.terminate()
         child.wait(timeout=5)
@@ -954,12 +935,14 @@ def test_missing_container_name_is_persisted_and_reused(engine, value):
     assert (workspace / "container_name").read_text(
         encoding="ascii"
     ) == first.container_name
-    with first._lock():
+    with portalocker.Lock(workspace / "container_name.lock", mode="a", timeout=0):
         second = service.DockerGTNHControl(settings, workspace)
     assert first.container_name == second.container_name
     assert engine.calls == []
     assert not (workspace / "owner").exists()
     assert not (workspace / "owner.lock").exists()
+    assert not (workspace / "operation.lock").exists()
+    assert (workspace / "container_name.lock").exists()
 
 
 def test_configured_name_overrides_persisted_name_without_changing_it(engine):
