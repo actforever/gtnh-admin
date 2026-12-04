@@ -32,6 +32,7 @@ PREFIX = "GTNH_CONTROL_DRIVER_CONFIG_"
 def engine(monkeypatch):
     state = SimpleNamespace(
         calls=[],
+        replies={},
         exists=False,
         status="running",
         exit_code=0,
@@ -67,7 +68,10 @@ def engine(monkeypatch):
         result.url = request.url
         result.status_code = 200
         payload = {}
-        if path == "/version":
+        if (request.method, path) in state.replies:
+            result.status_code, message = state.replies[request.method, path]
+            payload = {"message": message}
+        elif path == "/version":
             payload = {"ApiVersion": state.version}
         elif path == "/info":
             payload = {
@@ -171,8 +175,8 @@ def finish(engine, action):
     result = engine.client.post(BASE + "/" + action, headers={"X-Trace-ID": "op-1"})
     assert result.status_code == 202
     assert result.json["data"]["accepted"]
-    assert result.json["message"] == "操作已提交"
-    assert result.json["data"]["message"] == "操作已提交"
+    assert "已提交" in result.json["message"]
+    assert result.json["data"]["message"] == result.json["message"]
     assert result.headers["X-Trace-ID"] == "op-1"
     assert result.headers["Cache-Control"] == "no-store"
     engine.control.task.join(timeout=2)
@@ -237,7 +241,13 @@ def test_stop_then_remove_keeps_mounts_and_volumes(engine):
     ]
     snapshot = engine.client.get(BASE + "/status").json["data"]
     assert snapshot["state"] == "absent" and snapshot["running"] is False
-    assert set(snapshot) == {"state", "running", "container_id", "checked_at"}
+    assert set(snapshot) == {
+        "state",
+        "message",
+        "running",
+        "container_id",
+        "checked_at",
+    }
 
 
 def test_restart_removes_old_container_before_creating_new_one(engine):
@@ -277,7 +287,7 @@ def test_start_result_is_not_a_running_state_snapshot(engine):
 def test_engine_remove_rejection_stops_restart_without_forcing(engine):
     existing(engine)
     engine.ignore_stop = True
-    assert finish(engine, "restart")["status"] == "uncertain"
+    assert finish(engine, "restart") == {"status": "failed", "error": "ControlConflict"}
     assert writes(engine) == [
         ("POST", f"/containers/{engine.id}/stop"),
         ("DELETE", f"/containers/{engine.id}"),
@@ -289,7 +299,9 @@ def test_engine_remove_rejection_stops_restart_without_forcing(engine):
 def test_already_in_target_state_does_not_write(engine, action):
     if action == "start":
         existing(engine)
-    expected_message = "服务已经启动" if action == "start" else "服务已经停止"
+    expected_message = (
+        "服务已经启动" if action == "start" else "服务已经停止，容器不存在或已被移除"
+    )
     for _ in range(2):
         result = engine.client.post(BASE + "/" + action)
         assert result.status_code == 200
@@ -299,6 +311,7 @@ def test_already_in_target_state_does_not_write(engine, action):
             "data": {
                 "accepted": False,
                 "in_progress": False,
+                "state": "running" if action == "start" else "absent",
                 "message": expected_message,
             },
         }
@@ -527,12 +540,11 @@ def test_repeated_operations_are_submitted_independently(engine, action, other_w
         second_task = other.extensions["gtnh_control"].task
         for response in (first, repeat):
             assert response.status_code == 202
-            assert response.json["data"] == {
-                "accepted": True,
-                "in_progress": True,
-                "message": "操作已提交",
-            }
-            assert response.json["message"] == "操作已提交"
+            data = response.json["data"]
+            assert data["accepted"] and data["in_progress"]
+            assert data["state"] == ("absent" if action == "start" else "running")
+            assert "已提交" in data["message"]
+            assert response.json["message"] == data["message"]
         assert first_task is not second_task
         gevent.sleep(0)
         assert sum(path == engine.delay for _, path, _ in engine.calls) == 2
@@ -1147,3 +1159,158 @@ def test_owner_label_is_now_an_ordinary_custom_label(engine):
     assert engine.created_body["Labels"] == {
         "io.redstinger.gtnh-control.owner": "custom"
     }
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
+def test_removing_is_reported_without_a_new_task(engine, action):
+    from gtnh_admin.schemas import ControlOperationResponseSchema, ControlResponseSchema
+
+    existing(engine, "removing")
+    response = engine.client.get(BASE + "/status")
+    assert response.json["message"] == "正在移除容器"
+    assert response.json["data"]["message"] == "正在移除容器"
+    assert response.json["data"]["state"] == "removing"
+    assert response.json["data"]["running"] is False
+    assert ControlResponseSchema().validate(response.json) == {}
+    result = engine.client.post(BASE + "/" + action)
+    assert result.status_code == 202 and result.json["code"] == 0
+    assert result.json["data"]["accepted"] is False
+    assert result.json["data"]["in_progress"] is True
+    assert result.json["data"]["state"] == "removing"
+    assert result.json["message"].startswith("正在移除容器")
+    if action != "stop":
+        assert "重新提交" in result.json["message"]
+    assert ControlOperationResponseSchema().validate(result.json) == {}
+    assert engine.control.task is None and writes(engine) == []
+    # 每次查询读取 Engine，不把移除状态缓存到 worker 或任务文件。
+    engine.exists = False
+    result = engine.client.get(BASE + "/status")
+    assert result.json["data"]["state"] == "absent"
+    assert result.json["message"] == "容器不存在或已被移除"
+    assert result.json["data"]["container_id"] is None
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
+def test_background_detects_removing_after_submission(engine, action, caplog):
+    if action != "start":
+        existing(engine)
+    result = engine.client.post(BASE + "/" + action)
+    assert result.status_code == 202 and result.json["data"]["accepted"]
+    existing(engine, "removing")
+    engine.control.task.join(timeout=2)
+    assert engine.control.task.value["status"] == "in_progress"
+    assert "正在移除容器" in caplog.text and "ControlUncertain" not in caplog.text
+    assert writes(engine) == []
+
+
+@pytest.mark.parametrize("stage", ["stop", "remove"])
+@pytest.mark.parametrize("action", ["stop", "restart"])
+def test_missing_container_during_cleanup_is_idempotent(engine, stage, action, caplog):
+    existing(engine)
+    target = f"/containers/{engine.id}"
+    key = ("POST", target + "/stop") if stage == "stop" else ("DELETE", target)
+    engine.replies[key] = (404, "No such container")
+    assert finish(engine, action)["status"] == "succeeded"
+    assert "容器不存在或已被移除" in caplog.text
+    assert "ControlUncertain" not in caplog.text
+    if stage == "stop":
+        assert ("DELETE", target) not in writes(engine)
+    assert engine.created == (1 if action == "restart" else 0)
+    assert engine.calls[-1][0] != "GET"  # 不增加事后状态确认或重试。
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Cannot remove a running container",
+        "removal of container another-container is already in progress",
+    ],
+)
+def test_other_remove_conflicts_are_not_treated_as_progress(engine, message, caplog):
+    existing(engine)
+    engine.replies["DELETE", f"/containers/{engine.id}"] = (409, message)
+    assert finish(engine, "restart") == {"status": "failed", "error": "ControlConflict"}
+    assert engine.created == 0 and "ControlConflict" in caplog.text
+
+
+def test_restart_does_not_create_while_removal_is_in_progress(engine, caplog):
+    existing(engine)
+    engine.replies["DELETE", f"/containers/{engine.id}"] = (
+        409,
+        f"removal of container {engine.id} is already in progress",
+    )
+    result = finish(engine, "restart")
+    assert result["status"] == "in_progress"
+    assert "未执行" in result["message"]
+    assert engine.created == 0 and "ControlUncertain" not in caplog.text
+
+
+def test_start_missing_container_is_not_reported_as_success(engine, caplog):
+    engine.replies["POST", "/containers/" + "1" * 64 + "/start"] = (
+        404,
+        "No such container",
+    )
+    assert finish(engine, "start") == {"status": "failed", "error": "ControlConflict"}
+    assert "容器已不存在，启动未完成" in caplog.text
+
+
+@pytest.mark.parametrize("other_workers", [False, True])
+def test_three_stops_handle_concurrent_removal_without_uncertain_errors(
+    engine, monkeypatch, caplog, other_workers
+):
+    existing(engine)
+    target = f"/containers/{engine.id}"
+    engine.delay = target + "/stop"
+    original = docker.APIClient.send
+    removing, release = Event(), Event()
+    deletes = []
+
+    def send(self, request, **kwargs):
+        path = urlsplit(request.url).path.removeprefix("/v" + engine.version)
+        if request.method == "DELETE" and path == target:
+            deletes.append(path)
+            if len(deletes) == 1:
+                removing.set()
+                release.wait()
+            else:
+                engine.calls.append(("DELETE", path, {}))
+                response = Response()
+                response.status_code = 409
+                response.url = request.url
+                response._content = json.dumps(
+                    {
+                        "message": (
+                            f"removal of container {engine.id} is already in progress"
+                        )
+                    }
+                ).encode()
+                return response
+        return original(self, request, **kwargs)
+
+    monkeypatch.setattr(docker.APIClient, "send", send)
+    apps = [engine.app] + [
+        create_app() if other_workers else engine.app for _ in range(2)
+    ]
+    tasks = []
+    try:
+        for app in apps:
+            assert app.test_client().post(BASE + "/stop").status_code == 202
+            tasks.append(app.extensions["gtnh_control"].task)
+        gevent.sleep(0)
+        assert sum(path == target + "/stop" for _, path, _ in engine.calls) == 3
+        engine.gate.set()
+        assert removing.wait(timeout=1)
+        gevent.sleep(0)
+        assert len(deletes) == 3
+    finally:
+        engine.gate.set()
+        release.set()
+        gevent.joinall(tasks, timeout=2)
+    assert all(task.ready() for task in tasks)
+    assert sorted(task.value["status"] for task in tasks) == [
+        "in_progress",
+        "in_progress",
+        "succeeded",
+    ]
+    assert "正在移除容器" in caplog.text and "ControlUncertain" not in caplog.text
+    assert engine.client.get(BASE + "/status").json["data"]["state"] == "absent"

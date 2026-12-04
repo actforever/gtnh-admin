@@ -34,7 +34,7 @@ _ERRORS = {
 @bp.errorhandler(service.ControlError)
 def handle_control_error(exc):
     code, status = _ERRORS[type(exc)]
-    return response.fail(type(exc).__doc__, code=code, http=status)
+    return response.fail(str(exc) or type(exc).__doc__, code=code, http=status)
 
 
 @bp.before_request
@@ -77,7 +77,8 @@ def _control():
 @_control_response(ControlResponseSchema)
 def status():
     """同步查询当前服务状态，不返回任务记录、不等待启停任务。"""
-    return response.ok(_control().status())
+    result = _control().status()
+    return response.ok(result, message=result["message"])
 
 
 @bp.route("/gtnh/control/info", methods=["GET"], parameters=TRACE_PARAMETERS)
@@ -98,7 +99,7 @@ def _submit(action):
 def start():
     """同步检查服务状态，已运行时直接提示“服务已经启动”。
 
-    需要创建运行时提交后台任务，各请求独立执行。
+    正在移除时提示完成后再提交；需要创建运行时提交后台任务。
     """
     return _submit("start")
 
@@ -106,9 +107,9 @@ def start():
 @bp.route("/gtnh/control/stop", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
 def stop():
-    """同步检查服务状态，容器不存在时直接提示“服务已经停止”。
+    """同步检查服务状态，容器不存在时提示已停止、容器不存在或已被移除。
 
-    容器仍存在时提交停止并移除任务，保留挂载目录与卷。
+    正在移除时直接提示；其他情况提交停止并移除任务，保留挂载目录与卷。
     """
     return _submit("stop")
 

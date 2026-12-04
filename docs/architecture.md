@@ -32,15 +32,15 @@ gtnh_admin 的 api.py/service.py 为扁平结构；GTNHControl 提供 start、st
 
 容器按准确名称识别。有效配置 container_name 优先，否则读取 runtime/gtnh/container_name；首次生成 UUID 名称，在 container_name.lock 内通过临时文件、fsync、原子替换持久化，保证多个 worker 共用同一名称。名称锁只用于首次生成，已有文件直接读取；无效文件不自动重置。配置名称不覆盖备用名称文件，取消配置后可复用原生成名称。
 
-POST start/stop 同步查实况，目标状态已满足则返回 200、accepted=false、in_progress=false；否则与 restart 一样派发独立 gevent greenlet，返回 202、accepted=true、in_progress=true 和“操作已提交”。不设置执行期间锁或任务去重；in_progress 仅描述本次请求，不表示控制器全局忙碌。
+POST start/stop/restart 同步查实况，data.state 表示此次预检查状态。已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false 与明确提示。removing 返回 202、accepted=false、in_progress=true、“正在移除容器”；启动/重启需等移除完成后重新提交。其他需要执行的请求派发独立 gevent greenlet，返回 202、accepted=true、in_progress=true 和本次具体动作。不设置操作锁或任务去重。
 
 各请求使用独立 SDK 会话，再次查询名称与状态，随后固定容器 ID 操作。Engine 处理并发冲突，后端不串行化这些操作，也不把多步调用视为事务。start 创建并运行；stop 停止并删除；restart 在一个后台任务中停止删除后重建。已存在但未运行的容器需先 stop 清理。
 
-stop 对 running/restarting 不传 timeout，遵循容器 StopTimeout 或 Engine 默认宽限期；Engine 到期可发送 SIGKILL，stop 成功返回后直接以 force=False、v=False 删除；已有 created/exited 直接删除，不检查退出码、OOM 或停止配置。运行中仍拒绝 AutoRemove 和不安全停止信号，执行前发现其他不支持的状态则拒绝操作。Docker 命令异常或超时中止后续步骤。失败仅记录安全日志，不自动重试，之后的显式请求重新根据 Docker 状态判断。
+stop 对 running/restarting 不传 timeout，遵循容器 StopTimeout 或 Engine 默认宽限期；Engine 到期可发送 SIGKILL，stop 成功返回后直接以 force=False、v=False 删除；已有 created/exited 直接删除，不检查退出码、OOM 或停止配置。运行中仍拒绝 AutoRemove 和不安全停止信号，执行前发现其他不支持的状态则拒绝操作。停止/删除返回 404 视为已不存在；仅删除返回同一容器的 removal already in progress 409 视为正在移除，记录 INFO 并中止本次后续创建，不标记为已完成。其他 409 映射 ControlConflict，其他命令异常或超时中止后续步骤。失败仅记录安全日志，不自动重试，之后的显式请求重新根据 Docker 状态判断。
 
 不维护 operation.lock、operation.json、owner 或 owner.lock；旧文件不读取、不修改。后台不再对 start/stop/remove 追加 inspect 或 reload，也不生成结果状态快照；只记录命令执行结果，服务状态由用户调用 status 查询。任务结果仅存于当前 greenlet，进程退出不恢复执行；后续请求重新读实况，不受历史任务影响。所有 worker 使用相同配置与 runtime，以复用持久化容器名。
 
-GET status 是有界的只读 Engine inspect，只返回 state/running/container_id/checked_at，不等待启停任务。没有容器返回 absent，running 不代表游戏就绪。GET info 返回 type、healthy、URL、elapsed_ms 与精简 Engine 信息；错误不输出环境、凭据或证书内容。
+GET status 是有界的只读 Engine inspect，返回 state/message/running/container_id/checked_at，不等待启停任务。没有容器返回 absent 与“容器不存在或已被移除”，removing 提示“正在移除容器”。状态只来自当次 Engine 查询，后台 409 不缓存、不回写已发出的 HTTP 响应；Docker 停止等待时仍可能报告 running。running 不代表游戏就绪。GET info 返回 type、healthy、URL、elapsed_ms 与精简 Engine 信息；错误不输出环境、凭据或证书内容。
 
 ## 配置与日志
 

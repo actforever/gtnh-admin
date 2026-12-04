@@ -184,11 +184,20 @@ gtnh.enabled 控制模块初始化和全部控制接口；gtnh.control.driver �
 | POST /api/v1/gtnh/control/stop | 先查状态；不存在直接提示，否则后台停止删除 |
 | POST /api/v1/gtnh/control/restart | 后台停止、删除，再创建运行 |
 
-接口不接受参数或正文。已运行的 start 返回“服务已经启动”，不存在的 stop 返回“服务已经停止”；HTTP 200、业务码 0，data 为 accepted=false、in_progress=false、message。已退出但仍存在的容器由 stop 异步清理，随后才可重新 start；退出码和 OOM 记录不影响清理，同名容器不区分启动批次。
+接口不接受参数或正文。start/stop/restart 先同步检查 Docker 状态，返回的 data.state 是提交前的状态，不是任务结果。accepted 表示本次是否创建任务；in_progress 表示本次已提交任务，或 Docker 当前正在移除容器。
 
-需要执行时返回 202、accepted=true、in_progress=true，提示“操作已提交”。各请求独立提交，不设置执行期间锁或忙碌拦截；in_progress 仅表示本次请求已提交后台执行。后台只记录 Docker 命令执行完成或失败，不再追加状态确认查询；实际状态由用户调用 status 查询，不自动重试。
+| 场景 | HTTP | 提示与行为 |
+| --- | --- | --- |
+| start 时已运行 | 200 | 服务已经启动，不创建任务 |
+| stop 时已不存在 | 200 | 服务已经停止，容器不存在或已被移除，不创建任务 |
+| 任一写接口遇到 removing | 202 | 正在移除容器，accepted=false、in_progress=true；启动/重启需在移除完成后重新提交 |
+| start 时不存在 | 202 | 容器不存在，已提交创建并启动操作 |
+| stop 时运行中 | 202 | 已提交停止并移除容器操作 |
+| stop 时已退出 | 202 | 容器已停止，尚未移除，已提交移除操作 |
 
-status 只包含 state、running、container_id、checked_at，是 Engine inspect 的受限视图，不读取任务记录、不等待启停任务。查询受 engine.timeout 限制；running 不等于游戏就绪，另查 RCON 或游戏连接。
+需要执行时 accepted=true、in_progress=true。各请求独立提交，不设置操作锁、不读取任务记录。后台只对同一容器的删除 409 `removal of container … is already in progress` 提示“正在移除容器”；停止/删除的 404 提示“容器不存在或已被移除”，按已清理处理。其他 409 仍为冲突，网络异常和超时仍报错。重启遇到正在移除会中止本次后续创建，不会自动等待或重试。
+
+status 包含 state、message、running、container_id、checked_at，是 Engine inspect 的受限视图。removing 的说明为“正在移除容器”，absent 为“容器不存在或已被移除”。不缓存异步任务结果，不追加状态确认查询；后台稍后收到的响应不会改写已经返回的 HTTP 内容。停止等待期间 Docker 仍可能报告 running，移除很快时轮询也可能直接看到 absent。running 不等于游戏就绪，另查 RCON 或游戏连接。
 
 runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，多个 worker 共用。启停不加锁；旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
 
