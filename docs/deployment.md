@@ -46,7 +46,7 @@ gtnh.enabled、rcon.enabled、health_check.enabled 独立控制模块，对应 G
 
 start 从 Engine 已有镜像创建并运行专用容器；stop 停止并删除；restart 删除后重新创建，ID 会改变。世界、模组配置等所有需保留的数据必须正确配置 volumes，不能依赖容器可写层。挂载源路径属于 Engine 主机，远程 Engine 亦如此。
 
-先在隔离环境准备 GTNH 镜像和测试世界，验证入口能转发或处理 SIGTERM/SIGINT、保存世界并退出。循环重启 Java 的脚本须调整为能正常结束的入口。按 config.example.yaml 配置 image、container_name、entrypoint/command、network_mode、ports、volumes、environment 后，再开启控制开关。
+先在隔离环境准备 GTNH 镜像和测试世界，验证入口能转发或处理 SIGTERM/SIGINT、保存世界并退出。循环重启 Java 的脚本须调整为能正常结束的入口。按 config.example.yaml 配置 image、container_name、entrypoint/command、network_mode、ports、volumes、environment 后，通过 gtnh.enabled 统一开启模块和控制接口。
 
 旧容器不会被接管。迁移时自行停止旧容器并确认保存，使用新的专用名称与已有数据挂载。
 

@@ -15,7 +15,7 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 | `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 | 基础设施，无开关 |
 | `clients` | 第三方 API 客户端封装 | 预留模块 | 基础设施，无开关 |
 
-健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。独立 RCON 模块按请求连接配置的服务端；容器启停由独立开关控制。存档、备份和性能监控尚未实现。
+健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。独立 RCON 模块按请求连接配置的服务端；容器启停跟随 GTNH 模块开关。存档、备份和性能监控尚未实现。
 
 设置 `GTNH_ENABLED=false`、`RCON_ENABLED=false` 或 `HEALTH_CHECK_ENABLED=false` 可关闭对应业务模块，环境变量优先于文件。关闭后应用不导入、初始化或注册该模块，接口返回 404，也不出现在 OpenAPI 中；该模块的业务配置和业务环境变量不参与校验。三个模块都关闭时应用仍可启动，文档由独立的 `app.docs.enabled` 控制。开关格式与校验边界见 [配置说明](docs/configuration.md)。
 
@@ -165,7 +165,7 @@ docker run --rm -p 8000:8000 redstinger:local
 
 ## GTNH 生命周期
 
-开启 gtnh.control.enabled 后使用 gtnh.control.driver 对象选择驱动和启动配置。Docker 使用 Engine 已有镜像，参数采用受限 Compose 风格，参见 [配置示例](config.example.yaml)。
+gtnh.enabled 统一控制模块初始化和全部控制接口；启用后使用 gtnh.control.driver 对象选择驱动和启动配置。Docker 使用 Engine 已有镜像，参数采用受限 Compose 风格，参见 [配置示例](config.example.yaml)。
 
 | 方法与路径 | 行为 |
 | --- | --- |

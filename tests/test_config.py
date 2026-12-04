@@ -21,6 +21,12 @@ DEFAULT_RCON = {
 PROJECT_CONFIG_PATH = config.CONFIG_PATH
 
 
+@pytest.fixture(autouse=True)
+def disable_unrelated_gtnh(monkeypatch, config_file):
+    """这些用例验证 app/RCON/health 配置，不提供 GTNH 驱动参数。"""
+    monkeypatch.setenv("GTNH_ENABLED", "false")
+
+
 def write_config(path, **overrides):
     path.write_text(json.dumps({"app": {**DEFAULT_APP, **overrides}}), encoding="utf-8")
 
@@ -176,7 +182,7 @@ def test_environment_overrides_each_yaml_field(config_file, monkeypatch):
             "port": 9123,
         },
         "rcon": DEFAULT_RCON,
-        "gtnh": {"enabled": True, "control": {"enabled": False}},
+        "gtnh": {"enabled": False},
         "health_check": {"enabled": True},
     }
 
@@ -187,7 +193,7 @@ def test_partial_environment_keeps_other_yaml_values(config_file, monkeypatch):
     assert config.load_config() == {
         "app": {**EXPECTED_APP, "name": "yaml app", "host": "127.0.0.2", "port": 9123},
         "rcon": DEFAULT_RCON,
-        "gtnh": {"enabled": True, "control": {"enabled": False}},
+        "gtnh": {"enabled": False},
         "health_check": {"enabled": True},
     }
 
@@ -220,7 +226,7 @@ def test_valid_environment_replaces_invalid_yaml_field_values(config_file, monke
     assert config.load_config() == {
         "app": EXPECTED_APP,
         "rcon": DEFAULT_RCON,
-        "gtnh": {"enabled": True, "control": {"enabled": False}},
+        "gtnh": {"enabled": False},
         "health_check": {"enabled": True},
     }
 
@@ -233,7 +239,7 @@ def test_environment_can_supply_missing_fields(config_file, monkeypatch, text):
     assert config.load_config() == {
         "app": EXPECTED_APP,
         "rcon": DEFAULT_RCON,
-        "gtnh": {"enabled": True, "control": {"enabled": False}},
+        "gtnh": {"enabled": False},
         "health_check": {"enabled": True},
     }
 
@@ -255,7 +261,7 @@ def test_unknown_environment_names_do_not_enter_config(monkeypatch):
     assert config.load_config() == {
         "app": EXPECTED_APP,
         "rcon": DEFAULT_RCON,
-        "gtnh": {"enabled": True, "control": {"enabled": False}},
+        "gtnh": {"enabled": False},
         "health_check": {"enabled": True},
     }
 
@@ -269,7 +275,7 @@ def test_legacy_config_and_empty_rcon_use_defaults(config_file, include_rcon):
     assert config.load_config() == {
         "app": EXPECTED_APP,
         "rcon": DEFAULT_RCON,
-        "gtnh": {"enabled": True, "control": {"enabled": False}},
+        "gtnh": {"enabled": False},
         "health_check": {"enabled": True},
     }
 

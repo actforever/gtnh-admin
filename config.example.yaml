@@ -23,11 +23,9 @@ rcon:
   timeout: 5
 
 gtnh:
-  # GTNH_ENABLED：开启 GTNH 管理模块。
+  # GTNH_ENABLED：统一开启 GTNH 模块及控制接口。
   enabled: true
   control:
-    # GTNH_CONTROL_ENABLED：开启容器控制接口。
-    enabled: false
     # GTNH_CONTROL_TIMEOUT：后台启停操作的总秒数。
     timeout: 120
     driver:

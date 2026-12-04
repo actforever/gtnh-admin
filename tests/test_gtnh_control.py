@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import docker
 import gevent
 import pytest
+import yaml
 from gevent.event import Event
 from requests import Response
 
@@ -23,7 +24,6 @@ PREFIX = "GTNH_CONTROL_DRIVER_CONFIG_"
 
 @pytest.fixture
 def engine(monkeypatch):
-    monkeypatch.setenv("GTNH_CONTROL_ENABLED", "true")
     state = SimpleNamespace(
         calls=[],
         exists=False,
@@ -402,14 +402,22 @@ def test_runtime_initializes_even_with_modules_disabled(monkeypatch):
     assert app.test_client().get("/api/v1/openapi.json").json["paths"] == {}
 
 
-def test_control_is_opt_in_and_independent_of_rcon(monkeypatch):
+def test_disabling_gtnh_skips_driver_validation_and_initialization(monkeypatch):
     monkeypatch.setenv("GTNH_CONTROL_TIMEOUT", "invalid")
-    assert create_app().test_client().get(BASE + "/status").status_code == 404
     monkeypatch.setenv("GTNH_ENABLED", "false")
-    monkeypatch.setenv("GTNH_CONTROL_ENABLED", "true")
     app = create_app()
-    assert app.test_client().get(BASE + "/info").status_code == 404
-    assert app.test_client().get("/api/v1/rcon/list").status_code == 503
+    assert "gtnh_control" not in app.extensions
+    assert not (runtime.RUNTIME_PATH / "gtnh").exists()
+    client = app.test_client()
+    assert client.get("/api/v1/rcon/list").status_code == 503
+    paths = client.get("/api/v1/openapi.json").json["paths"]
+    for action in ("status", "info", "start", "stop", "restart"):
+        method = "GET" if action in ("status", "info") else "POST"
+        assert client.open(BASE + "/" + action, method=method).status_code == 404
+        assert BASE + "/" + action not in paths
+    monkeypatch.setenv("GTNH_ENABLED", "true")
+    with pytest.raises(ConfigError):
+        create_app()
 
 
 @pytest.mark.parametrize(
@@ -433,7 +441,6 @@ def test_control_is_opt_in_and_independent_of_rcon(monkeypatch):
     ],
 )
 def test_invalid_driver_environment_is_rejected(monkeypatch, name, value):
-    monkeypatch.setenv("GTNH_CONTROL_ENABLED", "true")
     monkeypatch.setenv(PREFIX + name, value)
     with pytest.raises(ConfigError):
         load_config()
@@ -445,7 +452,6 @@ def test_host_network_rejects_ports_and_environment_supplies_missing_sections(
     config_file.write_text(
         "app: {name: test, host: localhost, port: 8000}\n", encoding="utf-8"
     )
-    monkeypatch.setenv("GTNH_CONTROL_ENABLED", "true")
     monkeypatch.setenv(PREFIX + "CONTAINER_IMAGE", "test:local")
     monkeypatch.setenv(PREFIX + "CONTAINER_CONTAINER_NAME", "test")
     monkeypatch.setenv(PREFIX + "CONTAINER_NETWORK_MODE", "host")
@@ -544,3 +550,36 @@ def test_rcon_can_be_disabled_while_control_is_enabled(engine, monkeypatch):
     client = create_app().test_client()
     assert client.get("/api/v1/rcon/info").status_code == 404
     assert client.get(BASE + "/info").json["data"]["healthy"]
+
+
+@pytest.mark.parametrize(
+    ("file_enabled", "environment", "expected"),
+    [(None, None, True), (False, "true", True), (True, "false", False)],
+)
+def test_control_follows_only_gtnh_switch(
+    config_file, monkeypatch, file_enabled, environment, expected
+):
+    document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    if file_enabled is None:
+        document["gtnh"].pop("enabled")
+    else:
+        document["gtnh"]["enabled"] = file_enabled
+    config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
+    if environment is not None:
+        monkeypatch.setenv("GTNH_ENABLED", environment)
+    # 旧环境变量不再影响控制器，模块开关是唯一依据。
+    monkeypatch.setenv("GTNH_CONTROL_ENABLED", "false")
+    app = create_app()
+    assert ("gtnh_control" in app.extensions) is expected
+    assert (runtime.RUNTIME_PATH / "gtnh").exists() is expected
+    paths = app.test_client().get("/api/v1/openapi.json").json["paths"]
+    for action in ("status", "info", "start", "stop", "restart"):
+        assert (BASE + "/" + action in paths) is expected
+
+
+def test_removed_control_switch_is_rejected_in_enabled_module(config_file):
+    document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    document["gtnh"]["control"]["enabled"] = False
+    config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
+    with pytest.raises(ConfigError, match="enabled"):
+        load_config()

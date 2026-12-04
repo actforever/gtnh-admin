@@ -30,6 +30,7 @@ def write_config(path, *, rcon=True, health=True, docs=True):
             {
                 "app": {**APP_SETTINGS, "docs": {"enabled": docs}},
                 "rcon": {"enabled": rcon, "password": ""},
+                "gtnh": {"enabled": False, "control": "ignored while disabled"},
                 "health_check": {"enabled": health},
             }
         ),
@@ -180,6 +181,8 @@ else:
     assert client.get("/api/v1/health").status_code == 200
 if len(disabled) == 2:
     assert paths == {}
+assert "gtnh_control" not in application.extensions
+assert not (runtime.RUNTIME_PATH / "gtnh").exists()
 assert attempted_imports == []
 assert not any(
     name == prefix or name.startswith(prefix + ".")

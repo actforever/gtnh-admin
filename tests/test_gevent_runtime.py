@@ -109,6 +109,7 @@ rcon_server.start()
 Path(config_path).write_text(
     json.dumps({
         "app": {"name": "gevent-test", "host": "127.0.0.1", "port": 8000},
+        "gtnh": {"enabled": False},
         "rcon": {
             "host": "127.0.0.1",
             "port": rcon_server.server_port,

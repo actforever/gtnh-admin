@@ -41,11 +41,10 @@ YAML 开关只接受布尔值；开关环境变量只接受大小写不敏感的
 
 ## 生命周期驱动
 
-gtnh.control.enabled 默认 false；必须父、子开关同时开启，才初始化 runtime/gtnh 并注册控制接口。关闭时忽略驱动业务配置，不连接 Docker Engine。应用启动只创建本地目录，Engine 不可达不阻止启动。
+gtnh.enabled 是 GTNH 模块唯一开关：启用时校验驱动配置、初始化 runtime/gtnh 并注册全部控制接口；关闭时跳过驱动校验、导入和初始化。应用启动只创建本地目录，Engine 不可达不阻止启动。
 
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
-| gtnh.control.enabled | GTNH_CONTROL_ENABLED | false |
 | gtnh.control.timeout | GTNH_CONTROL_TIMEOUT | 120，整次后台任务总秒数，重启两步共用 |
 | gtnh.control.driver.type | GTNH_CONTROL_DRIVER_TYPE | docker |
 | gtnh.control.driver.config.engine.url | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_URL | unix:///var/run/docker.sock |
@@ -82,6 +81,9 @@ export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_ENVIRONMENT='{"EULA":"true"}'
 command/entrypoint 为 null 时继承默认行为；提供 entrypoint 而 command 为 null 时清空镜像 CMD，遵循 Compose 语义。复杂参数建议使用数组。
 
 ## 旧配置迁移
+
+- 删除 gtnh.control.enabled；GTNH_CONTROL_ENABLED 不再读取，统一使用 gtnh.enabled / GTNH_ENABLED。
+- gtnh.enabled 缺省仍为 true；启用时必须提供驱动的 image 和 container_name，只运行其他模块时设置 gtnh.enabled: false。
 
 - gtnh.rcon_host/rcon_port/rcon_password/rcon_timeout 移到 rcon.host/port/password/timeout。
 - GTNH_RCON_* 改为 RCON_*；RCON 开关改为 RCON_ENABLED，独立于 GTNH_ENABLED。

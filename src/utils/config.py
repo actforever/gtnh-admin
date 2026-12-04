@@ -168,7 +168,7 @@ class _DriverSchema(Schema):
     config = fields.Nested(_DockerConfigSchema, required=True)
 
 
-class _ControlSchema(_EnabledSchema):
+class _ControlSchema(Schema):
     driver = fields.Nested(_DriverSchema, required=True)
     timeout = fields.Integer(
         load_default=120, strict=True, validate=validate.Range(min=1)
@@ -235,10 +235,6 @@ def _override(settings, fields_, prefix, *, integers=(), structured=()):
 def _load_control(settings):
     if not isinstance(settings, dict):
         raise ConfigError("gtnh.control 必须为映射")
-    settings.setdefault("enabled", False)
-    if not _load_enabled(settings, "gtnh.control", "GTNH_CONTROL_ENABLED"):
-        return {"enabled": False}
-    settings["enabled"] = True
     _override(settings, ("timeout",), "GTNH_CONTROL", integers=("timeout",))
     driver = _mapping(settings, "driver", "gtnh.control.driver")
     _override(driver, ("type",), "GTNH_CONTROL_DRIVER")

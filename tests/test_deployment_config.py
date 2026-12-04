@@ -75,6 +75,7 @@ def test_disabled_health_module_does_not_run_docker_probe(
         document = {
             "app": {"name": "probe-test", "host": "127.0.0.1", "port": 8000},
             "health_check": {"enabled": False},
+            "gtnh": {"enabled": False},
         }
         config_file.write_text(json.dumps(document), encoding="utf-8")
         monkeypatch.delenv("HEALTH_CHECK_ENABLED", raising=False)
