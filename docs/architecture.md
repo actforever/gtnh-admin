@@ -40,7 +40,7 @@ stop 对 running/restarting 不传 timeout，遵循容器 StopTimeout 或 Engine
 
 不维护 operation.lock、operation.json、owner 或 owner.lock；旧文件不读取、不修改。后台不再对 start/stop/remove 追加 inspect 或 reload，也不生成结果状态快照；只记录命令执行结果，服务状态由用户调用 status 查询。任务结果仅存于当前 greenlet，进程退出不恢复执行；后续请求重新读实况，不受历史任务影响。所有 worker 使用相同配置与 runtime，以复用持久化容器名。
 
-GET status 是有界的只读 Engine inspect，返回 state/message/running/container_id/checked_at，不等待启停任务。没有容器返回 absent 与“容器不存在或已被移除”，removing 提示“正在移除容器”。状态只来自当次 Engine 查询，后台 409 不缓存、不回写已发出的 HTTP 响应；Docker 停止等待时仍可能报告 running。running 不代表游戏就绪。GET info 返回 type、healthy、URL、elapsed_ms 与精简 Engine 信息；错误不输出环境、凭据或证书内容。
+GET status 是有界的只读 Engine inspect，返回 state/message/running/container_id/checked_at，不等待启停任务。没有容器返回 absent 与“容器不存在”，removing 提示“正在移除容器”。状态只来自当次 Engine 查询，后台 409 不缓存、不回写已发出的 HTTP 响应；Docker 停止等待时仍可能报告 running。running 不代表游戏就绪。GET info 返回 type、healthy、URL、elapsed_ms 与精简 Engine 信息；错误不输出环境、凭据或证书内容。
 
 ## 配置与日志
 

@@ -93,6 +93,7 @@ Co-authored-by: Codex <codex@openai.com>
 - 容器仅通过准确名称选择，后续写操作固定 ID；允许管理已有同名容器，不校验 owner 标签，不创建或读取 operation.lock/owner/owner.lock/operation.json，不继承历史 unconfirmed_stop。自定义 labels 原样传入。
 - 常用容器参数同时覆盖 YAML/环境变量校验和 SDK 映射；cpus 转 nano_cpus，restart 转 restart_policy，可选 null 不传给 Engine。配置加载器不得导入 Docker，保持停用模块依赖隔离。
 - start 创建并运行；stop 命令成功返回后执行删除；restart 停止、删除后重建。保持挂载数据与卷，删除使用 force=False、v=False，不删除卷。
+- GTNH 的 message 简洁描述当前状态、提交动作或直接错误，不附带流程及排查说明；保留“未确认”“未执行”等必要区别。提交提示统一为“已提交启动/停止/移除/重启操作”，详细语义写入文档。
 - start/stop/restart 先同步调用 status，响应 data.state 是预检查状态。已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false 与明确提示。removing 返回 202、accepted=false、in_progress=true、“正在移除容器”，启动/重启需移除完成后重新提交。仍存在的已退出容器需由 stop 清理。
 - 需要执行时派发 gevent greenlet，返回 202、accepted=true、in_progress=true 与提交的具体动作。各请求独立执行，不设置操作锁或任务去重；in_progress 表示本次已提交任务或 Docker 正在移除。写接口不返回 operation 快照。
 - 后台执行前再次检查准确名称与当前状态，随后固定容器 ID 操作。并发请求由 Engine 处理冲突，后端不串行化多步操作，不承诺 start/stop/restart 组合原子性。

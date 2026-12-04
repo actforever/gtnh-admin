@@ -299,9 +299,7 @@ def test_engine_remove_rejection_stops_restart_without_forcing(engine):
 def test_already_in_target_state_does_not_write(engine, action):
     if action == "start":
         existing(engine)
-    expected_message = (
-        "服务已经启动" if action == "start" else "服务已经停止，容器不存在或已被移除"
-    )
+    expected_message = "容器已启动" if action == "start" else "容器不存在"
     for _ in range(2):
         result = engine.client.post(BASE + "/" + action)
         assert result.status_code == 200
@@ -411,7 +409,7 @@ def test_preflight_does_not_block_other_workers(engine):
     finally:
         engine.gate.set()
         result = first_request.get(timeout=2)
-    assert result.status_code == 200 and result.json["message"] == "服务已经启动"
+    assert result.status_code == 200 and result.json["message"] == "容器已启动"
     assert engine.control.task is None
     assert not (engine.control.workspace / "operation.lock").exists()
 
@@ -440,7 +438,7 @@ def test_configured_name_controls_existing_container_without_owner(
     engine.labels = labels
     if action == "start":
         result = engine.client.post(BASE + "/start")
-        assert result.status_code == 200 and result.json["message"] == "服务已经启动"
+        assert result.status_code == 200 and result.json["message"] == "容器已启动"
         assert writes(engine) == []
     else:
         assert finish(engine, action)["status"] == "succeeded"
@@ -516,7 +514,7 @@ def test_stop_timeout_does_not_block_later_explicit_requests(engine, caplog):
         other.extensions["gtnh_control"],
     )
     result = engine.client.post(BASE + "/start")
-    assert result.status_code == 200 and result.json["message"] == "服务已经启动"
+    assert result.status_code == 200 and result.json["message"] == "容器已启动"
     assert len(writes(engine)) == 1
     assert finish(engine, "stop")["status"] == "succeeded"
     assert not engine.exists
@@ -693,7 +691,7 @@ def test_legacy_journal_and_owner_files_are_ignored(engine, contents):
         other.extensions["gtnh_control"],
     )
     result = engine.client.post(BASE + "/start")
-    assert result.status_code == 200 and result.json["message"] == "服务已经启动"
+    assert result.status_code == 200 and result.json["message"] == "容器已启动"
     assert finish(engine, "stop")["status"] == "succeeded"
     assert finish(engine, "start")["status"] == "succeeded"
     for name in ("operation.json", "operation.lock", "owner", "owner.lock"):
@@ -1177,16 +1175,14 @@ def test_removing_is_reported_without_a_new_task(engine, action):
     assert result.json["data"]["accepted"] is False
     assert result.json["data"]["in_progress"] is True
     assert result.json["data"]["state"] == "removing"
-    assert result.json["message"].startswith("正在移除容器")
-    if action != "stop":
-        assert "重新提交" in result.json["message"]
+    assert result.json["message"] == "正在移除容器"
     assert ControlOperationResponseSchema().validate(result.json) == {}
     assert engine.control.task is None and writes(engine) == []
     # 每次查询读取 Engine，不把移除状态缓存到 worker 或任务文件。
     engine.exists = False
     result = engine.client.get(BASE + "/status")
     assert result.json["data"]["state"] == "absent"
-    assert result.json["message"] == "容器不存在或已被移除"
+    assert result.json["message"] == "容器不存在"
     assert result.json["data"]["container_id"] is None
 
 
@@ -1211,7 +1207,7 @@ def test_missing_container_during_cleanup_is_idempotent(engine, stage, action, c
     key = ("POST", target + "/stop") if stage == "stop" else ("DELETE", target)
     engine.replies[key] = (404, "No such container")
     assert finish(engine, action)["status"] == "succeeded"
-    assert "容器不存在或已被移除" in caplog.text
+    assert "容器不存在" in caplog.text
     assert "ControlUncertain" not in caplog.text
     if stage == "stop":
         assert ("DELETE", target) not in writes(engine)
@@ -1251,7 +1247,7 @@ def test_start_missing_container_is_not_reported_as_success(engine, caplog):
         "No such container",
     )
     assert finish(engine, "start") == {"status": "failed", "error": "ControlConflict"}
-    assert "容器已不存在，启动未完成" in caplog.text
+    assert "容器不存在，启动失败" in caplog.text
 
 
 @pytest.mark.parametrize("other_workers", [False, True])

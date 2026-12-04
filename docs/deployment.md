@@ -89,11 +89,11 @@ Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API �
 | POST /api/v1/gtnh/control/stop | 先查状态；不存在直接提示，否则后台停止删除 |
 | POST /api/v1/gtnh/control/restart | 停止删除后创建，失败即中止 |
 
-接口不接受参数或正文。start/stop/restart 先同步检查状态，data.state 为预检查的 Docker 状态。已运行的 start 返回“服务已经启动”；不存在的 stop 返回“服务已经停止，容器不存在或已被移除”：HTTP 200、code=0、accepted=false、in_progress=false。已退出但仍存在的容器由 stop 异步删除。
+接口不接受参数或正文。start/stop/restart 先同步检查状态，data.state 为预检查的 Docker 状态。已运行的 start 返回“容器已启动”；不存在的 stop 返回“容器不存在”：HTTP 200、code=0、accepted=false、in_progress=false。已退出但仍存在的容器由 stop 异步删除。
 
-新任务返回 202、accepted=true、in_progress=true，并说明“已提交创建并启动操作”或“已提交停止并移除容器操作”等具体动作。Docker 已是 removing 时不创建任务，返回 202、accepted=false、in_progress=true、“正在移除容器”；start/restart 提示移除完成后重新提交。各请求根据实况独立判断，不使用操作锁或任务记录。预检查失败直接返回错误。
+新任务返回 202、accepted=true、in_progress=true，并说明“已提交启动操作”或“已提交停止操作”等具体动作。Docker 已是 removing 时不创建任务，返回 202、accepted=false、in_progress=true、“正在移除容器”；start/restart 不自动续接，移除完成后需重新提交。各请求根据实况独立判断，不使用操作锁或任务记录。预检查失败直接返回错误。
 
-status 包含 state/message/running/container_id/checked_at，状态值来自 [Docker ContainerState](https://docs.docker.com/reference/api/engine/version/v1.57/schemas/ContainerState/)。removing 提示“正在移除容器”，absent 提示“容器不存在或已被移除”。不缓存后台任务状态；停止等待时 Docker 仍可能返回 running，删除很快时轮询可能直接读到 absent，均以当次 inspect 为准。
+status 包含 state/message/running/container_id/checked_at，状态值来自 [Docker ContainerState](https://docs.docker.com/reference/api/engine/version/v1.57/schemas/ContainerState/)。removing 提示“正在移除容器”，absent 提示“容器不存在”。不缓存后台任务状态；停止等待时 Docker 仍可能返回 running，删除很快时轮询可能直接读到 absent，均以当次 inspect 为准。
 
 status/info 同步读 Engine，不创建查询任务、不等启停任务，仍可能等待网络，受 engine.timeout 限制。status 网络失败为 1101/502 或 1104/504；info 返回 healthy=false。running 不等于游戏已就绪，另查 RCON 和游戏登录。
 
@@ -107,8 +107,8 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 
 ## 隔离验收
 
-1. start 后核对新容器配置、挂载、容器名称、RCON 和游戏连接；再次 start 应直接返回 200 与“服务已经启动”。
-2. stop 后确认保存日志、容器删除、挂载目录和卷仍存在；再次 stop 应直接返回 200 与“服务已经停止，容器不存在或已被移除”，再 start 验证世界可用。
+1. start 后核对新容器配置、挂载、容器名称、RCON 和游戏连接；再次 start 应直接返回 200 与“容器已启动”。
+2. stop 后确认保存日志、容器删除、挂载目录和卷仍存在；再次 stop 应直接返回 200 与“容器不存在”，再 start 验证世界可用。
 3. restart 应改变容器 ID 并保留数据，失败不得继续下一步。
 4. 慢停止时连续三次 stop，确认同一容器的并发删除 409 记录“正在移除容器”，删除后的重复请求返回已不存在；其他 409 不得吞掉。健康检查及 status 可响应。
 5. 模拟异常退出和 OOM，确认已退出容器可清理；模拟停止超时确认不删除或继续重启。重启 worker 后，同名已有容器仍可操作。

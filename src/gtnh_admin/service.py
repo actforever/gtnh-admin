@@ -25,34 +25,34 @@ class ControlError(Exception):
 
 
 class EngineUnavailable(ControlError):
-    """无法访问 Docker Engine 或获取有效状态。"""
+    """Docker Engine 不可用"""
 
 
 class TargetNotFound(ControlError):
-    """配置的镜像尚未准备好。"""
+    """镜像不存在"""
 
 
 class ControlConflict(ControlError):
-    """容器名称或状态冲突，请检查容器状态与日志。"""
+    """容器名称或状态冲突"""
 
 
 class ControlTimeout(ControlError):
-    """查询 Docker Engine 超时。"""
+    """Docker Engine 请求超时"""
 
 
 class ControlUncertain(ControlError):
-    """操作结果未确认，请查询当前服务状态和日志。"""
+    """操作结果未确认"""
 
 
 STATE_MESSAGES = {
-    "absent": "容器不存在或已被移除",
-    "created": "容器已创建，尚未启动",
+    "absent": "容器不存在",
+    "created": "容器已创建",
     "running": "容器正在运行",
     "paused": "容器已暂停",
     "restarting": "容器正在重启",
     "removing": "正在移除容器",
-    "exited": "容器已停止，尚未移除",
-    "dead": "容器处于 dead 状态",
+    "exited": "容器已停止",
+    "dead": "容器状态异常",
 }
 
 
@@ -175,7 +175,7 @@ class DockerGTNHControl(GTNHControl):
         state = container.status if container else "absent"
         return {
             "state": state,
-            "message": STATE_MESSAGES.get(state, "未知容器状态"),
+            "message": STATE_MESSAGES.get(state, "容器状态未知"),
             "running": state == "running",
             "container_id": container.id if container else None,
             "checked_at": _now(),
@@ -231,30 +231,27 @@ class DockerGTNHControl(GTNHControl):
             "state": state,
             "message": snapshot["message"],
         }
+
         if state == "removing":
             result["in_progress"] = True
-            if action != "stop":
-                verb = "启动" if action == "start" else "重启"
-                result["message"] += f"，移除完成后请重新提交{verb}操作"
             return result
+
         if action == "start":
             if state == "running":
-                result["message"] = "服务已经启动"
+                result["message"] = "容器已启动"
                 return result
             if state != "absent":
-                raise ControlConflict(f"{snapshot['message']}，请先停止并移除容器")
-            message = "容器不存在，已提交创建并启动操作"
+                raise ControlConflict(f"{snapshot['message']}，无法启动")
+            message = "已提交启动操作"
         elif action == "stop":
             if state == "absent":
-                result["message"] = "服务已经停止，容器不存在或已被移除"
+                result["message"] = "容器不存在"
                 return result
             message = (
-                f"{snapshot['message']}，已提交移除操作"
-                if state in ("created", "exited")
-                else "已提交停止并移除容器操作"
+                "已提交移除操作" if state in ("created", "exited") else "已提交停止操作"
             )
         else:
-            message = "已提交停止、移除并重新启动容器操作"
+            message = "已提交重启操作"
         self.task = gevent.spawn(self._run, action)
         result.update(accepted=True, in_progress=True, message=message)
         return result
@@ -278,7 +275,8 @@ class DockerGTNHControl(GTNHControl):
                 if removing:
                     message = "正在移除容器"
                     if action != "stop":
-                        message += "，本次启动或重启未执行，请在移除完成后重新提交"
+                        verb = "启动" if action == "start" else "重启"
+                        message += f"，{verb}未执行"
                     log.info("GTNH %s：%s，%s", action, self.container_name, message)
                     return {"status": "in_progress", "message": message}
                 if action in ("start", "restart"):
@@ -303,7 +301,7 @@ class DockerGTNHControl(GTNHControl):
                         try:
                             container.start()
                         except docker.errors.NotFound as exc:
-                            raise ControlConflict("容器已不存在，启动未完成") from exc
+                            raise ControlConflict("容器不存在，启动失败") from exc
             log.info("GTNH %s 命令执行完成：%s", action, self.container_name)
             return {"status": "succeeded"}
         except Exception as exc:
@@ -397,5 +395,5 @@ class DockerGTNHControl(GTNHControl):
                     return False
                 raise
         except docker.errors.NotFound:
-            log.info("GTNH stop：%s，容器不存在或已被移除", self.container_name)
+            log.info("GTNH stop：%s，容器不存在", self.container_name)
         return True

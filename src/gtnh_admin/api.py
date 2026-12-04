@@ -40,7 +40,7 @@ def handle_control_error(exc):
 @bp.before_request
 def reject_parameters():
     if request.args or request.stream.read(1):
-        return response.fail("生命周期接口不接受查询参数或请求体")
+        return response.fail("接口不接受参数或请求体")
 
 
 @bp.after_app_request
@@ -97,9 +97,9 @@ def _submit(action):
 @bp.route("/gtnh/control/start", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
 def start():
-    """同步检查服务状态，已运行时直接提示“服务已经启动”。
+    """同步检查服务状态，已运行时直接提示“容器已启动”。
 
-    正在移除时提示完成后再提交；需要创建运行时提交后台任务。
+    正在移除时直接提示；需要创建运行时提交后台任务。
     """
     return _submit("start")
 
@@ -107,7 +107,7 @@ def start():
 @bp.route("/gtnh/control/stop", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
 def stop():
-    """同步检查服务状态，容器不存在时提示已停止、容器不存在或已被移除。
+    """同步检查服务状态，容器不存在时直接提示“容器不存在”。
 
     正在移除时直接提示；其他情况提交停止并移除任务，保留挂载目录与卷。
     """
