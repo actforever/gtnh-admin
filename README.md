@@ -205,6 +205,8 @@ status 同步执行只读 Engine 查询，不派发任务、不等待启停锁�
 | POST /api/v1/rcon/whitelist/add?player_name=Steve | 添加白名单玩家 |
 | POST /api/v1/rcon/whitelist/remove?player_name=Steve | 移除白名单玩家 |
 
+移除白名单采用幂等语义：玩家已不在名单或已被移除均返回 HTTP 200、业务码 0、whitelisted=false，message 为“玩家不在白名单中或已被移除”。data.response 保留服务端原始回复；权限不足、网络失败与未知回复仍返回错误，不自动重试。
+
 写操作仍通过 player_name 查询参数传名，改用 POST；GET/HEAD 返回 405，不执行命令。名字支持 1–16 位英文字母、数字、下划线。所有响应 no-store，不接受任意目标、凭据或命令。
 
 密码为空时接口仍注册，调用返回 1001/503；rcon.enabled=false 才移除接口。info 的 elapsed_ms 是连接、认证及关闭总耗时，不是游戏性能指标。白名单列表不代表白名单限制是否开启。

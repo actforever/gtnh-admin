@@ -78,6 +78,7 @@ Co-authored-by: Codex <codex@openai.com>
 - 每请求独立 mctools 连接，由 gevent patch 后的 socket 让出等待；只执行固定命令，不接受目标、密码或任意命令参数，不自动重试。rcon.timeout 限制整次连接、认证和命令操作，部分数据不重置计时。
 - RCON 密码为空时返回 1001/503，不阻止 HTTP 启动；停用 rcon 才移除路由及依赖导入。认证失败为上游错误，不是 HTTP 调用者鉴权。
 - 名单解析保留旧/新英文格式，拒绝未知文本、人数不符及重复/非法名字；旧 whitelist 标题 seen 不作上限，不推断白名单限制是否开启。
+- whitelist/remove 将目标玩家的旧版 Could not remove ... from the whitelist 和新版 Player is not whitelisted 视为幂等成功，返回 200/0、whitelisted=false 与明确提示；只匹配已知完整回复及目标名，不吞掉权限、网络或未知结果错误。
 - 查询超时 1004/504；明确拒绝命令 1006/502；发送写命令后的超时、断线、协议错误或未知回复为 1007/502，先查询名单再决定，不自动重试。Service 名字错误 1008/422。
 - 原 /api/v1/gtnh/rcon/* 和 RCON status 已移除。RCON 无 HTTP 头，不能向 RCON 服务端透传 X-Trace-ID。
 

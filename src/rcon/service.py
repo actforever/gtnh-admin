@@ -193,7 +193,17 @@ def _change_whitelist(settings: dict, player_name: str, *, add: bool) -> dict:
         rf" {preposition} the whitelist",
         text,
     )
-    if (rejected and rejected["name"].casefold() == player_name.casefold()) or text in {
+    rejected_target = rejected is not None and (
+        rejected["name"].casefold() == player_name.casefold()
+    )
+    # 旧版带玩家名的 remove.failed 与新版 not whitelisted 都表示成员已不存在。
+    if not add and (rejected_target or text == "Player is not whitelisted"):
+        return {
+            "player_name": player_name,
+            "whitelisted": False,
+            "response": response,
+        }
+    if rejected_target or text in {
         "You do not have permission to use this command",
         "Unknown command. Try /help for a list of commands",
         "Player is already whitelisted",
@@ -209,5 +219,5 @@ def add_whitelist_player(settings: dict, player_name: str) -> dict:
 
 
 def remove_whitelist_player(settings: dict, player_name: str) -> dict:
-    """执行一次 whitelist remove，不自动重试。"""
+    """执行一次 whitelist remove，成员已不存在也视为成功，不自动重试。"""
     return _change_whitelist(settings, player_name, add=False)

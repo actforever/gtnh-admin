@@ -350,9 +350,50 @@ def test_whitelist_write_executes_once_and_returns_server_reply(
         "whitelisted": whitelisted,
         "response": reply,
     }
+    assert response.json["message"] == (
+        "ok" if action == "add" else "玩家不在白名单中或已被移除"
+    )
     assert len(fake_rcon.instances) == 1
     assert fake_rcon.instances[0].commands == [f"whitelist {action} {player_name}"]
     assert fake_rcon.instances[0].closed
+
+
+@pytest.mark.parametrize(
+    ("player_name", "reply"),
+    [
+        ("Steve", "Could not remove Steve from the whitelist"),
+        ("Steve", "Could not remove steve from the whitelist."),
+        ("Steve", "Player is not whitelisted"),
+        ("A", "Could not remove A from the whitelist"),
+        ("Ab", "Could not remove Ab from the whitelist"),
+        ("Aurenic", "\n§cPlayer is not whitelisted.§r\n"),
+    ],
+)
+def test_remove_absent_player_is_successful_without_retry(
+    configured_client, fake_rcon, player_name, reply
+):
+    fake_rcon.response = reply
+    for attempt in range(2):
+        response = configured_client.post(
+            "/api/v1/rcon/whitelist/remove",
+            query_string={"player_name": player_name},
+            headers={"X-Trace-ID": f"remove-absent-{attempt}"},
+        )
+        assert response.status_code == 200
+        assert response.json == {
+            "code": 0,
+            "message": "玩家不在白名单中或已被移除",
+            "data": {
+                "player_name": player_name,
+                "whitelisted": False,
+                "response": reply,
+            },
+        }
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.headers["X-Trace-ID"] == f"remove-absent-{attempt}"
+        assert len(fake_rcon.instances) == attempt + 1
+        assert fake_rcon.instances[-1].commands == [f"whitelist remove {player_name}"]
+        assert fake_rcon.instances[-1].closed
 
 
 @pytest.mark.parametrize("action", ["add", "remove"])
@@ -440,7 +481,13 @@ def test_whitelist_write_transport_failure_has_unknown_result_and_no_retry(
     ("action", "reply"),
     [
         ("add", "Could not add Steve to the whitelist"),
-        ("remove", "Could not remove Steve from the whitelist"),
+        ("add", "Player is already whitelisted"),
+        ("add", "Player is not whitelisted"),
+        ("add", "You do not have permission to use this command"),
+        ("remove", "You do not have permission to use this command"),
+        ("add", "Unknown command. Try /help for a list of commands"),
+        ("remove", "Unknown command. Try /help for a list of commands"),
+        ("remove", "Player is already whitelisted"),
     ],
 )
 def test_whitelist_explicit_rejection_is_distinct_from_unknown_result(
@@ -458,20 +505,30 @@ def test_whitelist_explicit_rejection_is_distinct_from_unknown_result(
 
 
 @pytest.mark.parametrize(
-    "reply", ["", "private unsupported server response", "Added Alex to the whitelist"]
+    ("action", "reply"),
+    [
+        ("add", ""),
+        ("add", "private unsupported server response"),
+        ("add", "Added Alex to the whitelist"),
+        ("remove", ""),
+        ("remove", "private unsupported server response"),
+        ("remove", "Removed Alex from the whitelist"),
+        ("remove", "Could not remove Alex from the whitelist"),
+        ("remove", "Player is not whitelisted but command failed"),
+    ],
 )
 def test_unrecognized_whitelist_write_reply_is_uncertain(
-    configured_client, fake_rcon, reply
+    configured_client, fake_rcon, action, reply
 ):
     fake_rcon.response = reply
     response = configured_client.post(
-        "/api/v1/rcon/whitelist/add", query_string={"player_name": "Steve"}
+        f"/api/v1/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
     )
     assert response.status_code == 502
     assert response.json["code"] == 1007
     assert response.json["data"] is None
     assert len(fake_rcon.instances) == 1
-    assert fake_rcon.instances[0].commands == ["whitelist add Steve"]
+    assert fake_rcon.instances[0].commands == [f"whitelist {action} Steve"]
     assert fake_rcon.instances[0].closed
 
 

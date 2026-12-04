@@ -13,7 +13,7 @@ uv run ruff format --check .
 
 - HTTP、Schema、日志：健康检查、统一 code/message/data、日期转换、404/405/422/500、敏感异常隐藏、文档开关、trace 头与日志隔离、默认控制台和可选文件轮转。
 - 配置与模块：环境优先、默认值、严格布尔/整数、关闭模块跳过业务校验但保留结构校验；隔离子进程验证停用模块不导入。GTNH/RCON 独立，gtnh.enabled 统一控制驱动初始化和路由；关闭时跳过无效驱动配置与依赖导入，不创建 GTNH 子目录，但仍创建 runtime 根目录。
-- RCON：每次连接配置与关闭、info 目标/认证/耗时、固定命令、新旧英文名单、颜色和分隔符、未知/重复/非法名字；写接口使用 POST，GET/HEAD 无副作用，参数仍为查询字符串。所有业务错误保留独立 HTTP 映射，不重试。实际 OpenAPI 名字正则在本机 Node.js 可用时额外验证 JavaScript 兼容性。
+- RCON：每次连接配置与关闭、info 目标/认证/耗时、固定命令、新旧英文名单、颜色和分隔符、未知/重复/非法名字；写接口使用 POST，GET/HEAD 无副作用，参数仍为查询字符串。验证移除不存在成员的新旧回复、重复调用、大小写及早期短名；错误目标名、权限失败及未知回复仍不作为成功。所有业务错误保留独立 HTTP 映射，不重试。实际 OpenAPI 名字正则在本机 Node.js 可用时额外验证 JavaScript 兼容性。
 - 并发：隔离 Python 子进程先 gevent patch，再启动回环 HTTP/RCON 假服务，覆盖 gevent WSGIServer 与 Werkzeug threaded 服务。验证慢请求期间健康响应、总时限不被分段数据重置、写入后超时未知、trace 不串用，不污染 pytest 主进程。
 - Docker 控制：Flask + 真实 Docker SDK，只有 HTTP 传输被替换。验证已有镜像检查、创建参数、host 网络、启动、优雅停止后删除、重启改变 ID、保留卷、不拉取；同名外部容器、异常信号/状态/OOM/退出码、镜像缺失、创建后失败、停止超时不会删除或继续启动。
 - 容器参数：使用 YAML 加载并检查 SDK 实际创建请求的 WorkingDir/User/Hostname、布尔选项、资源限制、DNS/ExtraHosts、标签与 RestartPolicy；验证所有新增字段的环境覆盖、严格类型、单位换算、保留标签保护及 restarting 容器停止。

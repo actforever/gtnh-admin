@@ -73,7 +73,8 @@ class WhitelistChangeSchema(Schema):
         required=True, metadata={"description": "服务端回复所确认的白名单成员状态"}
     )
     response = fields.String(
-        required=True, metadata={"description": "服务端返回的原始成功回复"}
+        required=True,
+        metadata={"description": "服务端原始回复，移除时也可能表示玩家已不在白名单"},
     )
 
 

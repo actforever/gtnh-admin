@@ -159,12 +159,14 @@ def whitelist_add(arguments):
 @bp.arguments(PlayerNameQuerySchema, location="query", unknown=RAISE)
 @_rcon_response(WhitelistChangeResponseSchema)
 def whitelist_remove(arguments):
-    """执行 whitelist remove，移除白名单玩家。
+    """执行 whitelist remove，确保玩家不在白名单中。
 
+    已不存在或已移除均返回 HTTP 200、业务码 0、whitelisted=false。
     此 POST 会修改服务端状态；结果未知时先查询名单，不要直接重试。
     """
     return ok(
         rcon_service.remove_whitelist_player(
             current_app.config["RCON"], arguments["player_name"]
-        )
+        ),
+        message="玩家不在白名单中或已被移除",
     )
