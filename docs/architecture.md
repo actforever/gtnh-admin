@@ -10,7 +10,7 @@ src/app.py 提供 Flask 应用工厂。Python 3.13 / uv，Flask-Smorest 与 Mars
 
 JSON envelope 只有 code、message、data，业务码常量位于 common/http/api_response.py；HTTP 状态单独使用 HTTPStatus。Controller 映射业务异常，意外异常由 Flask 统一处理，不暴露堆栈或敏感上游消息。ok/fail 返回 Response，因此 Schema 负责文档，运行时输出须由测试核对。
 
-X-Trace-ID 只出现在请求/响应头和请求日志中，合法上游值原样透传，缺省或无效时生成新值。它不是身份或幂等凭据。RCON 协议不支持 HTTP 头，不发送 X-Trace-ID；后台任务用持久 operation.id 追踪，当前不自动继承请求日志上下文。
+X-Trace-ID 只出现在请求/响应头和请求日志中，合法上游值原样透传，缺省或无效时生成新值。它不是身份或幂等凭据。RCON 协议不支持 HTTP 头，不发送 X-Trace-ID；后台启停日志记录动作与容器名称，当前不自动继承请求日志上下文。
 
 接口为动作式路径，读 GET、写 POST。全部业务路径位于 /api/v1，健康检查为 /api/v1/health；Swagger UI 为 /docs，OpenAPI 为 /api/v1/openapi.json，app.docs.enabled 同时控制两者。HTTP 当前公开，后续统一增加鉴权。
 
@@ -28,21 +28,19 @@ rcon.timeout 限制整次连接、认证、命令操作；socket 超时使用同
 
 ## GTNH 生命周期
 
-gtnh_admin/api.py 和 service.py 为扁平结构，GTNHControl 定义 start、stop、restart、status、info。当前仅支持 Docker，配置 type 校验为 docker。container 按明确字段白名单校验，支持工作目录、运行用户、资源限制、DNS/主机映射、标签和重启策略等常用项；cpus 和 restart 转为 SDK 参数，归属标签始终由控制器持有。可选 null 不覆盖镜像或 Engine 默认值。
+gtnh_admin 的 api.py/service.py 为扁平结构；GTNHControl 提供 start、stop、restart、status、info。Docker 启动配置通过受限字段白名单校验；cpus/restart 转为 SDK 参数，其他常用字段按配置传递，labels 不附加归属标签。
 
-POST start/stop/restart 先取得 runtime/gtnh/operation.lock 的非阻塞跨进程锁。start/stop 在锁内同步调用 status：已运行的 start、不存在的 stop 直接返回 HTTP 200、accepted=false、in_progress=false、operation=null 和明确提示；状态查询失败不创建任务，未确认停止仍阻止“已启动”成功返回。
+容器按准确名称识别。有效配置 container_name 优先，否则读取 runtime/gtnh/container_name；首次生成 UUID 名称，在 operation.lock 内通过临时文件、fsync、原子替换持久化，保证多个 worker 共用同一名称。已有文件直接读取，不等待正在执行的启停操作；无效文件不自动重置。配置名称不覆盖备用名称文件，取消配置后可复用原生成名称。
 
-需要执行时持久化 operation.json，再派发 gevent greenlet，返回 HTTP 202、accepted=true、in_progress=true 和 operation。锁覆盖预检查到后台结束；其他 worker 返回 202、accepted=false、in_progress=true 和“请等待”，不派发第二个任务。预检查阶段尚无当前任务时 operation 为 null，已派发时返回当前任务。业务成功码 0 不代表后台操作已完成。
+POST start/stop/restart 先尝试获取 operation.lock。start/stop 同步查实况，目标状态已满足则返回 200、accepted=false、in_progress=false；否则派发 gevent greenlet 并返回 202、accepted=true、in_progress=true。无法取得锁则返回 202、accepted=false、in_progress=true 和等待提示。响应包含 message，不含 operation 快照。
 
-后台任务通过独立 SDK 会话再次检查当前容器和归属，不直接沿用预检查快照。start 从已存在镜像创建并启动容器；stop 确认停止后删除；restart 在同一锁和时限内停止、删除后重新创建。按配置的准确名称定位，后续对固定 ID 操作，归属标签必须匹配持久 owner。已运行 start 和不存在 stop 幂等；已存在但未运行的容器需显式 stop 清理后再 start。
+锁只约束共用 runtime 的后端进程，不能把 inspect 和 Docker 写操作变成一个事务。后台使用独立 SDK 会话再次查询名称与状态，随后固定容器 ID 操作。start 创建并运行；stop 停止并删除；restart 在一个后台任务中停止删除后重建。已存在但未运行的容器需先 stop 清理。
 
-停止使用 timeout=-1，不因等待时间到而强杀。异常状态、AutoRemove、不安全停止信号、OOM、异常退出码拒绝删除或后续启动。remove 使用 force=False、v=False，保留卷及宿主机目录。写入后超时记 uncertain；未确认的 stop 标记跨请求保留，直到后续显式请求观察到退出或不存在，避免重复停止或启动。失败不自动重试，不自动清理不确定状态。
+stop 使用 timeout=-1；确认正常退出后才以 force=False、v=False 删除。异常状态、AutoRemove、不安全信号、OOM、异常退出码仍拒绝删除或重建。失败仅记录安全日志，不自动重试，之后的显式请求重新根据 Docker 状态判断。
 
-GET status 同步执行有界的只读 Engine inspect，只返回 state/running/container_id/checked_at，不读写或返回 operation；不创建查询任务、不等待启停锁。它仍可能等待网络，受 engine.timeout 限制。running 只说明容器进程运行，不代表游戏已加载完成。没有容器返回 absent；未启用模块则 404。
+不维护 operation.json、owner 或 owner.lock；旧文件不读取、不修改。任务结果仅存于当前 greenlet，进程退出不恢复执行，操作锁由操作系统释放。锁文件存在不表示忙碌；后续请求取得锁后重新读实况，不受旧 unconfirmed_stop 限制。所有 worker 必须使用相同配置与 runtime；这不协调外部 Docker 操作。
 
-GET info 查询控制器本身，返回 type、healthy、配置 URL、elapsed_ms 和 Engine 版本、系统、架构、CPU 数、内存大小。连接失败返回 healthy=false 与安全错误摘要，不输出完整 docker info、容器环境或证书信息。
-
-任务是进程内 greenlet，不是可恢复任务队列。worker 退出时锁释放，下次获得锁的写请求将残留 running 标为 interrupted；不会恢复执行。服务状态只来自 Engine 实况，任务记录用于写操作互斥、异常停止保护与故障诊断。操作文件损坏时拒绝继续控制，但不影响只读 status。多个 worker 必须共享相同配置与同一 runtime。本机文件锁不协调外部 Docker、旧 MCP 恢复流程或未共享目录的其他部署。
+GET status 是有界的只读 Engine inspect，只返回 state/running/container_id/checked_at，不等待启停锁。没有容器返回 absent，running 不代表游戏就绪。GET info 返回 type、healthy、URL、elapsed_ms 与精简 Engine 信息；错误不输出环境、凭据或证书内容。
 
 ## 配置与日志
 

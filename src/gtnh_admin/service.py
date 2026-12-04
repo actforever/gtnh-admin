@@ -1,7 +1,7 @@
 """GTNH 容器生命周期：后台启停、同步快照及跨 worker 操作互斥。"""
 
-import json
 import os
+import re
 from abc import ABC, abstractmethod
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -15,10 +15,8 @@ import portalocker
 from gevent import Timeout
 from requests.exceptions import RequestException
 
-from utils.config import port_bindings
+from utils.config import CONTAINER_NAME_PATTERN, port_bindings
 from utils.log import log
-
-_OWNER_LABEL = "io.redstinger.gtnh-control.owner"
 
 
 class ControlError(Exception):
@@ -34,7 +32,7 @@ class TargetNotFound(ControlError):
 
 
 class ControlConflict(ControlError):
-    """容器归属或状态冲突，请检查容器状态与日志。"""
+    """容器名称或状态冲突，请检查容器状态与日志。"""
 
 
 class ControlTimeout(ControlError):
@@ -42,7 +40,7 @@ class ControlTimeout(ControlError):
 
 
 class ControlUncertain(ControlError):
-    """操作结果未确认，请先查询状态和日志，不要直接重试。"""
+    """操作结果未确认，请查询当前服务状态和日志。"""
 
 
 def _now():
@@ -77,17 +75,7 @@ class DockerGTNHControl(GTNHControl):
         self.options = settings["driver"]["config"]
         self.workspace = workspace
         workspace.mkdir(parents=True, exist_ok=True)
-        # 所有 worker 共用持久标识，应用重启后仍能辨认自己创建的容器。
-        with portalocker.Lock(workspace / "owner.lock", mode="a", timeout=5):
-            path = workspace / "owner"
-            if not path.exists():
-                path.write_text(uuid4().hex, encoding="ascii")
-            self.owner = path.read_text(encoding="ascii").strip()
-            if len(self.owner) != 32 or any(
-                c not in "0123456789abcdef" for c in self.owner
-            ):
-                raise ValueError("GTNH 控制器归属标识损坏，请恢复 runtime 目录")
-        self.operation_path = workspace / "operation.json"
+        self.container_name = self._resolve_container_name()
         self.task = None
 
     def _lock(self):
@@ -98,35 +86,30 @@ class DockerGTNHControl(GTNHControl):
             fail_when_locked=True,
         )
 
-    def _read_operation(self):
-        if not self.operation_path.exists():
-            return None
-        try:
-            result = json.loads(self.operation_path.read_text(encoding="utf-8"))
-            if (
-                not isinstance(result, dict)
-                or not {"id", "action", "status", "unconfirmed_stop"} <= result.keys()
-                or not isinstance(result["id"], str)
-                or result["action"] not in ("start", "stop", "restart")
-                or result["status"]
-                not in ("running", "succeeded", "failed", "uncertain", "interrupted")
-                or not isinstance(result["unconfirmed_stop"], bool)
+    def _resolve_container_name(self):
+        configured = self.options["container"].get("container_name")
+        if configured:
+            return configured
+        path = self.workspace / "container_name"
+        if not path.exists():
+            # 复用操作锁协调首次生成；已有文件直接读取，不等待正在执行的任务。
+            with portalocker.Lock(
+                self.workspace / "operation.lock", mode="a", timeout=5
             ):
-                raise ValueError
-            return result
-        except (OSError, ValueError) as exc:
-            raise ControlUncertain() from exc
-
-    def _write_operation(self, operation):
-        temporary = self.workspace / f"{uuid4().hex}.tmp"
-        try:
-            with temporary.open("w", encoding="utf-8", newline="\n") as file:
-                json.dump(operation, file, ensure_ascii=False)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(temporary, self.operation_path)
-        finally:
-            temporary.unlink(missing_ok=True)
+                if not path.exists():
+                    temporary = self.workspace / f"{uuid4().hex}.tmp"
+                    try:
+                        with temporary.open("w", encoding="ascii") as file:
+                            file.write(f"redstinger-gtnh-{uuid4().hex}")
+                            file.flush()
+                            os.fsync(file.fileno())
+                        os.replace(temporary, path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+        name = path.read_text(encoding="ascii").strip()
+        if re.fullmatch(CONTAINER_NAME_PATTERN, name) is None:
+            raise ValueError("持久化容器名称无效，请检查 runtime/gtnh/container_name")
+        return name
 
     @contextmanager
     def _client(self, *, write=False):
@@ -169,12 +152,12 @@ class DockerGTNHControl(GTNHControl):
             raise EngineUnavailable() from exc
 
     def _container(self, client):
-        name = self.options["container"]["container_name"]
+        name = self.container_name
         try:
             container = client.containers.get(name)
         except docker.errors.NotFound:
             return None
-        if container.name != name or container.labels.get(_OWNER_LABEL) != self.owner:
+        if container.name != name:
             raise ControlConflict()
         return container
 
@@ -234,63 +217,28 @@ class DockerGTNHControl(GTNHControl):
         try:
             lock.acquire()
         except portalocker.exceptions.AlreadyLocked:
-            operation = self._read_operation()
             return {
                 "accepted": False,
                 "in_progress": True,
-                "operation": (
-                    operation
-                    if operation and operation["status"] == "running"
-                    else None
-                ),
                 "message": "已有启动/停止操作正在执行，请等待",
             }
         handed_off = False
         try:
-            previous = self._read_operation()
-            if previous and previous["status"] == "running":
-                # 已获得锁，残留 running 属于中断任务；只记录中断，不恢复执行。
-                previous.update(
-                    status="interrupted",
-                    finished_at=_now(),
-                    error="ControlUncertain",
-                    message="执行进程已中断，请核对容器状态和日志",
-                )
-                self._write_operation(previous)
             if action in ("start", "stop"):
                 state = self.status()
-                if (
-                    previous
-                    and previous["unconfirmed_stop"]
-                    and state["state"] not in ("absent", "created", "exited")
-                ):
-                    raise ControlUncertain()
                 if (action == "start" and state["running"]) or (
                     action == "stop" and state["state"] == "absent"
                 ):
                     return {
                         "accepted": False,
                         "in_progress": False,
-                        "operation": None,
                         "message": (
                             "服务已经启动" if action == "start" else "服务已经停止"
                         ),
                     }
                 if action == "start" and state["state"] != "absent":
                     raise ControlConflict()
-            operation = {
-                "id": uuid4().hex,
-                "action": action,
-                "status": "running",
-                "started_at": _now(),
-                "finished_at": None,
-                "error": None,
-                "unconfirmed_stop": bool(previous and previous.get("unconfirmed_stop")),
-                "message": "操作已接受，请通过 status 查询服务状态",
-            }
-            # 预检查只读；写盘成功后才派发写任务，锁持续持有到任务结束。
-            self._write_operation(operation)
-            self.task = gevent.spawn(self._run, action, operation, lock)
+            self.task = gevent.spawn(self._run, action, lock)
             handed_off = True
         finally:
             if not handed_off:
@@ -298,32 +246,20 @@ class DockerGTNHControl(GTNHControl):
         return {
             "accepted": True,
             "in_progress": True,
-            "operation": operation.copy(),
-            "message": operation["message"],
+            "message": "操作已接受，请通过 status 查询服务状态",
         }
 
-    def _run(self, action, operation, lock):
+    def _run(self, action, lock):
         written = False
         try:
             with self._client(write=True) as client:
+                # 外部 Docker 操作不受本地锁约束，执行前再次读取当前目标。
                 container = self._container(client)
-                if (
-                    operation["unconfirmed_stop"]
-                    and container is not None
-                    and container.status not in ("created", "exited")
-                ):
-                    # 旧 stop 可能仍在 Engine 中执行，禁止重复停止或接着启动。
-                    raise ControlUncertain()
                 if action in ("stop", "restart") and container is not None:
                     self._check_stop(container)
-                    operation["unconfirmed_stop"] = True
-                    self._write_operation(operation)
                     written = True
                     self._stop(container, client)
                     container = None
-                    operation["unconfirmed_stop"] = False
-                if container is None:
-                    operation["unconfirmed_stop"] = False
                 if action in ("start", "restart"):
                     if container is not None and container.status != "running":
                         raise ControlConflict()
@@ -347,43 +283,43 @@ class DockerGTNHControl(GTNHControl):
                         container.reload()
                         if container.status != "running":
                             raise ControlUncertain()
-                operation.update(
-                    status="succeeded",
-                    message="操作完成",
-                    result=self._state(container),
-                )
+                result = self._state(container)
+            log.info(
+                "GTNH %s 完成：%s (%s)", action, self.container_name, result["state"]
+            )
+            return {"status": "succeeded", "result": result}
         except Exception as exc:
-            if isinstance(exc, ControlError):
-                error = exc
-            else:
-                # 不把 SDK 原始异常、容器环境或凭据写入日志和任务记录。
-                error = EngineUnavailable()
-                log.error("GTNH 后台操作异常：%s", type(exc).__name__)
+            error = exc if isinstance(exc, ControlError) else EngineUnavailable()
             if written and isinstance(error, (EngineUnavailable, ControlTimeout)):
                 error = ControlUncertain()
-            operation.update(
-                status="uncertain" if isinstance(error, ControlUncertain) else "failed",
-                error=type(error).__name__,
-                message=type(error).__doc__,
+            # 日志只记录安全的业务错误，不输出 SDK 原始异常或容器环境。
+            log.error(
+                "GTNH %s 失败：%s，%s：%s",
+                action,
+                self.container_name,
+                type(error).__name__,
+                type(error).__doc__,
             )
+            return {
+                "status": "uncertain"
+                if isinstance(error, ControlUncertain)
+                else "failed",
+                "error": type(error).__name__,
+            }
         finally:
-            operation["finished_at"] = _now()
-            try:
-                self._write_operation(operation)
-            finally:
-                lock.release()
+            lock.release()
 
     def _create_options(self):
         options = self.options["container"]
         result = {
-            "name": options["container_name"],
+            "name": self.container_name,
             "command": options["command"],
             "entrypoint": options["entrypoint"],
             "network_mode": options["network_mode"],
             "ports": port_bindings(options["ports"]),
             "volumes": options["volumes"],
             "environment": options["environment"],
-            "labels": (options.get("labels") or {}) | {_OWNER_LABEL: self.owner},
+            "labels": options.get("labels") or {},
             "auto_remove": False,
         }
         for key in (

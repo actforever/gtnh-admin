@@ -85,16 +85,19 @@ Co-authored-by: Codex <codex@openai.com>
 ## 文档与 GTNH 生命周期
 
 - app.docs.enabled / APP_DOCS_ENABLED 同时控制 /docs 和 /api/v1/openapi.json；业务 Blueprint 统一 /api/v1，健康检查 /api/v1/health。
-- gtnh_admin 使用扁平 api.py、service.py。控制器初始化和路由仅跟随 gtnh.enabled，不设 control.enabled 子开关。启动仅创建本地工作区，不连接 Engine。
-- runtime/ 启动时创建并被 Git 忽略；GTNH 直接使用 runtime/gtnh/。Docker 中 /app/runtime 为 UID 10001 可写目录，部署须持久挂载，所有 worker 共用。
-- 路径 /api/v1/gtnh/control/*：GET status/info，POST start/stop/restart；不接受外部参数。GTNHControl 提供对应方法，不引入通用 shell 或任意目标接口。
-- driver 为对象，type=docker，config.engine/container 分别声明引擎与受限 Compose 风格参数。只从 Engine 已有镜像创建，不拉取；未知配置项拒绝，启动参数仅来自管理员配置。
-- container 常用参数须同时覆盖 YAML/环境变量校验与 SDK 映射：working_dir、user、hostname、init、tty、stdin_open、read_only、mem_limit、mem_reservation、shm_size、cpus、pids_limit、dns、extra_hosts、labels、restart。可选 null 不传给 Engine；cpus 转 nano_cpus，restart 转 restart_policy，标签不可覆盖 io.redstinger. 归属信息。配置加载器不得导入 Docker，保持停用模块的依赖隔离。
-- start 创建并启动；stop 确认停止后删除容器；restart 停止、删除后重建。保持 world 等持久化挂载，不删除卷，不强杀。准确名称加持久 owner 标签验证归属，后续写操作固定 ID，拒绝同名外部容器。
-- start/stop 先取得跨 worker 锁再同步调用 status；已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false、operation=null 与明确提示，不派发任务。仍存在的已退出容器需由 stop 清理；未确认停止不能被“已启动”绕过。
-- 需要写入时先持久化任务再派发 gevent greenlet，返回 202、accepted=true、in_progress=true；锁覆盖预检查到执行结束。重复请求返回 202、accepted=false、in_progress=true 与等待提示，已派发则返回同一任务，预检查阶段 operation 可为 null。后台执行须再次核对实况与归属，不能只信任预检查。
-- status 是同步有界只读快照，不创建查询任务、不等待启停锁；仍可能等待网络。只返回 state/running/container_id/checked_at，不访问任务记录。running 不代表游戏就绪，absent 表示未创建/已删除。
-- info 报告控制器健康与精简 Engine 版本、系统、架构、CPU 数、内存，不泄露完整 info、环境、凭据或证书。URL 只允许 Unix socket 或 HTTPS 双向 TLS。
-- 支持停止 restarting 容器；Docker restart 策略不代表后台任务会重试。停止 timeout=-1，客户端超时不取消 Engine 操作。异常信号、状态、OOM 或异常退出码不删除/重启。写入后不确定结果不自动重试；未确认停止标记须跨请求保留，确认退出前不得重复停止/启动。
-- operation.json 原子持久化，不是任务队列；worker 中断不恢复执行，下次获得锁的写请求将残留 running 标记 interrupted。不要假装任务成功或自动修复损坏记录。文件锁不协调外部 Docker/MCP 恢复。
-- 本地测试模拟 Docker SDK HTTP 传输；必须覆盖删除、异常停止、后台并发与跨进程锁。真实 Linux/Gunicorn/Engine/GTNH 验收由用户完成，步骤和限制见 docs/deployment.md。
+- gtnh_admin 使用扁平 api.py、service.py。初始化和全部控制接口仅跟随 gtnh.enabled；启动只初始化本地工作区，不连接 Engine。
+- runtime/ 启动时创建并被 Git 忽略；GTNH 使用 runtime/gtnh/。Docker 中 /app/runtime 为 UID 10001 可写目录，所有 worker 共享目录与配置。
+- 路径 /api/v1/gtnh/control/*：GET status/info，POST start/stop/restart；不接受外部参数，不提供任意目标接口。
+- driver 为对象，type=docker，config.engine/container 声明引擎与受限 Compose 风格参数。只使用 Engine 已有镜像，不拉取；未知配置项拒绝。
+- container_name 可省略、null 或空字符串。有效配置值优先；未配置时读取 runtime/gtnh/container_name，不存在才生成 redstinger-gtnh-<UUID>，在操作锁内原子持久化。配置值不覆盖已有备用名称文件；生成文件损坏时拒绝重新生成，显式配置可覆盖。
+- 容器仅通过准确名称选择，后续写操作固定 ID；允许管理已有同名容器，不校验 owner 标签，不创建或读取 owner/owner.lock/operation.json，不继承历史 unconfirmed_stop。自定义 labels 原样传入。
+- 常用容器参数同时覆盖 YAML/环境变量校验和 SDK 映射；cpus 转 nano_cpus，restart 转 restart_policy，可选 null 不传给 Engine。配置加载器不得导入 Docker，保持停用模块依赖隔离。
+- start 创建并运行；stop 确认停止后删除；restart 停止、删除后重建。保持挂载数据与卷，不强杀，不删除卷。
+- start/stop 在跨 worker 操作锁内调用 status；已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false 与明确提示，不派发任务。仍存在的已退出容器需由 stop 清理。
+- 需要执行时派发 gevent greenlet，返回 202、accepted=true、in_progress=true；锁覆盖预检查到执行结束。重复请求返回 202、accepted=false、in_progress=true 与等待提示。写接口不再返回 operation 快照。
+- inspect 与后续写操作并非一个事务；后台执行前再次检查准确名称与当前状态。operation.lock 文件可一直存在，以实际锁判断是否忙碌；任务结束或进程退出后释放锁，不能通过删锁文件解锁。
+- status 只读 Engine，只返回 state/running/container_id/checked_at，不等待操作锁；网络受 engine.timeout 限制。running 不代表游戏就绪，absent 表示未创建/已删除。
+- info 返回控制器健康与精简 Engine 信息，不泄露环境、凭据或证书；URL 只允许 Unix socket 或 HTTPS 双向 TLS。
+- 支持停止 restarting 容器；stop 使用 timeout=-1，客户端超时不取消 Engine 操作。异常信号、状态、OOM、异常退出码不删除/重启。失败记录安全日志，不自动重试；下一次显式调用重新检查 Docker 实况，不受旧文件阻止。
+- worker 退出不自动恢复任务；锁释放后后续请求重新判断状态。本机文件锁不协调外部 Docker 或不共享 runtime 的其他部署。升级须重启所有 worker，旧文件残留无需清理。
+- 本地用真实 SDK 加模拟 HTTP 验证停止、删除、失败和并发；覆盖进程退出释放锁、容器名跨进程复用与配置优先级。真实 Linux/Gunicorn/Engine/GTNH 验收由用户完成，见 docs/deployment.md。

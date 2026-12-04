@@ -1,6 +1,6 @@
 """GTNH 控制接口的 OpenAPI 响应结构。"""
 
-from marshmallow import Schema, fields, validate
+from marshmallow import Schema, fields
 
 from common.http.schemas import ApiResponseSchema
 
@@ -14,29 +14,6 @@ class ServerStateSchema(Schema):
     checked_at = fields.DateTime(required=True)
 
 
-class OperationSchema(Schema):
-    id = fields.String(required=True)
-    action = fields.String(required=True)
-    status = fields.String(
-        required=True,
-        validate=validate.OneOf(
-            [
-                "running",
-                "succeeded",
-                "failed",
-                "uncertain",
-                "interrupted",
-            ]
-        ),
-    )
-    started_at = fields.DateTime(required=True)
-    finished_at = fields.DateTime(required=True, allow_none=True)
-    error = fields.String(allow_none=True)
-    unconfirmed_stop = fields.Boolean(required=True)
-    message = fields.String(required=True)
-    result = fields.Nested(ServerStateSchema)
-
-
 class ControlResponseSchema(ApiResponseSchema):
     data = fields.Nested(ServerStateSchema, required=True)
 
@@ -48,7 +25,6 @@ class SubmissionSchema(Schema):
     in_progress = fields.Boolean(
         required=True, metadata={"description": "是否正在预检查或执行启停任务"}
     )
-    operation = fields.Nested(OperationSchema, required=True, allow_none=True)
     message = fields.String(required=True)
 
 

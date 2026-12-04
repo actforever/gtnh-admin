@@ -1,8 +1,13 @@
 """Flask + 真实 Docker SDK 集成测试，只替换 HTTP 传输，不接触真实 Engine。"""
 
 import json
+import os
+import re
 import subprocess
 import sys
+import time
+from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -44,6 +49,7 @@ def engine(monkeypatch):
         ignore_stop=False,
         auto_remove=False,
         name="redstinger-gtnh",
+        lookup_name="redstinger-gtnh",
     )
 
     def send(self, request, **kwargs):
@@ -82,7 +88,7 @@ def engine(monkeypatch):
                 }
         elif path == "/containers/create":
             assert request.method == "POST"
-            assert parse_qs(url.query)["name"] == ["redstinger-gtnh"]
+            assert parse_qs(url.query)["name"] == [state.lookup_name]
             state.created_body = json.loads(request.body)
             assert state.created_body["Image"] == "sha256:" + "b" * 64
             state.labels = state.created_body["Labels"]
@@ -93,7 +99,7 @@ def engine(monkeypatch):
             payload = {"Id": state.id}
         elif path.endswith("/json") and path.startswith("/containers/"):
             if not state.exists or path not in (
-                "/containers/redstinger-gtnh/json",
+                f"/containers/{state.lookup_name}/json",
                 f"/containers/{state.id}/json",
             ):
                 result.status_code = 404
@@ -152,7 +158,6 @@ def engine(monkeypatch):
 def existing(engine, status="running"):
     engine.exists = True
     engine.status = status
-    engine.labels = {service._OWNER_LABEL: engine.control.owner}
 
 
 def finish(engine, action):
@@ -163,7 +168,7 @@ def finish(engine, action):
     assert result.headers["Cache-Control"] == "no-store"
     engine.control.task.join(timeout=2)
     assert engine.control.task.ready()
-    return engine.control._read_operation()
+    return engine.control.task.value
 
 
 def writes(engine):
@@ -188,7 +193,7 @@ def test_start_creates_with_compose_options_without_pulling(engine):
     ]
     assert writes(engine) == []
     engine.control.task.join(timeout=2)
-    assert engine.control._read_operation()["status"] == "succeeded"
+    assert engine.control.task.value["status"] == "succeeded"
     body = engine.created_body
     assert body["Cmd"] == options["command"]
     assert body["Entrypoint"] == options["entrypoint"]
@@ -253,14 +258,13 @@ def test_already_in_target_state_does_not_write(engine, action):
             "data": {
                 "accepted": False,
                 "in_progress": False,
-                "operation": None,
                 "message": expected_message,
             },
         }
         assert result.headers["Cache-Control"] == "no-store"
     assert writes(engine) == []
     assert engine.control.task is None
-    assert not engine.control.operation_path.exists()
+    assert not (engine.control.workspace / "operation.json").exists()
     with engine.control._lock():
         pass
 
@@ -278,7 +282,7 @@ def test_start_conflicting_state_is_rejected_before_scheduling(engine, status):
     result = engine.client.post(BASE + "/start")
     assert result.status_code == 409 and result.json["code"] == 1103
     assert engine.control.task is None and writes(engine) == []
-    assert not engine.control.operation_path.exists()
+    assert not (engine.control.workspace / "operation.json").exists()
 
 
 @pytest.mark.parametrize("action", ["start", "stop"])
@@ -299,7 +303,7 @@ def test_preflight_failure_does_not_accept_a_task_and_releases_lock(
     assert result.json["code"] == (1101 if failure == "connection" else 1104)
     assert "private" not in result.text
     assert engine.control.task is None and writes(engine) == []
-    assert not engine.control.operation_path.exists()
+    assert not (engine.control.workspace / "operation.json").exists()
     with engine.control._lock():
         pass
     engine.fail = engine.delay = None
@@ -320,7 +324,7 @@ def test_preflight_holds_lock_across_workers_without_blocking_health(engine):
         assert repeat.status_code == 202
         assert repeat.json["data"]["accepted"] is False
         assert repeat.json["data"]["in_progress"] is True
-        assert repeat.json["data"]["operation"] is None
+        assert "operation" not in repeat.json["data"]
         assert "请等待" in repeat.json["message"]
         assert engine.calls == previous_calls
     finally:
@@ -332,30 +336,34 @@ def test_preflight_holds_lock_across_workers_without_blocking_health(engine):
 
 
 @pytest.mark.parametrize("action", ["start", "stop"])
-def test_background_task_rechecks_ownership_after_preflight(engine, action):
+def test_background_task_rechecks_exact_name_after_preflight(engine, action):
     if action == "stop":
         existing(engine)
     result = engine.client.post(BASE + "/" + action)
     assert result.status_code == 202 and writes(engine) == []
     engine.exists = True
-    engine.labels = {}
+    engine.name = "different-container"
     engine.control.task.join(timeout=2)
-    assert engine.control._read_operation()["error"] == "ControlConflict"
+    assert engine.control.task.value["error"] == "ControlConflict"
     assert writes(engine) == []
 
 
 @pytest.mark.parametrize("action", ["start", "stop", "restart"])
-def test_same_name_foreign_container_is_never_changed(engine, action):
-    engine.exists = True
-    if action == "restart":
-        assert finish(engine, action)["error"] == "ControlConflict"
+@pytest.mark.parametrize(
+    "labels", [{}, {"io.redstinger.gtnh-control.owner": "old-owner"}]
+)
+def test_configured_name_controls_existing_container_without_owner(
+    engine, action, labels
+):
+    existing(engine)
+    engine.labels = labels
+    if action == "start":
+        result = engine.client.post(BASE + "/start")
+        assert result.status_code == 200 and result.json["message"] == "服务已经启动"
+        assert writes(engine) == []
     else:
-        result = engine.client.post(BASE + "/" + action)
-        assert result.status_code == 409 and result.json["code"] == 1103
-        assert engine.control.task is None
-        assert not engine.control.operation_path.exists()
-    assert writes(engine) == []
-    assert engine.client.get(BASE + "/status").status_code == 409
+        assert finish(engine, action)["status"] == "succeeded"
+        assert ("DELETE", "/containers/" + "a" * 64) in writes(engine)
 
 
 @pytest.mark.parametrize(
@@ -399,20 +407,25 @@ def test_failed_start_retains_created_container_for_explicit_cleanup(engine):
     assert not engine.exists
 
 
-def test_stop_timeout_does_not_allow_repeat_stop_or_start(engine):
+def test_stop_timeout_does_not_block_later_explicit_requests(engine, caplog):
     existing(engine)
     engine.delay = "/containers/" + engine.id + "/stop"
     engine.control.settings["timeout"] = 0.02
     assert finish(engine, "stop")["status"] == "uncertain"
-    engine.delay = None
-    for action in ("start", "stop"):
-        result = engine.client.post(BASE + "/" + action)
-        assert result.status_code == 502 and result.json["code"] == 1105
-        assert engine.control._read_operation()["unconfirmed_stop"] is True
-    assert finish(engine, "restart")["status"] == "uncertain"
     assert len(writes(engine)) == 1
-    engine.status = "exited"  # Engine 后续自行完成停止；新的显式 stop 才清理。
+    assert "ControlUncertain" in caplog.text
+    assert not (engine.control.workspace / "operation.json").exists()
+    engine.delay = None
+    other = create_app()
+    engine.client, engine.control = (
+        other.test_client(),
+        other.extensions["gtnh_control"],
+    )
+    result = engine.client.post(BASE + "/start")
+    assert result.status_code == 200 and result.json["message"] == "服务已经启动"
+    assert len(writes(engine)) == 1
     assert finish(engine, "stop")["status"] == "succeeded"
+    assert not engine.exists
 
 
 def test_duplicate_cross_worker_returns_current_job_and_reads_do_not_wait(engine):
@@ -426,7 +439,7 @@ def test_duplicate_cross_worker_returns_current_job_and_reads_do_not_wait(engine
     assert repeat.status_code == 202
     assert repeat.json["data"]["accepted"] is False
     assert repeat.json["data"]["in_progress"] is True
-    assert repeat.json["data"]["operation"]["id"] == first["operation"]["id"]
+    assert "operation" not in repeat.json["data"] and first["accepted"]
     assert "请等待" in repeat.json["message"]
     with gevent.Timeout(0.5):
         snapshot = other_client.get(BASE + "/status").json["data"]
@@ -438,8 +451,9 @@ def test_duplicate_cross_worker_returns_current_job_and_reads_do_not_wait(engine
     assert other_client.get(BASE + "/status").json["data"]["state"] == "absent"
 
 
-def test_process_lock_and_persisted_interruption(engine):
+def test_process_lock_is_held_only_during_operation(engine):
     accepted = engine.client.post(BASE + "/start").json["data"]
+    assert accepted["accepted"] and "operation" not in accepted
     code = """
 import portalocker, sys
 try:
@@ -456,18 +470,13 @@ except portalocker.exceptions.AlreadyLocked:
     )
     assert result.returncode == 0 and result.stdout.strip() == "locked"
     engine.control.task.join(timeout=2)
-    operation = engine.control._read_operation()
-    operation.update(status="running")
-    engine.control._write_operation(operation)
+    with engine.control._lock():
+        pass
     second = create_app().test_client()
     snapshot = second.get(BASE + "/status").json["data"]
     assert "operation" not in snapshot and snapshot["state"] == "running"
-    assert engine.control._read_operation()["status"] == "running"
-    result = second.post(BASE + "/start")
-    assert result.status_code == 200 and result.json["message"] == "服务已经启动"
-    previous = engine.control._read_operation()
-    assert previous["status"] == "interrupted"
-    assert previous["id"] == accepted["operation"]["id"]
+    assert second.post(BASE + "/start").status_code == 200
+    assert not (engine.control.workspace / "operation.json").exists()
 
 
 def test_info_is_minimal_and_engine_failure_reports_unhealthy(engine):
@@ -592,31 +601,31 @@ def test_host_network_rejects_ports_and_environment_supplies_missing_sections(
 
 
 @pytest.mark.parametrize(
-    "contents",
-    [
-        "{",
-        "[]",
-        '{"id":"x","action":"stop","status":"running"}',
-        '{"id":"x","action":"stop","status":"running","unconfirmed_stop":"false"}',
-    ],
+    "contents", ["{", "[]", '{"status":"uncertain","unconfirmed_stop":true}']
 )
-def test_corrupt_journal_refuses_writes(engine, contents):
-    engine.control.operation_path.write_text(contents, encoding="utf-8")
-    response = engine.client.post(BASE + "/start")
-    assert response.status_code == 502 and response.json["code"] == 1105
-    assert engine.calls == [] and engine.control.task is None
-    snapshot = engine.client.get(BASE + "/status")
-    assert snapshot.status_code == 200 and snapshot.json["data"]["state"] == "absent"
-    assert "operation" not in snapshot.json["data"]
-    assert engine.control.operation_path.read_text(encoding="utf-8") == contents
+def test_legacy_journal_and_owner_files_are_ignored(engine, contents):
+    for name in ("operation.json", "owner", "owner.lock"):
+        (engine.control.workspace / name).write_text(contents, encoding="utf-8")
+    existing(engine)
+    other = create_app()
+    engine.client, engine.control = (
+        other.test_client(),
+        other.extensions["gtnh_control"],
+    )
+    result = engine.client.post(BASE + "/start")
+    assert result.status_code == 200 and result.json["message"] == "服务已经启动"
+    assert finish(engine, "stop")["status"] == "succeeded"
+    assert finish(engine, "start")["status"] == "succeeded"
+    for name in ("operation.json", "owner", "owner.lock"):
+        assert (engine.control.workspace / name).read_text(encoding="utf-8") == contents
 
 
-def test_acceptance_is_persisted_before_any_engine_write(engine, monkeypatch):
-    def fail_to_persist(operation):
-        raise OSError("simulated full disk")
+def test_dispatch_failure_releases_lock_without_engine_writes(engine, monkeypatch):
+    def fail_to_spawn(*args):
+        raise RuntimeError("simulated dispatch failure")
 
-    monkeypatch.setattr(engine.control, "_write_operation", fail_to_persist)
-    with pytest.raises(OSError):
+    monkeypatch.setattr(service.gevent, "spawn", fail_to_spawn)
+    with pytest.raises(RuntimeError):
         engine.control.start()
     assert engine.calls and writes(engine) == [] and engine.control.task is None
     with engine.control._lock():
@@ -747,7 +756,7 @@ def test_common_container_options_from_yaml_reach_engine(engine, config_file):
     assert body["User"] == "1000"
     assert body["Hostname"] == "gtnh"
     assert body["Tty"] is True and body["OpenStdin"] is True
-    assert body["Labels"] == {"app": "gtnh", service._OWNER_LABEL: engine.control.owner}
+    assert body["Labels"] == {"app": "gtnh"}
     host = body["HostConfig"]
     assert host["Init"] is True and host["ReadonlyRootfs"] is True
     assert host["Memory"] == 8 * 1024**3
@@ -861,7 +870,7 @@ def test_common_option_environment_overrides_yaml(
         ("dns", ["dns.example"]),
         ("extra_hosts", {"nas": "invalid"}),
         ("extra_hosts", {"bad host": "127.0.0.1"}),
-        ("labels", {"io.redstinger.gtnh-control.owner": "foreign"}),
+        ("labels", {"": "invalid"}),
         ("labels", {"app": True}),
         ("restart", False),
         ("restart", "always:3"),
@@ -905,3 +914,168 @@ def test_new_fields_are_skipped_when_gtnh_is_disabled(monkeypatch):
     monkeypatch.setenv(PREFIX + "CONTAINER_CPUS", "invalid")
     monkeypatch.setenv(PREFIX + "CONTAINER_INIT", "1")
     assert load_config()["gtnh"] == {"enabled": False}
+
+
+def test_process_exit_releases_lock_even_when_file_remains(engine, tmp_path):
+    lock_path = engine.control.workspace / "operation.lock"
+    ready = tmp_path / "ready"
+    code = """
+import portalocker, sys, time
+from pathlib import Path
+with portalocker.Lock(sys.argv[1], mode="a", timeout=0):
+    Path(sys.argv[2]).write_text("ready")
+    time.sleep(30)
+"""
+    child = subprocess.Popen([sys.executable, "-c", code, str(lock_path), str(ready)])
+    try:
+        deadline = time.monotonic() + 5
+        while (
+            not ready.exists() and child.poll() is None and time.monotonic() < deadline
+        ):
+            time.sleep(0.02)
+        assert ready.exists()
+        result = engine.client.post(BASE + "/start")
+        assert result.status_code == 202 and not result.json["data"]["accepted"]
+        assert engine.calls == []
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+    assert lock_path.exists()
+    assert finish(engine, "start")["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_missing_container_name_is_persisted_and_reused(engine, value):
+    settings = deepcopy(engine.control.settings)
+    settings["driver"]["config"]["container"]["container_name"] = value
+    workspace = engine.control.workspace / "auto-name"
+    first = service.DockerGTNHControl(settings, workspace)
+    assert re.fullmatch(r"redstinger-gtnh-[0-9a-f]{32}", first.container_name)
+    assert (workspace / "container_name").read_text(
+        encoding="ascii"
+    ) == first.container_name
+    with first._lock():
+        second = service.DockerGTNHControl(settings, workspace)
+    assert first.container_name == second.container_name
+    assert engine.calls == []
+    assert not (workspace / "owner").exists()
+    assert not (workspace / "owner.lock").exists()
+
+
+def test_configured_name_overrides_persisted_name_without_changing_it(engine):
+    settings = deepcopy(engine.control.settings)
+    options = settings["driver"]["config"]["container"]
+    options.pop("container_name")
+    workspace = engine.control.workspace / "auto-name"
+    generated = service.DockerGTNHControl(settings, workspace).container_name
+    options["container_name"] = "configured-gtnh"
+    configured = service.DockerGTNHControl(settings, workspace)
+    assert configured.container_name == "configured-gtnh"
+    assert (workspace / "container_name").read_text(encoding="ascii") == generated
+    options["container_name"] = None
+    assert service.DockerGTNHControl(settings, workspace).container_name == generated
+
+
+def test_generated_name_is_used_for_inspection_and_creation(engine):
+    settings = deepcopy(engine.control.settings)
+    settings["driver"]["config"]["container"].pop("container_name")
+    control = service.DockerGTNHControl(settings, engine.control.workspace)
+    engine.name = engine.lookup_name = control.container_name
+    engine.control = control
+    engine.app.extensions["gtnh_control"] = control
+    assert finish(engine, "start")["status"] == "succeeded"
+    assert engine.created == 1
+    assert engine.client.get(BASE + "/status").json["data"]["state"] == "running"
+    assert engine.created_body["Labels"] == {}
+    assert finish(engine, "stop")["status"] == "succeeded"
+
+
+def test_generated_name_is_shared_across_processes(engine):
+    settings = deepcopy(engine.control.settings)
+    settings["driver"]["config"]["container"].pop("container_name")
+    workspace = engine.control.workspace / "concurrent-name"
+    code = """
+import json, sys
+from pathlib import Path
+from gtnh_admin.service import DockerGTNHControl
+print(DockerGTNHControl(json.loads(sys.argv[1]), Path(sys.argv[2])).container_name)
+"""
+    processes = [
+        subprocess.Popen(
+            [sys.executable, "-c", code, json.dumps(settings), str(workspace)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=os.environ
+            | {"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+        )
+        for _ in range(2)
+    ]
+    try:
+        results = [process.communicate(timeout=10) for process in processes]
+        assert all(process.returncode == 0 for process in processes), results
+        assert results[0][0].strip() == results[1][0].strip()
+        assert (workspace / "container_name").read_text(encoding="ascii") == results[0][
+            0
+        ].strip()
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+
+
+@pytest.mark.parametrize("name", ["", "../other", "bad name"])
+def test_invalid_saved_name_is_rejected_but_explicit_config_takes_priority(
+    engine, name
+):
+    settings = deepcopy(engine.control.settings)
+    workspace = engine.control.workspace
+    (workspace / "container_name").write_text(name, encoding="ascii")
+    assert (
+        service.DockerGTNHControl(settings, workspace).container_name
+        == "redstinger-gtnh"
+    )
+    settings["driver"]["config"]["container"]["container_name"] = None
+    with pytest.raises(ValueError, match="持久化容器名称无效"):
+        service.DockerGTNHControl(settings, workspace)
+
+
+@pytest.mark.parametrize("name", [None, "", "custom-gtnh"])
+def test_optional_container_name_and_environment_priority(
+    config_file, monkeypatch, name
+):
+    document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    container = document["gtnh"]["control"]["driver"]["config"]["container"]
+    container["container_name"] = name
+    config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
+    assert (
+        load_config()["gtnh"]["control"]["driver"]["config"]["container"][
+            "container_name"
+        ]
+        == name
+    )
+    monkeypatch.setenv(PREFIX + "CONTAINER_CONTAINER_NAME", "environment-gtnh")
+    assert (
+        load_config()["gtnh"]["control"]["driver"]["config"]["container"][
+            "container_name"
+        ]
+        == "environment-gtnh"
+    )
+    monkeypatch.setenv(PREFIX + "CONTAINER_CONTAINER_NAME", "")
+    assert (
+        load_config()["gtnh"]["control"]["driver"]["config"]["container"][
+            "container_name"
+        ]
+        == ""
+    )
+
+
+def test_owner_label_is_now_an_ordinary_custom_label(engine):
+    engine.control.options["container"]["labels"] = {
+        "io.redstinger.gtnh-control.owner": "custom"
+    }
+    assert finish(engine, "start")["status"] == "succeeded"
+    assert engine.created_body["Labels"] == {
+        "io.redstinger.gtnh-control.owner": "custom"
+    }

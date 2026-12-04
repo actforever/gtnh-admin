@@ -42,7 +42,7 @@ gtnh:
         container:
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_IMAGE：Engine 中已准备好的镜像。
           image: gtnh:local
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_CONTAINER_NAME：专用容器名称。
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_CONTAINER_NAME：容器名，留空自动生成并持久化。
           container_name: redstinger-gtnh
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_ENTRYPOINT：入口命令，null 继承镜像。
           entrypoint: null
@@ -85,7 +85,7 @@ gtnh:
           dns: []
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_EXTRA_HOSTS：主机名到 IP 或 host-gateway 的映射。
           extra_hosts: {}
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_LABELS：自定义标签，io.redstinger. 前缀保留。
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_LABELS：自定义容器标签。
           labels: {}
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_RESTART：容器自动重启策略，如 unless-stopped。
           restart: "no"

@@ -58,7 +58,7 @@ container 的环境变量统一使用前缀 GTNH_CONTROL_DRIVER_CONFIG_CONTAINER
 | container 字段 | 环境变量后缀 | 规则 |
 | --- | --- | --- |
 | image | IMAGE | 必填，已经存在于配置 Engine 的镜像，不拉取镜像 |
-| container_name | CONTAINER_NAME | 必填，专用名称，不接管已有外部容器 |
+| container_name | CONTAINER_NAME | 可省略、null 或空；配置优先，否则复用或生成持久名称 |
 | entrypoint | ENTRYPOINT | 字符串、字符串数组或 null，null 继承镜像 |
 | command | COMMAND | 字符串、字符串数组或 null，不隐式启动 shell |
 | network_mode | NETWORK_MODE | bridge（默认）、host、none |
@@ -79,14 +79,16 @@ container 的环境变量统一使用前缀 GTNH_CONTROL_DRIVER_CONFIG_CONTAINER
 | pids_limit | PIDS_LIMIT | 进程数上限，-1 不限制，0 使用 Engine 默认值 |
 | dns | DNS | DNS 服务器 IPv4/IPv6 字符串数组 |
 | extra_hosts | EXTRA_HOSTS | 主机名到 IPv4/IPv6 或 host-gateway 的字符串映射 |
-| labels | LABELS | 自定义字符串标签映射，禁止使用 io.redstinger. 保留前缀 |
+| labels | LABELS | 自定义字符串标签映射，标签名不能为空 |
 | restart | RESTART | "no"、always、unless-stopped、on-failure 或 on-failure:3 |
 
-这些可选字段省略或设为 null 时不覆盖镜像/Engine 默认值；列表和映射也可使用 [] / {}。YAML 中 init/tty/stdin_open/read_only 只接受布尔值，环境变量只接受大小写不敏感的 true/false。restart 的 "no" 在 YAML 中须加引号，避免被解析为布尔值。
+container_name 的非空配置优先（环境变量 > YAML）；否则读取 runtime/gtnh/container_name，不存在才生成 redstinger-gtnh-<UUID> 并原子持久化。空环境变量可覆盖 YAML 名称以启用自动命名。配置名称不会覆盖已有的备用名称文件；配置指定的同名容器可直接管理，不检查 owner 标签。
+
+其余可选字段省略或设为 null 时不覆盖镜像/Engine 默认值；列表和映射也可使用 [] / {}。YAML 中 init/tty/stdin_open/read_only 只接受布尔值，环境变量只接受大小写不敏感的 true/false。restart 的 "no" 在 YAML 中须加引号，避免被解析为布尔值。
 
 容量单位接受 b、k/kb、m/mb、g/gb，大小写不敏感，以 1024 换算，支持如 1.5g；无单位整数按字节处理，最终必须为非负整数字节数。资源限制影响容器内进程，JVM 堆和原生内存总量应留在 mem_limit 范围内。
 
-字段保持 Compose 命名：cpus 转为 Docker 的 NanoCpus，restart 转为 RestartPolicy，working_dir 等字段透传给 [Docker SDK 容器创建接口](https://docker-py.readthedocs.io/en/stable/containers.html)。自定义 labels 与控制器归属标签合并，不能覆盖归属标识。
+字段保持 Compose 命名：cpus 转为 Docker 的 NanoCpus，restart 转为 RestartPolicy，working_dir 等字段透传给 [Docker SDK 容器创建接口](https://docker-py.readthedocs.io/en/stable/containers.html)。自定义 labels 原样传给 Docker，不附加 owner 标签。
 
 这是受限的 Compose 风格配置，**不是完整 Compose 文件**。未知键直接报错，不支持任意 Docker flags、privileged、auto_remove、端口范围、匿名卷、相对源路径或变量插值。host/none 网络不能同时配置 ports；host 网络应设置 ports: []。volumes 的源为 Engine 主机的绝对 POSIX 路径或具名卷，不是 redstinger 容器内的路径；目标必须为唯一的绝对路径。世界、配置和需要保留的文件必须正确挂载，否则 stop 删除容器时会丢弃可写层。
 
@@ -114,7 +116,7 @@ restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/
 ## 旧配置迁移
 
 - 删除 gtnh.control.enabled；GTNH_CONTROL_ENABLED 不再读取，统一使用 gtnh.enabled / GTNH_ENABLED。
-- gtnh.enabled 缺省仍为 true；启用时必须提供驱动的 image 和 container_name，只运行其他模块时设置 gtnh.enabled: false。
+- gtnh.enabled 缺省仍为 true；启用时必须提供驱动的 image，container_name 可选，只运行其他模块时设置 gtnh.enabled: false。
 
 - gtnh.rcon_host/rcon_port/rcon_password/rcon_timeout 移到 rcon.host/port/password/timeout。
 - GTNH_RCON_* 改为 RCON_*；RCON 开关改为 RCON_ENABLED，独立于 GTNH_ENABLED。
@@ -122,11 +124,11 @@ restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/
 - engine_url、cert_dir 移到 driver.config.engine.url/cert_dir。
 - container_name 移到 driver.config.container.container_name，并配置 image 和持久化挂载。
 - 旧 GTNH_CONTROL_ENGINE_URL/CONTAINER_NAME/CERT_DIR/DRIVER 环境变量不再读取。
-- 不再接管旧容器；迁移前在部署环境自行停止旧容器、确认存档保存并复用其数据挂载，再使用新的专用名称创建容器。
+- 直接使用配置的 container_name 管理同名容器，不再校验归属标签；旧 owner、owner.lock、operation.json 不再读取，残留无需清理。升级后重启所有 worker。
 
 ## 运行目录与日志
 
-启动时总会创建项目根 runtime/，GTNH 使用 runtime/gtnh/，内含控制器归属标识、跨进程操作锁与最近任务记录。runtime/ 已被 Git 和镜像构建上下文忽略。不要删除或替换正在使用的运行目录，部署重建时应保留挂载，详见 [部署说明](deployment.md)。
+启动时总会创建项目根 runtime/，GTNH 使用 runtime/gtnh/，使用 container_name 保存自动生成的名称，operation.lock 协调正在执行的操作；显式配置名称时无需创建名称文件。runtime/ 已被 Git 和镜像构建上下文忽略。不要删除或替换正在使用的运行目录，部署重建时应保留挂载，详见 [部署说明](deployment.md)。
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |

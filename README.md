@@ -172,27 +172,27 @@ docker run --rm -p 8000:8000 redstinger:local
 
 ## GTNH 生命周期
 
-gtnh.enabled 统一控制模块初始化和全部控制接口；启用后使用 gtnh.control.driver 对象选择驱动和启动配置。Docker 使用 Engine 已有镜像，参数采用受限 Compose 风格，参见 [配置示例](config.example.yaml)。
+gtnh.enabled 控制模块初始化和全部控制接口；gtnh.control.driver 声明 Docker Engine 与容器启动配置。只使用 Engine 已有镜像，参数采用受限 Compose 风格，参见 [配置说明](docs/configuration.md#生命周期驱动)。
 
-container 支持 working_dir、user、hostname、init、tty、stdin_open、read_only、内存/CPU/PID 限制、dns、extra_hosts、labels 和 restart；对应字段与环境变量见 [容器配置说明](docs/configuration.md#生命周期驱动)。例如在 gtnh.control.driver.config.container 下设置 working_dir: /server。修改启动参数后需要重建容器才生效。
+容器名使用 gtnh.control.driver.config.container.container_name（环境变量优先）。省略、null 或空字符串时读取 runtime/gtnh/container_name；首次生成 redstinger-gtnh-<UUID> 并持久化，重启后复用。以后配置名称时优先使用配置，已有备用名称文件保留。同名容器即为控制目标，无需 owner 标签。
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| GET /api/v1/gtnh/control/status | 同步查询当前服务状态 |
-| GET /api/v1/gtnh/control/info | 控制器健康、Engine URL 和精简引擎信息 |
-| POST /api/v1/gtnh/control/start | 先查状态；已运行直接提示，否则后台创建并运行 |
-| POST /api/v1/gtnh/control/stop | 先查状态；不存在直接提示，否则后台停止并删除，保留挂载数据与卷 |
+| GET /api/v1/gtnh/control/status | 只读查询当前服务状态 |
+| GET /api/v1/gtnh/control/info | 控制器健康及精简 Engine 信息 |
+| POST /api/v1/gtnh/control/start | 先查状态；已运行直接提示，否则后台创建运行 |
+| POST /api/v1/gtnh/control/stop | 先查状态；不存在直接提示，否则后台停止删除 |
 | POST /api/v1/gtnh/control/restart | 后台停止、删除，再创建运行 |
 
-控制接口不接受查询参数或正文。start/stop 在跨 worker 互斥锁内同步调用 status：已运行的 start 返回“服务已经启动”，容器不存在的 stop 返回“服务已经停止”；两者均为 HTTP 200、业务码 0、accepted=false、in_progress=false、operation=null，不创建任务。容器已退出但仍存在时，stop 继续异步清理；start 提示状态冲突，需先 stop 清理。
+接口不接受参数或正文。已运行的 start 返回“服务已经启动”，不存在的 stop 返回“服务已经停止”；HTTP 200、业务码 0，data 为 accepted=false、in_progress=false、message。已退出但仍存在的容器由 stop 异步清理，随后才可重新 start。
 
-需要执行时返回 HTTP 202、accepted=true、in_progress=true；已有预检查或启停操作时返回 202、accepted=false、in_progress=true 与等待提示。operation 返回已派发的当前任务，预检查尚未创建任务时为 null。查询失败直接返回错误，不派发任务。后台启停仍异步，业务码 0 不代表启停已完成。
+需要执行时返回 202、accepted=true、in_progress=true；已有预检查或启停任务时返回 202、accepted=false、in_progress=true 与等待提示。写接口不再返回 operation。后台完成或失败写入日志，不自动重试；之后的显式调用重新查询 Docker，不受历史任务状态影响。
 
-status 只返回 state、running、container_id、checked_at，不再返回 operation，也不读写任务记录。通过 state 查询服务是否运行或已删除；后台失败详情保存在 runtime/gtnh/operation.json。status 同步执行只读 Engine 查询，不派发任务、不等待启停锁，网络等待受 engine.timeout 限制。state=absent 表示容器不存在；running 不表示游戏已经就绪。info 返回控制器健康，RCON info 可另查游戏连接。
+status 只包含 state、running、container_id、checked_at，是 Engine inspect 的受限视图，不读取任务记录、不等待启停锁。查询受 engine.timeout 限制；running 不等于游戏就绪，另查 RCON 或游戏连接。
 
-启动时创建根 runtime/，GTNH 使用 runtime/gtnh/，内含归属标识、跨 worker 操作锁及最近任务记录，已被 Git 忽略。Docker 提供可写 /app/runtime，部署须持久挂载。worker 中断的任务不自动恢复或重试。
+runtime/gtnh/ 仅维护自动生成的 container_name 和操作期间的 operation.lock，多个 worker 共用。锁文件可保留，任务结束或进程退出会释放实际锁。旧 operation.json、owner、owner.lock 不再读写，残留不影响运行；升级后重启所有 worker 即可。Docker 部署须持久挂载可写 /app/runtime。
 
-仅操作配置目标，拒绝接管同名外部容器，不强杀，不删除卷。stop 会删除容器可写层，世界和配置必须通过 volumes 持久化。配置与故障处理见 [配置说明](docs/configuration.md)、[部署说明](docs/deployment.md)。
+stop 保留挂载目录和卷；世界与配置仍须通过 volumes 持久化。超时不会取消 Docker 已收到的请求，也不会触发自动重试或强杀。镜像入口必须能正常停止，详见 [部署说明](docs/deployment.md)。
 
 ## 独立 Minecraft RCON
 

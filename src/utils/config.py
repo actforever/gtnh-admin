@@ -166,14 +166,19 @@ def _restart(value):
 
 
 def _label_key(value):
-    if not value.strip() or value.startswith("io.redstinger."):
-        raise ValidationError("标签名不能为空或使用 io.redstinger. 保留前缀")
+    if not value.strip():
+        raise ValidationError("标签名不能为空")
+
+
+CONTAINER_NAME_PATTERN = r"[a-zA-Z0-9][a-zA-Z0-9_.-]*"
 
 
 class _ContainerSchema(Schema):
     image = fields.String(required=True, validate=validate.Regexp(r"\A\S+\Z"))
     container_name = fields.String(
-        required=True, validate=validate.Regexp(r"\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\Z")
+        load_default=None,
+        allow_none=True,
+        validate=validate.Regexp(rf"\A(?:{CONTAINER_NAME_PATTERN})?\Z"),
     )
     command = _Command(load_default=None, allow_none=True)
     entrypoint = _Command(load_default=None, allow_none=True)
