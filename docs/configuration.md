@@ -109,7 +109,7 @@ export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_ENVIRONMENT='{"EULA":"true"}'
 
 command/entrypoint 为 null 时继承默认行为；提供 entrypoint 而 command 为 null 时清空镜像 CMD，遵循 Compose 语义。复杂参数建议使用数组。
 
-restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)，不是 redstinger 对失败 API 操作的自动重试；POST stop 仍会先停止再删除容器。处于 restarting 的容器也会先停止，异常退出/OOM 等检查仍执行。
+restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)，不是 redstinger 对失败 API 操作的自动重试；POST stop 仍会先停止再删除容器。处于 restarting 的容器也会先停止；确认 exited 后删除，退出码和 OOM 记录不阻止清理。
 
 参数仅在创建容器时应用；修改后重启 redstinger，再通过 POST restart 重建已有容器才会生效。start 对已经运行的容器保持幂等，不原地修改它的参数。
 

@@ -329,16 +329,14 @@ class DockerGTNHControl(GTNHControl):
 
     @staticmethod
     def _check_stop(container):
+        # 已停止的容器只需删除，不以退出原因或停止配置阻止清理。
+        if container.status in ("created", "exited"):
+            return
         signal = container.attrs["Config"].get("StopSignal") or "SIGTERM"
-        state = container.attrs["State"]
         if (
-            container.status not in ("running", "restarting", "created", "exited")
+            container.status not in ("running", "restarting")
             or signal not in ("SIGTERM", "SIGINT", "15", "2")
             or container.attrs["HostConfig"].get("AutoRemove")
-            or (
-                container.status == "exited"
-                and (state["OOMKilled"] or state["ExitCode"] not in (0, 130, 143))
-            )
         ):
             raise ControlConflict()
 
@@ -349,7 +347,6 @@ class DockerGTNHControl(GTNHControl):
             container.reload()
             if container.status != "exited":
                 raise ControlUncertain()
-            self._check_stop(container)
         container.remove(v=False, force=False)
         try:
             client.containers.get(container.id)

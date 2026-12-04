@@ -98,6 +98,6 @@ Co-authored-by: Codex <codex@openai.com>
 - 后台执行前再次检查准确名称与当前状态，随后固定容器 ID 操作。并发请求由 Engine 处理冲突，后端不串行化多步操作，不承诺 start/stop/restart 组合原子性。
 - status 只读 Engine，只返回 state/running/container_id/checked_at，不等待启停任务；网络受 engine.timeout 限制。running 不代表游戏就绪，absent 表示未创建/已删除。
 - info 返回控制器健康与精简 Engine 信息，不泄露环境、凭据或证书；URL 只允许 Unix socket 或 HTTPS 双向 TLS。
-- 支持停止 restarting 容器；stop 使用 timeout=-1，客户端超时不取消 Engine 操作。异常信号、状态、OOM、异常退出码不删除/重启。失败记录安全日志，不自动重试；下一次显式调用重新检查 Docker 实况，不受旧文件阻止。
+- 支持停止 restarting 容器；stop 使用 timeout=-1，客户端超时不取消 Engine 操作。created/exited 直接删除，不按退出码、OOM 或停止配置拦截；运行中仍校验停止信号和 AutoRemove，确认 exited 后再删除。未确认停止则不删除或继续重启。失败记录安全日志，不自动重试；下一次显式调用重新检查 Docker 实况，不受旧文件阻止。
 - worker 退出不自动恢复任务；后续请求重新判断状态。名称生成锁随进程退出释放，文件可保留。升级须重启所有 worker，旧文件残留无需清理。
 - 本地用真实 SDK 加模拟 HTTP 验证停止、删除、失败和并发；覆盖重复请求独立提交、旧操作锁忽略、容器名跨进程复用与配置优先级。真实 Linux/Gunicorn/Engine/GTNH 验收由用户完成，见 docs/deployment.md。

@@ -184,7 +184,7 @@ gtnh.enabled 控制模块初始化和全部控制接口；gtnh.control.driver �
 | POST /api/v1/gtnh/control/stop | 先查状态；不存在直接提示，否则后台停止删除 |
 | POST /api/v1/gtnh/control/restart | 后台停止、删除，再创建运行 |
 
-接口不接受参数或正文。已运行的 start 返回“服务已经启动”，不存在的 stop 返回“服务已经停止”；HTTP 200、业务码 0，data 为 accepted=false、in_progress=false、message。已退出但仍存在的容器由 stop 异步清理，随后才可重新 start。
+接口不接受参数或正文。已运行的 start 返回“服务已经启动”，不存在的 stop 返回“服务已经停止”；HTTP 200、业务码 0，data 为 accepted=false、in_progress=false、message。已退出但仍存在的容器由 stop 异步清理，随后才可重新 start；退出码和 OOM 记录不影响清理，同名容器不区分启动批次。
 
 需要执行时返回 202、accepted=true、in_progress=true，提示“操作已提交”。各请求独立提交，不设置执行期间锁或忙碌拦截；in_progress 仅表示本次请求已提交后台执行。后台完成或失败写入日志，不自动重试。
 

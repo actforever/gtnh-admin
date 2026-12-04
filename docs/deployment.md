@@ -97,7 +97,7 @@ status/info 同步读 Engine，不创建查询任务、不等启停任务，仍�
 
 [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 使用 timeout=-1，后端不会因等待超时强杀。gtnh.control.timeout 限制整个后台任务，但超时不取消已发给 Engine 的操作。失败或超时后记录日志，不会自动重试；后续显式请求重新查询当前 Docker 状态。若容器一直运行，应检查镜像入口是否正确转发停止信号以及服务端停机日志；本次改动不会让忽略信号的容器自动退出。
 
-后台错误写入服务日志，包含动作、容器名和安全业务错误；不再保存任务文件。ControlConflict 表示名称、信号或状态冲突；TargetNotFound 表示镜像未准备；ControlUncertain 表示写入后结果未知。异常退出、OOM、自动删除或不安全信号不做删除/重启，须检查日志。退出码正常也不能证明世界已保存。
+后台错误写入服务日志，包含动作、容器名和安全业务错误；不再保存任务文件。ControlConflict 表示名称、信号或状态冲突；TargetNotFound 表示镜像未准备；ControlUncertain 表示写入后结果未知。created/exited 直接删除，退出码、OOM 和停止配置不阻止清理。运行中仍校验停止信号和 AutoRemove；停止失败、超时或仍未退出时，不删除或继续重启。容器已退出不代表世界已正确保存。
 
 worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断。旧 operation.lock、operation.json、owner、owner.lock 不再使用，即使残留也不会阻止操作。升级须重启全部 worker，持久化 container_name 保留自动生成的目标名称。
 
@@ -109,7 +109,7 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 2. stop 后确认保存日志、容器删除、挂载目录和卷仍存在；再次 stop 应直接返回 200 与“服务已经停止”，再 start 验证世界可用。
 3. restart 应改变容器 ID 并保留数据，失败不得继续下一步。
 4. 慢停止时再次 stop 仍可独立提交，start 按当前状态判断，健康检查及 status 可响应。
-5. 模拟超时、异常退出、worker 重启，核对错误日志与后续请求；后续请求重新查实况，不自动重试、不强杀、不删除异常容器。
+5. 模拟异常退出和 OOM，确认已退出容器可清理；模拟停止超时确认不删除或继续重启。重启 worker 后，同名已有容器仍可操作。
 6. 重建 redstinger 并复用 runtime，确认自动生成的名称不变；添加显式配置后应优先使用配置的容器。
 
 本地只模拟 Engine/RCON 并使用回环测试服务，未构建镜像、连接真实 Engine/GTNH 或验证真实证书握手和存档。用户在 Linux/NAS 的隔离服务器上验收，不能用生产服做首次测试。

@@ -278,6 +278,40 @@ def test_stop_still_cleans_up_existing_stopped_container(engine, status):
     assert writes(engine) == [("DELETE", f"/containers/{engine.id}")]
 
 
+@pytest.mark.parametrize("action", ["stop", "restart"])
+@pytest.mark.parametrize("initial_state", ["exited", "running"])
+@pytest.mark.parametrize("exit_code,oom", [(1, False), (137, True)])
+def test_stop_cleanup_does_not_depend_on_exit_reason(
+    engine, action, initial_state, exit_code, oom
+):
+    existing(engine, status=initial_state)
+    engine.exit_code, engine.oom = exit_code, oom
+    old_id = engine.id
+    assert finish(engine, action)["status"] == "succeeded"
+    expected = []
+    if initial_state == "running":
+        expected.append(("POST", f"/containers/{old_id}/stop"))
+    expected.append(("DELETE", f"/containers/{old_id}"))
+    if action == "restart":
+        expected += [
+            ("POST", "/containers/create"),
+            ("POST", f"/containers/{engine.id}/start"),
+        ]
+    assert writes(engine) == expected
+    assert engine.exists == (action == "restart")
+
+
+@pytest.mark.parametrize("status", ["created", "exited"])
+@pytest.mark.parametrize("field,value", [("signal", "SIGKILL"), ("auto_remove", True)])
+def test_stopped_container_does_not_require_stop_configuration(
+    engine, status, field, value
+):
+    existing(engine, status=status)
+    setattr(engine, field, value)
+    assert finish(engine, "stop")["status"] == "succeeded"
+    assert writes(engine) == [("DELETE", f"/containers/{engine.id}")]
+
+
 @pytest.mark.parametrize("status", ["created", "exited", "paused", "restarting"])
 def test_start_conflicting_state_is_rejected_before_scheduling(engine, status):
     existing(engine, status=status)
@@ -362,13 +396,27 @@ def test_configured_name_controls_existing_container_without_owner(
         assert ("DELETE", "/containers/" + "a" * 64) in writes(engine)
 
 
+def test_new_controller_stops_container_from_previous_start_by_name(engine):
+    assert finish(engine, "start")["status"] == "succeeded"
+    previous_id = engine.id
+    other = create_app()
+    engine.client, engine.control = (
+        other.test_client(),
+        other.extensions["gtnh_control"],
+    )
+    engine.calls.clear()
+    assert finish(engine, "stop")["status"] == "succeeded"
+    assert writes(engine) == [
+        ("POST", f"/containers/{previous_id}/stop"),
+        ("DELETE", f"/containers/{previous_id}"),
+    ]
+
+
 @pytest.mark.parametrize(
     ("field", "value", "error"),
     [
         ("status", "paused", "ControlConflict"),
         ("signal", "SIGKILL", "ControlConflict"),
-        ("exit_code", 137, "ControlConflict"),
-        ("oom", True, "ControlConflict"),
         ("auto_remove", True, "ControlConflict"),
         ("ignore_stop", True, "ControlUncertain"),
         ("fail", "/containers/" + "a" * 64 + "/stop", "ControlUncertain"),
