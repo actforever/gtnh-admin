@@ -91,9 +91,10 @@ Co-authored-by: Codex <codex@openai.com>
 - driver 为对象，type=docker，config.engine/container 分别声明引擎与受限 Compose 风格参数。只从 Engine 已有镜像创建，不拉取；未知配置项拒绝，启动参数仅来自管理员配置。
 - container 常用参数须同时覆盖 YAML/环境变量校验与 SDK 映射：working_dir、user、hostname、init、tty、stdin_open、read_only、mem_limit、mem_reservation、shm_size、cpus、pids_limit、dns、extra_hosts、labels、restart。可选 null 不传给 Engine；cpus 转 nano_cpus，restart 转 restart_policy，标签不可覆盖 io.redstinger. 归属信息。配置加载器不得导入 Docker，保持停用模块的依赖隔离。
 - start 创建并启动；stop 确认停止后删除容器；restart 停止、删除后重建。保持 world 等持久化挂载，不删除卷，不强杀。准确名称加持久 owner 标签验证归属，后续写操作固定 ID，拒绝同名外部容器。
-- POST 写请求持久化任务后派发 gevent greenlet，立即返回 202；跨 worker 文件锁覆盖提交到执行结束。重复请求返回同一任务、accepted=false 与等待提示，不派发第二个任务。
-- status 是同步有界只读快照，不创建查询任务、不等待启停锁；仍可能等待网络。返回容器状态及最近任务。running 不代表游戏就绪，absent 表示未创建/已删除。
+- start/stop 先取得跨 worker 锁再同步调用 status；已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false、operation=null 与明确提示，不派发任务。仍存在的已退出容器需由 stop 清理；未确认停止不能被“已启动”绕过。
+- 需要写入时先持久化任务再派发 gevent greenlet，返回 202、accepted=true、in_progress=true；锁覆盖预检查到执行结束。重复请求返回 202、accepted=false、in_progress=true 与等待提示，已派发则返回同一任务，预检查阶段 operation 可为 null。后台执行须再次核对实况与归属，不能只信任预检查。
+- status 是同步有界只读快照，不创建查询任务、不等待启停锁；仍可能等待网络。只返回 state/running/container_id/checked_at，不访问任务记录。running 不代表游戏就绪，absent 表示未创建/已删除。
 - info 报告控制器健康与精简 Engine 版本、系统、架构、CPU 数、内存，不泄露完整 info、环境、凭据或证书。URL 只允许 Unix socket 或 HTTPS 双向 TLS。
 - 支持停止 restarting 容器；Docker restart 策略不代表后台任务会重试。停止 timeout=-1，客户端超时不取消 Engine 操作。异常信号、状态、OOM 或异常退出码不删除/重启。写入后不确定结果不自动重试；未确认停止标记须跨请求保留，确认退出前不得重复停止/启动。
-- operation.json 原子持久化，不是任务队列；worker 中断不恢复执行，下次 status 标记 interrupted。不要假装任务成功或自动修复损坏记录。文件锁不协调外部 Docker/MCP 恢复。
+- operation.json 原子持久化，不是任务队列；worker 中断不恢复执行，下次获得锁的写请求将残留 running 标记 interrupted。不要假装任务成功或自动修复损坏记录。文件锁不协调外部 Docker/MCP 恢复。
 - 本地测试模拟 Docker SDK HTTP 传输；必须覆盖删除、异常停止、后台并发与跨进程锁。真实 Linux/Gunicorn/Engine/GTNH 验收由用户完成，步骤和限制见 docs/deployment.md。

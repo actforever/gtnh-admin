@@ -17,7 +17,7 @@ uv run ruff format --check .
 - 并发：隔离 Python 子进程先 gevent patch，再启动回环 HTTP/RCON 假服务，覆盖 gevent WSGIServer 与 Werkzeug threaded 服务。验证慢请求期间健康响应、总时限不被分段数据重置、写入后超时未知、trace 不串用，不污染 pytest 主进程。
 - Docker 控制：Flask + 真实 Docker SDK，只有 HTTP 传输被替换。验证已有镜像检查、创建参数、host 网络、启动、优雅停止后删除、重启改变 ID、保留卷、不拉取；同名外部容器、异常信号/状态/OOM/退出码、镜像缺失、创建后失败、停止超时不会删除或继续启动。
 - 容器参数：使用 YAML 加载并检查 SDK 实际创建请求的 WorkingDir/User/Hostname、布尔选项、资源限制、DNS/ExtraHosts、标签与 RestartPolicy；验证所有新增字段的环境覆盖、严格类型、单位换算、保留标签保护及 restarting 容器停止。
-- 后台任务：202 返回前无 Engine I/O，两个应用实例共享任务与互斥锁，重复请求返回同一 ID；慢 stop 期间 status 与健康检查不等任务。子进程检查文件锁，重建应用读取持久任务，中断标记 interrupted。未确认停止不能通过多次请求绕过。
+- 后台任务：start/stop 在派发前只读查状态，已满足目标时返回 200 且不创建任务；检查失败/超时释放锁，不写 Engine。覆盖跨 worker 预检查互斥、后台再次核对归属、已退出容器清理及未确认停止保护。status 只读服务实况、不返回或改写任务记录；慢 stop 时仍能响应，损坏任务文件不影响只读查询。子进程检查文件锁；下次写请求标记中断，不恢复执行。
 - 文档与路由：GTNH control 的 GET 查询/POST 写，独立 RCON 路径及 POST 白名单写，旧路径 404，GET/HEAD 写路径 405，OPTIONS 不执行写操作；运行时数据对照 Marshmallow Schema。
 - 部署配置：Gunicorn gevent/2 worker/64 连接/preload_app=False，健康探针跟随监听配置；Werkzeug 入口在不同工作目录下读取相同应用配置，保持 gevent patch 且不启用调试器/重载。镜像提供非 root 可写 runtime，不把本地 runtime 打包。
 

@@ -84,27 +84,29 @@ Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API �
 | 方法与路径 | 行为 |
 | --- | --- |
 | GET /api/v1/gtnh/control/info | 控制器健康及精简引擎信息 |
-| GET /api/v1/gtnh/control/status | 同步只读实况和最近任务，不排队 |
-| POST /api/v1/gtnh/control/start | 后台创建运行；已运行则无重复写入 |
-| POST /api/v1/gtnh/control/stop | 后台停止删除；不存在则无重复写入 |
+| GET /api/v1/gtnh/control/status | 同步只读服务实况，不返回任务记录 |
+| POST /api/v1/gtnh/control/start | 先查状态；已运行直接提示，否则后台创建运行 |
+| POST /api/v1/gtnh/control/stop | 先查状态；不存在直接提示，否则后台停止删除 |
 | POST /api/v1/gtnh/control/restart | 停止删除后创建，失败即中止 |
 
-接口不接受参数或正文。写接口立即返回 202；code=0 仅表示接受，accepted=false 表示正在执行其他操作，返回同一 operation.id。轮询 operation.status：running/succeeded/failed/uncertain/interrupted。operation.result 是结束时快照，status 顶层 state 是本次观察值；不存在返回 absent。
+接口不接受参数或正文。start/stop 先同步检查状态：已运行的 start 返回“服务已经启动”，不存在的 stop 返回“服务已经停止”，HTTP 200、code=0、accepted=false、in_progress=false、operation=null。已退出但仍存在的容器仍需 stop 异步删除，保持 stop 的清理语义。
+
+新任务返回 202、accepted=true、in_progress=true；已有预检查或启停任务返回 202、accepted=false、in_progress=true 和等待提示，已派发的当前任务在 operation 中，预检查阶段可为 null。预检查失败直接返回错误，不创建任务。status 只包含 state/running/container_id/checked_at，通过 state 查询运行情况或确认删除（absent），不再轮询任务快照。
 
 status/info 同步读 Engine，不创建查询任务、不等启停锁，仍可能等待网络，受 engine.timeout 限制。status 网络失败为 1101/502 或 1104/504；info 返回 healthy=false。running 不等于游戏已就绪，另查 RCON 和游戏登录。
 
 [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 使用 timeout=-1，后端不会因等待超时强杀。gtnh.control.timeout 限制整个后台任务，但超时不取消已发给 Engine 的操作。未确认停止会阻止后续重复停止/启动，直到新的显式请求观察到退出或不存在；不要不断重发。
 
-后台错误放在 operation.error/message。ControlConflict 表示归属、信号或状态冲突；TargetNotFound 表示镜像未准备；ControlUncertain 表示写入后结果未知。异常退出、OOM、自动删除或不安全信号不做删除/重启，须检查日志。退出码正常也不能证明世界已保存。
+后台错误记录在持久文件 runtime/gtnh/operation.json 的 error/message 中，status 不返回任务详情；启停未达到预期时查看该文件和服务日志。ControlConflict 表示归属、信号或状态冲突；TargetNotFound 表示镜像未准备；ControlUncertain 表示写入后结果未知。异常退出、OOM、自动删除或不安全信号不做删除/重启，须检查日志。退出码正常也不能证明世界已保存。
 
-worker 重启不会自动恢复任务；下次 status 将残留 running 标记为 interrupted。保留 runtime，根据 Engine 实况和日志决定后续操作。owner 丢失或文件损坏时恢复正确目录，或在部署环境人工核对、清理，不能盲目改标签或清空目录。
+worker 重启不会自动恢复任务；下次获得锁的写请求将残留 running 标记为 interrupted，status 只查询 Engine。保留 runtime，根据 Engine 实况和日志决定后续操作。owner 丢失或文件损坏时恢复正确目录，或在部署环境人工核对、清理，不能盲目改标签或清空目录。
 
 文件锁仅协调共享 runtime 的 worker，不协调外部 Docker、其他部署或旧 MCP 恢复流程；恢复期间停用本控制入口，避免多方同时修改。
 
 ## 隔离验收
 
-1. start 后核对新容器配置、挂载、归属标签、RCON 和游戏连接。
-2. stop 后确认保存日志、容器删除、挂载目录和卷仍存在；再次 start 验证世界可用。
+1. start 后核对新容器配置、挂载、归属标签、RCON 和游戏连接；再次 start 应直接返回 200 与“服务已经启动”。
+2. stop 后确认保存日志、容器删除、挂载目录和卷仍存在；再次 stop 应直接返回 200 与“服务已经停止”，再 start 验证世界可用。
 3. restart 应改变容器 ID 并保留数据，失败不得继续下一步。
 4. 慢停止时重复 start/stop 返回同一任务，健康检查及 status 可响应。
 5. 模拟超时、异常退出、worker 重启，核对 uncertain/interrupted，不重试、不强杀、不删除异常容器。

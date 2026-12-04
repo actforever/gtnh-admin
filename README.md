@@ -178,15 +178,17 @@ container 支持 working_dir、user、hostname、init、tty、stdin_open、read_
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| GET /api/v1/gtnh/control/status | 同步查询容器状态及最近任务快照 |
+| GET /api/v1/gtnh/control/status | 同步查询当前服务状态 |
 | GET /api/v1/gtnh/control/info | 控制器健康、Engine URL 和精简引擎信息 |
-| POST /api/v1/gtnh/control/start | 后台创建并运行容器，等效 docker run |
-| POST /api/v1/gtnh/control/stop | 后台停止后删除容器，保留挂载数据与卷 |
+| POST /api/v1/gtnh/control/start | 先查状态；已运行直接提示，否则后台创建并运行 |
+| POST /api/v1/gtnh/control/stop | 先查状态；不存在直接提示，否则后台停止并删除，保留挂载数据与卷 |
 | POST /api/v1/gtnh/control/restart | 后台停止、删除，再创建运行 |
 
-控制接口不接受查询参数或正文。写操作立即返回 HTTP 202，data 包含 accepted 和 operation；已有任务时 accepted=false，返回同一任务及等待提示。轮询 status.operation.status（running/succeeded/failed/uncertain/interrupted）。业务码 0 表示接受请求，不代表启停完成。
+控制接口不接受查询参数或正文。start/stop 在跨 worker 互斥锁内同步调用 status：已运行的 start 返回“服务已经启动”，容器不存在的 stop 返回“服务已经停止”；两者均为 HTTP 200、业务码 0、accepted=false、in_progress=false、operation=null，不创建任务。容器已退出但仍存在时，stop 继续异步清理；start 提示状态冲突，需先 stop 清理。
 
-status 同步执行只读 Engine 查询，不派发任务、不等待启停锁，网络等待受 engine.timeout 限制。state=absent 表示容器不存在；running 不表示游戏已经就绪。info 返回控制器健康，RCON info 可另查游戏连接。
+需要执行时返回 HTTP 202、accepted=true、in_progress=true；已有预检查或启停操作时返回 202、accepted=false、in_progress=true 与等待提示。operation 返回已派发的当前任务，预检查尚未创建任务时为 null。查询失败直接返回错误，不派发任务。后台启停仍异步，业务码 0 不代表启停已完成。
+
+status 只返回 state、running、container_id、checked_at，不再返回 operation，也不读写任务记录。通过 state 查询服务是否运行或已删除；后台失败详情保存在 runtime/gtnh/operation.json。status 同步执行只读 Engine 查询，不派发任务、不等待启停锁，网络等待受 engine.timeout 限制。state=absent 表示容器不存在；running 不表示游戏已经就绪。info 返回控制器健康，RCON info 可另查游戏连接。
 
 启动时创建根 runtime/，GTNH 使用 runtime/gtnh/，内含归属标识、跨 worker 操作锁及最近任务记录，已被 Git 忽略。Docker 提供可写 /app/runtime，部署须持久挂载。worker 中断的任务不自动恢复或重试。
 

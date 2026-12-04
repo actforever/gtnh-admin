@@ -180,7 +180,13 @@ def test_start_creates_with_compose_options_without_pulling(engine):
         environment={"EULA": "true"},
     )
     response = engine.client.post(BASE + "/start")
-    assert response.status_code == 202 and engine.calls == []
+    assert response.status_code == 202
+    assert response.json["data"]["in_progress"] is True
+    assert [path for _, path, _ in engine.calls] == [
+        "/version",
+        "/containers/redstinger-gtnh/json",
+    ]
+    assert writes(engine) == []
     engine.control.task.join(timeout=2)
     assert engine.control._read_operation()["status"] == "succeeded"
     body = engine.created_body
@@ -217,7 +223,7 @@ def test_stop_then_remove_keeps_mounts_and_volumes(engine):
     ]
     snapshot = engine.client.get(BASE + "/status").json["data"]
     assert snapshot["state"] == "absent" and snapshot["running"] is False
-    assert snapshot["operation"]["status"] == "succeeded"
+    assert set(snapshot) == {"state", "running", "container_id", "checked_at"}
 
 
 def test_restart_removes_old_container_before_creating_new_one(engine):
@@ -237,15 +243,118 @@ def test_restart_removes_old_container_before_creating_new_one(engine):
 def test_already_in_target_state_does_not_write(engine, action):
     if action == "start":
         existing(engine)
+    expected_message = "服务已经启动" if action == "start" else "服务已经停止"
+    for _ in range(2):
+        result = engine.client.post(BASE + "/" + action)
+        assert result.status_code == 200
+        assert result.json == {
+            "code": 0,
+            "message": expected_message,
+            "data": {
+                "accepted": False,
+                "in_progress": False,
+                "operation": None,
+                "message": expected_message,
+            },
+        }
+        assert result.headers["Cache-Control"] == "no-store"
+    assert writes(engine) == []
+    assert engine.control.task is None
+    assert not engine.control.operation_path.exists()
+    with engine.control._lock():
+        pass
+
+
+@pytest.mark.parametrize("status", ["created", "exited"])
+def test_stop_still_cleans_up_existing_stopped_container(engine, status):
+    existing(engine, status=status)
+    assert finish(engine, "stop")["status"] == "succeeded"
+    assert writes(engine) == [("DELETE", f"/containers/{engine.id}")]
+
+
+@pytest.mark.parametrize("status", ["created", "exited", "paused", "restarting"])
+def test_start_conflicting_state_is_rejected_before_scheduling(engine, status):
+    existing(engine, status=status)
+    result = engine.client.post(BASE + "/start")
+    assert result.status_code == 409 and result.json["code"] == 1103
+    assert engine.control.task is None and writes(engine) == []
+    assert not engine.control.operation_path.exists()
+
+
+@pytest.mark.parametrize("action", ["start", "stop"])
+@pytest.mark.parametrize("failure", ["connection", "timeout"])
+def test_preflight_failure_does_not_accept_a_task_and_releases_lock(
+    engine, action, failure
+):
+    if action == "stop":
+        existing(engine)
+    path = "/containers/redstinger-gtnh/json"
+    if failure == "connection":
+        engine.fail = path
+    else:
+        engine.delay = path
+        engine.control.options["engine"]["timeout"] = 0.02
+    result = engine.client.post(BASE + "/" + action)
+    assert result.status_code == (502 if failure == "connection" else 504)
+    assert result.json["code"] == (1101 if failure == "connection" else 1104)
+    assert "private" not in result.text
+    assert engine.control.task is None and writes(engine) == []
+    assert not engine.control.operation_path.exists()
+    with engine.control._lock():
+        pass
+    engine.fail = engine.delay = None
     assert finish(engine, action)["status"] == "succeeded"
+
+
+def test_preflight_holds_lock_across_workers_without_blocking_health(engine):
+    engine.delay = "/containers/redstinger-gtnh/json"
+    first_request = gevent.spawn(engine.client.post, BASE + "/start")
+    try:
+        assert engine.entered.wait(timeout=1)
+        assert not first_request.ready() and writes(engine) == []
+        other = create_app().test_client()
+        previous_calls = list(engine.calls)
+        with gevent.Timeout(0.5):
+            repeat = other.post(BASE + "/stop")
+            assert other.get("/api/v1/health").status_code == 200
+        assert repeat.status_code == 202
+        assert repeat.json["data"]["accepted"] is False
+        assert repeat.json["data"]["in_progress"] is True
+        assert repeat.json["data"]["operation"] is None
+        assert "请等待" in repeat.json["message"]
+        assert engine.calls == previous_calls
+    finally:
+        engine.gate.set()
+        result = first_request.get(timeout=2)
+    assert result.status_code == 202
+    engine.control.task.join(timeout=2)
+    assert engine.created == 1
+
+
+@pytest.mark.parametrize("action", ["start", "stop"])
+def test_background_task_rechecks_ownership_after_preflight(engine, action):
+    if action == "stop":
+        existing(engine)
+    result = engine.client.post(BASE + "/" + action)
+    assert result.status_code == 202 and writes(engine) == []
+    engine.exists = True
+    engine.labels = {}
+    engine.control.task.join(timeout=2)
+    assert engine.control._read_operation()["error"] == "ControlConflict"
     assert writes(engine) == []
 
 
 @pytest.mark.parametrize("action", ["start", "stop", "restart"])
 def test_same_name_foreign_container_is_never_changed(engine, action):
     engine.exists = True
-    operation = finish(engine, action)
-    assert operation["error"] == "ControlConflict" and writes(engine) == []
+    if action == "restart":
+        assert finish(engine, action)["error"] == "ControlConflict"
+    else:
+        result = engine.client.post(BASE + "/" + action)
+        assert result.status_code == 409 and result.json["code"] == 1103
+        assert engine.control.task is None
+        assert not engine.control.operation_path.exists()
+    assert writes(engine) == []
     assert engine.client.get(BASE + "/status").status_code == 409
 
 
@@ -296,8 +405,11 @@ def test_stop_timeout_does_not_allow_repeat_stop_or_start(engine):
     engine.control.settings["timeout"] = 0.02
     assert finish(engine, "stop")["status"] == "uncertain"
     engine.delay = None
-    for action in ("start", "restart", "stop"):
-        assert finish(engine, action)["status"] == "uncertain"
+    for action in ("start", "stop"):
+        result = engine.client.post(BASE + "/" + action)
+        assert result.status_code == 502 and result.json["code"] == 1105
+        assert engine.control._read_operation()["unconfirmed_stop"] is True
+    assert finish(engine, "restart")["status"] == "uncertain"
     assert len(writes(engine)) == 1
     engine.status = "exited"  # Engine 后续自行完成停止；新的显式 stop 才清理。
     assert finish(engine, "stop")["status"] == "succeeded"
@@ -313,11 +425,12 @@ def test_duplicate_cross_worker_returns_current_job_and_reads_do_not_wait(engine
     repeat = other_client.post(BASE + "/start")
     assert repeat.status_code == 202
     assert repeat.json["data"]["accepted"] is False
+    assert repeat.json["data"]["in_progress"] is True
     assert repeat.json["data"]["operation"]["id"] == first["operation"]["id"]
     assert "请等待" in repeat.json["message"]
     with gevent.Timeout(0.5):
         snapshot = other_client.get(BASE + "/status").json["data"]
-        assert snapshot["operation"]["status"] == "running"
+        assert "operation" not in snapshot
         assert snapshot["state"] == "running"
         assert other_client.get("/api/v1/health").status_code == 200
     engine.gate.set()
@@ -348,9 +461,13 @@ except portalocker.exceptions.AlreadyLocked:
     engine.control._write_operation(operation)
     second = create_app().test_client()
     snapshot = second.get(BASE + "/status").json["data"]
-    assert snapshot["operation"]["status"] == "interrupted"
-    assert snapshot["operation"]["id"] == accepted["operation"]["id"]
-    assert snapshot["state"] == "running"
+    assert "operation" not in snapshot and snapshot["state"] == "running"
+    assert engine.control._read_operation()["status"] == "running"
+    result = second.post(BASE + "/start")
+    assert result.status_code == 200 and result.json["message"] == "服务已经启动"
+    previous = engine.control._read_operation()
+    assert previous["status"] == "interrupted"
+    assert previous["id"] == accepted["operation"]["id"]
 
 
 def test_info_is_minimal_and_engine_failure_reports_unhealthy(engine):
@@ -390,7 +507,15 @@ def test_parameters_are_rejected_and_docs_match_new_routes(engine):
         method = "get" if action in ("status", "info") else "post"
         assert method in spec["paths"][BASE + "/" + action]
         assert engine.client.get("/api/v1/gtnh/" + action).status_code == 404
-    assert "202" in spec["paths"][BASE + "/start"]["post"]["responses"]
+    for action in ("start", "stop"):
+        assert {"200", "202"} <= spec["paths"][BASE + "/" + action]["post"][
+            "responses"
+        ].keys()
+    status_schema = spec["components"]["schemas"]["ControlResponse"]["properties"][
+        "data"
+    ]
+    name = status_schema["$ref"].rsplit("/", 1)[-1]
+    assert "operation" not in spec["components"]["schemas"][name]["properties"]
 
 
 def test_runtime_initializes_even_with_modules_disabled(monkeypatch):
@@ -480,16 +605,20 @@ def test_corrupt_journal_refuses_writes(engine, contents):
     response = engine.client.post(BASE + "/start")
     assert response.status_code == 502 and response.json["code"] == 1105
     assert engine.calls == [] and engine.control.task is None
+    snapshot = engine.client.get(BASE + "/status")
+    assert snapshot.status_code == 200 and snapshot.json["data"]["state"] == "absent"
+    assert "operation" not in snapshot.json["data"]
+    assert engine.control.operation_path.read_text(encoding="utf-8") == contents
 
 
-def test_acceptance_is_persisted_before_any_engine_call(engine, monkeypatch):
+def test_acceptance_is_persisted_before_any_engine_write(engine, monkeypatch):
     def fail_to_persist(operation):
         raise OSError("simulated full disk")
 
     monkeypatch.setattr(engine.control, "_write_operation", fail_to_persist)
     with pytest.raises(OSError):
         engine.control.start()
-    assert engine.calls == [] and engine.control.task is None
+    assert engine.calls and writes(engine) == [] and engine.control.task is None
     with engine.control._lock():
         pass
 
@@ -513,6 +642,9 @@ def test_driver_replies_validate_against_documented_schemas(engine):
     response = engine.client.post(BASE + "/start")
     assert ControlOperationResponseSchema().validate(response.json) == {}
     engine.control.task.join(timeout=2)
+    response = engine.client.post(BASE + "/start")
+    assert response.status_code == 200
+    assert ControlOperationResponseSchema().validate(response.json) == {}
     response = engine.client.get(BASE + "/status")
     assert ControlResponseSchema().validate(response.json) == {}
     response = engine.client.get(BASE + "/info")

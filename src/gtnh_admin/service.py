@@ -52,11 +52,11 @@ def _now():
 class GTNHControl(ABC):
     @abstractmethod
     def start(self) -> dict:
-        """提交创建并运行任务；已有任务时返回该任务。"""
+        """同步确认状态后提交创建运行任务；已运行时直接返回。"""
 
     @abstractmethod
     def stop(self) -> dict:
-        """提交停止并移除任务；已有任务时返回该任务。"""
+        """同步确认状态后提交停止移除任务；已不存在时直接返回。"""
 
     @abstractmethod
     def status(self) -> dict:
@@ -128,27 +128,6 @@ class DockerGTNHControl(GTNHControl):
         finally:
             temporary.unlink(missing_ok=True)
 
-    def _operation_snapshot(self):
-        lock = self._lock()
-        try:
-            lock.acquire()
-        except portalocker.exceptions.AlreadyLocked:
-            return self._read_operation()
-        try:
-            operation = self._read_operation()
-            if operation and operation["status"] == "running":
-                # worker 已退出但记录未完成，不重新执行可能已经发出的写请求。
-                operation.update(
-                    status="interrupted",
-                    finished_at=_now(),
-                    error="ControlUncertain",
-                    message="执行进程已中断，请核对容器状态和日志",
-                )
-                self._write_operation(operation)
-            return operation
-        finally:
-            lock.release()
-
     @contextmanager
     def _client(self, *, write=False):
         engine = self.options["engine"]
@@ -211,8 +190,7 @@ class DockerGTNHControl(GTNHControl):
 
     def status(self):
         with self._client() as client:
-            state = self._state(self._container(client))
-        return state | {"operation": self._operation_snapshot()}
+            return self._state(self._container(client))
 
     def info(self):
         started = perf_counter()
@@ -256,13 +234,50 @@ class DockerGTNHControl(GTNHControl):
         try:
             lock.acquire()
         except portalocker.exceptions.AlreadyLocked:
+            operation = self._read_operation()
             return {
                 "accepted": False,
-                "operation": self._read_operation(),
+                "in_progress": True,
+                "operation": (
+                    operation
+                    if operation and operation["status"] == "running"
+                    else None
+                ),
                 "message": "已有启动/停止操作正在执行，请等待",
             }
+        handed_off = False
         try:
             previous = self._read_operation()
+            if previous and previous["status"] == "running":
+                # 已获得锁，残留 running 属于中断任务；只记录中断，不恢复执行。
+                previous.update(
+                    status="interrupted",
+                    finished_at=_now(),
+                    error="ControlUncertain",
+                    message="执行进程已中断，请核对容器状态和日志",
+                )
+                self._write_operation(previous)
+            if action in ("start", "stop"):
+                state = self.status()
+                if (
+                    previous
+                    and previous["unconfirmed_stop"]
+                    and state["state"] not in ("absent", "created", "exited")
+                ):
+                    raise ControlUncertain()
+                if (action == "start" and state["running"]) or (
+                    action == "stop" and state["state"] == "absent"
+                ):
+                    return {
+                        "accepted": False,
+                        "in_progress": False,
+                        "operation": None,
+                        "message": (
+                            "服务已经启动" if action == "start" else "服务已经停止"
+                        ),
+                    }
+                if action == "start" and state["state"] != "absent":
+                    raise ControlConflict()
             operation = {
                 "id": uuid4().hex,
                 "action": action,
@@ -271,16 +286,18 @@ class DockerGTNHControl(GTNHControl):
                 "finished_at": None,
                 "error": None,
                 "unconfirmed_stop": bool(previous and previous.get("unconfirmed_stop")),
-                "message": "操作已接受，请通过 status 查询",
+                "message": "操作已接受，请通过 status 查询服务状态",
             }
-            # 写盘成功后才派发任务；锁从提交一直持有到任务结束。
+            # 预检查只读；写盘成功后才派发写任务，锁持续持有到任务结束。
             self._write_operation(operation)
             self.task = gevent.spawn(self._run, action, operation, lock)
-        except BaseException:
-            lock.release()
-            raise
+            handed_off = True
+        finally:
+            if not handed_off:
+                lock.release()
         return {
             "accepted": True,
+            "in_progress": True,
             "operation": operation.copy(),
             "message": operation["message"],
         }

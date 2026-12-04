@@ -37,17 +37,16 @@ class OperationSchema(Schema):
     result = fields.Nested(ServerStateSchema)
 
 
-class ControlStatusSchema(ServerStateSchema):
-    operation = fields.Nested(OperationSchema, required=True, allow_none=True)
-
-
 class ControlResponseSchema(ApiResponseSchema):
-    data = fields.Nested(ControlStatusSchema, required=True)
+    data = fields.Nested(ServerStateSchema, required=True)
 
 
 class SubmissionSchema(Schema):
     accepted = fields.Boolean(
         required=True, metadata={"description": "是否创建了新任务"}
+    )
+    in_progress = fields.Boolean(
+        required=True, metadata={"description": "是否正在预检查或执行启停任务"}
     )
     operation = fields.Nested(OperationSchema, required=True, allow_none=True)
     message = fields.String(required=True)

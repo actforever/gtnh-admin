@@ -50,9 +50,16 @@ def disable_cache(result):
     return result
 
 
-def _control_response(schema, http=HTTPStatus.OK):
+def _control_response(schema, http=HTTPStatus.OK, *, allow_noop=False):
     def decorate(view):
         view = bp.response(http, schema, headers=TRACE_ID_HEADERS)(view)
+        if allow_noop:
+            view = bp.alt_response(
+                HTTPStatus.OK,
+                schema=schema,
+                description="服务已处于目标状态，无需创建任务",
+                headers=TRACE_ID_HEADERS,
+            )(view)
         for status in (400, 404, 409, 502, 504):
             view = bp.alt_response(
                 status, schema=ApiResponseSchema, headers=TRACE_ID_HEADERS
@@ -69,7 +76,7 @@ def _control():
 @bp.route("/gtnh/control/status", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlResponseSchema)
 def status():
-    """同步查询容器状态与最近任务快照，不等待启停任务。"""
+    """同步查询当前服务状态，不返回任务记录、不等待启停任务。"""
     return response.ok(_control().status())
 
 
@@ -82,20 +89,27 @@ def info():
 
 def _submit(action):
     result = getattr(_control(), action)()
-    return response.ok(result, message=result["message"]), HTTPStatus.ACCEPTED
+    http = HTTPStatus.ACCEPTED if result["in_progress"] else HTTPStatus.OK
+    return response.ok(result, message=result["message"]), http
 
 
 @bp.route("/gtnh/control/start", methods=["POST"], parameters=TRACE_PARAMETERS)
-@_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED)
+@_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
 def start():
-    """提交创建并运行容器的任务；已有操作时返回当前任务。"""
+    """同步检查服务状态，已运行时直接提示“服务已经启动”。
+
+    需要创建运行时提交后台任务；已有操作时提示等待。
+    """
     return _submit("start")
 
 
 @bp.route("/gtnh/control/stop", methods=["POST"], parameters=TRACE_PARAMETERS)
-@_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED)
+@_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
 def stop():
-    """提交停止并移除容器的任务，保留挂载目录与卷。"""
+    """同步检查服务状态，容器不存在时直接提示“服务已经停止”。
+
+    容器仍存在时提交停止并移除任务，保留挂载目录与卷。
+    """
     return _submit("stop")
 
 
