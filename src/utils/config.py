@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -97,6 +98,78 @@ def _volumes(values):
         targets.add(target)
 
 
+class _StrictBoolean(fields.Boolean):
+    def _deserialize(self, value, attr, data, **kwargs):
+        if not isinstance(value, bool):
+            raise ValidationError("须为布尔值")
+        return value
+
+
+class _ContainerUser(fields.String):
+    def _deserialize(self, value, attr, data, **kwargs):
+        if type(value) is int and value >= 0:
+            value = str(value)
+        return super()._deserialize(value, attr, data, **kwargs)
+
+
+class _MemorySize(fields.Field):
+    """容量在配置阶段归一为字节，避免 SDK 到创建时才报错。"""
+
+    def _deserialize(self, value, attr, data, **kwargs):
+        if type(value) is int:
+            size = value
+        elif isinstance(value, str):
+            match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(b|[kmg]b?)?", value, re.I)
+            if match is None:
+                raise ValidationError("须为字节整数或带 b/k/m/g 单位的容量")
+            unit = (match[2] or "b")[0].lower()
+            size = Decimal(match[1]) * 1024 ** "bkmg".index(unit)
+        else:
+            raise ValidationError("须为字节整数或容量字符串")
+        if size < 0 or size > 2**63 - 1 or size != int(size):
+            raise ValidationError("容量须为有效的非负整数字节数")
+        return int(size)
+
+
+def _working_dir(value):
+    if not value.startswith("/") or "\x00" in value:
+        raise ValidationError("working_dir 须为容器内绝对 POSIX 路径")
+
+
+def _ip_address(value):
+    try:
+        ipaddress.ip_address(value)
+    except ValueError as exc:
+        raise ValidationError("须为 IPv4 或 IPv6 地址") from exc
+
+
+def _extra_host(value):
+    if value != "host-gateway":
+        _ip_address(value)
+
+
+def _cpu_count(value):
+    nano_cpus = value * 1_000_000_000
+    if not 0 <= nano_cpus <= 2**63 - 1 or nano_cpus != int(nano_cpus):
+        raise ValidationError("cpus 须为非负数，最多九位小数且不超出 Docker 范围")
+
+
+def _restart(value):
+    match = re.fullmatch(r"(no|always|unless-stopped|on-failure)(?::([0-9]+))?", value)
+    if not match or (
+        match[2] is not None
+        and (
+            match[1] != "on-failure" or len(match[2]) > 10 or int(match[2]) > 2**31 - 1
+        )
+    ):
+        raise ValidationError("restart 须为 no/always/unless-stopped/on-failure[:次数]")
+
+
+def _label_key(value):
+    if not value.strip() or value.startswith("io.redstinger."):
+        raise ValidationError("标签名不能为空或使用 io.redstinger. 保留前缀")
+
+
 class _ContainerSchema(Schema):
     image = fields.String(required=True, validate=validate.Regexp(r"\A\S+\Z"))
     container_name = fields.String(
@@ -114,6 +187,43 @@ class _ContainerSchema(Schema):
         values=fields.String(),
         load_default=dict,
     )
+
+    working_dir = fields.String(allow_none=True, validate=_working_dir)
+    user = _ContainerUser(
+        allow_none=True, validate=validate.Regexp(r"\A[^\s:\x00]+(?::[^\s:\x00]+)?\Z")
+    )
+    hostname = fields.String(
+        allow_none=True, validate=validate.Regexp(r"\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\Z")
+    )
+    init = _StrictBoolean(allow_none=True)
+    tty = _StrictBoolean(allow_none=True)
+    stdin_open = _StrictBoolean(allow_none=True)
+    read_only = _StrictBoolean(allow_none=True)
+    mem_limit = _MemorySize(allow_none=True)
+    mem_reservation = _MemorySize(allow_none=True)
+    shm_size = _MemorySize(allow_none=True)
+    cpus = fields.Decimal(allow_none=True, validate=_cpu_count)
+    pids_limit = fields.Integer(
+        allow_none=True, strict=True, validate=validate.Range(min=-1, max=2**63 - 1)
+    )
+    dns = fields.List(fields.String(validate=_ip_address), allow_none=True)
+    extra_hosts = fields.Dict(
+        keys=fields.String(validate=validate.Regexp(r"\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\Z")),
+        values=fields.String(validate=_extra_host),
+        allow_none=True,
+    )
+    labels = fields.Dict(
+        keys=fields.String(validate=_label_key),
+        values=fields.String(),
+        allow_none=True,
+    )
+    restart = fields.String(allow_none=True, validate=_restart)
+
+    @validates_schema
+    def validate_memory(self, data, **kwargs):
+        limit, reservation = data.get("mem_limit"), data.get("mem_reservation")
+        if limit and reservation is not None and reservation > limit:
+            raise ValidationError("mem_reservation 不能超过 mem_limit")
 
     @validates_schema
     def validate_network(self, data, **kwargs):
@@ -216,14 +326,18 @@ def _mapping(parent, key, path):
     return value
 
 
-def _override(settings, fields_, prefix, *, integers=(), structured=()):
+def _override(settings, fields_, prefix, *, integers=(), structured=(), booleans=()):
     for field in fields_:
         name = f"{prefix}_{field.upper()}"
         if name not in os.environ:
             continue
         value = os.environ[name]
         try:
-            if field in integers:
+            if field in booleans:
+                if value.lower() not in ("true", "false"):
+                    raise ValueError
+                value = value.lower() == "true"
+            elif field in integers:
                 value = int(value, 10)
             elif field in structured:
                 value = json.loads(value)
@@ -246,13 +360,54 @@ def _load_control(settings):
         engine, ("url", "cert_dir", "timeout"), prefix + "ENGINE", integers=("timeout",)
     )
     _override(
-        container, ("image", "container_name", "network_mode"), prefix + "CONTAINER"
+        container,
+        (
+            "image",
+            "container_name",
+            "network_mode",
+            "working_dir",
+            "user",
+            "hostname",
+            "mem_limit",
+            "mem_reservation",
+            "shm_size",
+            "restart",
+            "cpus",
+        ),
+        prefix + "CONTAINER",
     )
     _override(
         container,
-        ("command", "entrypoint", "ports", "volumes", "environment"),
+        (
+            "command",
+            "entrypoint",
+            "ports",
+            "volumes",
+            "environment",
+            "dns",
+            "extra_hosts",
+            "labels",
+        ),
         prefix + "CONTAINER",
-        structured=("command", "entrypoint", "ports", "volumes", "environment"),
+        structured=(
+            "command",
+            "entrypoint",
+            "ports",
+            "volumes",
+            "environment",
+            "dns",
+            "extra_hosts",
+            "labels",
+        ),
+    )
+    _override(
+        container,
+        ("init", "tty", "stdin_open", "read_only"),
+        prefix + "CONTAINER",
+        booleans=("init", "tty", "stdin_open", "read_only"),
+    )
+    _override(
+        container, ("pids_limit",), prefix + "CONTAINER", integers=("pids_limit",)
     )
     return _ControlSchema().load(settings)
 

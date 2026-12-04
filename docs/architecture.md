@@ -26,7 +26,7 @@ rcon.timeout 限制整次连接、认证、命令操作；socket 超时使用同
 
 ## GTNH 生命周期
 
-gtnh_admin/api.py 和 service.py 为扁平结构，GTNHControl 定义 start、stop、restart、status、info。当前仅支持 Docker，配置 type 校验为 docker。
+gtnh_admin/api.py 和 service.py 为扁平结构，GTNHControl 定义 start、stop、restart、status、info。当前仅支持 Docker，配置 type 校验为 docker。container 按明确字段白名单校验，支持工作目录、运行用户、资源限制、DNS/主机映射、标签和重启策略等常用项；cpus 和 restart 转为 SDK 参数，归属标签始终由控制器持有。可选 null 不覆盖镜像或 Engine 默认值。
 
 POST start/stop/restart 先取得 runtime/gtnh/operation.lock 的非阻塞跨进程锁，持久化 operation.json，再派发 gevent greenlet，立即返回 HTTP 202、accepted 和 operation。锁从提交到后台结束始终持有；其他 worker 的并发写请求返回同一任务与“请等待”，accepted=false，不再派发。业务成功码 0 表示接受请求，不代表启停已完成。
 

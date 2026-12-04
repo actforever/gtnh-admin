@@ -366,9 +366,34 @@ class DockerGTNHControl(GTNHControl):
             "ports": port_bindings(options["ports"]),
             "volumes": options["volumes"],
             "environment": options["environment"],
-            "labels": {_OWNER_LABEL: self.owner},
+            "labels": (options.get("labels") or {}) | {_OWNER_LABEL: self.owner},
             "auto_remove": False,
         }
+        for key in (
+            "working_dir",
+            "user",
+            "hostname",
+            "init",
+            "tty",
+            "stdin_open",
+            "read_only",
+            "mem_limit",
+            "mem_reservation",
+            "shm_size",
+            "pids_limit",
+            "dns",
+            "extra_hosts",
+        ):
+            if options.get(key) is not None:
+                result[key] = options[key]
+        if options.get("cpus") is not None:
+            result["nano_cpus"] = int(options["cpus"] * 1_000_000_000)
+        if options.get("restart") is not None:
+            name, _, retries = options["restart"].partition(":")
+            result["restart_policy"] = {
+                "Name": name,
+                "MaximumRetryCount": int(retries or 0),
+            }
         # Compose 指定 entrypoint 后不再沿用镜像 CMD。
         if options["entrypoint"] is not None and options["command"] is None:
             result["command"] = []
@@ -379,7 +404,7 @@ class DockerGTNHControl(GTNHControl):
         signal = container.attrs["Config"].get("StopSignal") or "SIGTERM"
         state = container.attrs["State"]
         if (
-            container.status not in ("running", "created", "exited")
+            container.status not in ("running", "restarting", "created", "exited")
             or signal not in ("SIGTERM", "SIGINT", "15", "2")
             or container.attrs["HostConfig"].get("AutoRemove")
             or (
@@ -390,7 +415,7 @@ class DockerGTNHControl(GTNHControl):
             raise ControlConflict()
 
     def _stop(self, container, client):
-        if container.status == "running":
+        if container.status in ("running", "restarting"):
             # 不在等待超时后强杀；客户端超时不会撤销 Engine 已接收的停止。
             container.stop(timeout=-1)
             container.reload()

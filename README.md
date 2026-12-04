@@ -167,6 +167,8 @@ docker run --rm -p 8000:8000 redstinger:local
 
 gtnh.enabled 统一控制模块初始化和全部控制接口；启用后使用 gtnh.control.driver 对象选择驱动和启动配置。Docker 使用 Engine 已有镜像，参数采用受限 Compose 风格，参见 [配置示例](config.example.yaml)。
 
+container 支持 working_dir、user、hostname、init、tty、stdin_open、read_only、内存/CPU/PID 限制、dns、extra_hosts、labels 和 restart；对应字段与环境变量见 [容器配置说明](docs/configuration.md#生命周期驱动)。例如在 gtnh.control.driver.config.container 下设置 working_dir: /server。修改启动参数后需要重建容器才生效。
+
 | 方法与路径 | 行为 |
 | --- | --- |
 | GET /api/v1/gtnh/control/status | 同步查询容器状态及最近任务快照 |

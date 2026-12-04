@@ -57,6 +57,38 @@ gtnh:
           volumes: []
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_ENVIRONMENT：容器内环境变量。
           environment: {}
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_WORKING_DIR：容器内工作目录，null 继承镜像。
+          working_dir: null
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_USER：用户名、UID 或 user:group。
+          user: null
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_HOSTNAME：容器主机名。
+          hostname: null
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_INIT：启用转发信号和回收子进程的 init。
+          init: null
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_TTY：分配伪终端。
+          tty: null
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_STDIN_OPEN：保持标准输入打开。
+          stdin_open: null
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_READ_ONLY：将容器根文件系统设为只读。
+          read_only: null
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_MEM_LIMIT：内存上限，如 8g。
+          mem_limit: null
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_MEM_RESERVATION：内存软限制，如 4g。
+          mem_reservation: null
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_SHM_SIZE：共享内存大小，如 64m。
+          shm_size: null
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_CPUS：CPU 配额，如 2.5，0 不限制。
+          cpus: null
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PIDS_LIMIT：进程数上限，-1 不限制。
+          pids_limit: null
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_DNS：DNS 服务器 IP 列表。
+          dns: []
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_EXTRA_HOSTS：主机名到 IP 或 host-gateway 的映射。
+          extra_hosts: {}
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_LABELS：自定义标签，io.redstinger. 前缀保留。
+          labels: {}
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_RESTART：容器自动重启策略，如 unless-stopped。
+          restart: "no"
 
 health_check:
   # HEALTH_CHECK_ENABLED：开启健康检查模块。

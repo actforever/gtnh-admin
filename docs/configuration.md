@@ -65,12 +65,39 @@ container 的环境变量统一使用前缀 GTNH_CONTROL_DRIVER_CONFIG_CONTAINER
 | ports | PORTS | 字符串数组，支持 HOST:CONTAINER 或 IPv4:HOST:CONTAINER[/tcp|udp] |
 | volumes | VOLUMES | 字符串数组，支持 SOURCE:/TARGET[:ro|rw] |
 | environment | ENVIRONMENT | 字符串键值映射，默认 {} |
+| working_dir | WORKING_DIR | 容器内绝对 POSIX 路径，如 /server；省略或 null 继承镜像 |
+| user | USER | 用户名、UID 或 user:group，如 "1000:1000"；YAML 也支持非负整数 UID |
+| hostname | HOSTNAME | 容器主机名 |
+| init | INIT | 是否使用转发信号和回收子进程的 init |
+| tty | TTY | 是否分配伪终端 |
+| stdin_open | STDIN_OPEN | 是否保持标准输入打开 |
+| read_only | READ_ONLY | 是否将根文件系统设为只读，挂载目录权限独立配置 |
+| mem_limit | MEM_LIMIT | 内存上限，字节整数或容量字符串，如 8g；0 不设上限 |
+| mem_reservation | MEM_RESERVATION | 内存软限制，如 4g；不能超过非零 mem_limit |
+| shm_size | SHM_SIZE | /dev/shm 容量，如 64m |
+| cpus | CPUS | CPU 配额，如 2.5；0 不限制，最多九位小数 |
+| pids_limit | PIDS_LIMIT | 进程数上限，-1 不限制，0 使用 Engine 默认值 |
+| dns | DNS | DNS 服务器 IPv4/IPv6 字符串数组 |
+| extra_hosts | EXTRA_HOSTS | 主机名到 IPv4/IPv6 或 host-gateway 的字符串映射 |
+| labels | LABELS | 自定义字符串标签映射，禁止使用 io.redstinger. 保留前缀 |
+| restart | RESTART | "no"、always、unless-stopped、on-failure 或 on-failure:3 |
 
-这是受限的 Compose 风格配置，**不是完整 Compose 文件**。未知键直接报错，不支持任意 Docker flags、privileged、auto_remove、restart、端口范围、匿名卷、相对源路径或变量插值。host/none 网络不能同时配置 ports；host 网络应设置 ports: []。volumes 的源为 Engine 主机的绝对 POSIX 路径或具名卷，不是 redstinger 容器内的路径；目标必须为唯一的绝对路径。世界、配置和需要保留的文件必须正确挂载，否则 stop 删除容器时会丢弃可写层。
+这些可选字段省略或设为 null 时不覆盖镜像/Engine 默认值；列表和映射也可使用 [] / {}。YAML 中 init/tty/stdin_open/read_only 只接受布尔值，环境变量只接受大小写不敏感的 true/false。restart 的 "no" 在 YAML 中须加引号，避免被解析为布尔值。
 
-环境变量中的 ENTRYPOINT、COMMAND、PORTS、VOLUMES、ENVIRONMENT 使用 JSON，其他字段为普通字符串。例如：
+容量单位接受 b、k/kb、m/mb、g/gb，大小写不敏感，以 1024 换算，支持如 1.5g；无单位整数按字节处理，最终必须为非负整数字节数。资源限制影响容器内进程，JVM 堆和原生内存总量应留在 mem_limit 范围内。
+
+字段保持 Compose 命名：cpus 转为 Docker 的 NanoCpus，restart 转为 RestartPolicy，working_dir 等字段透传给 [Docker SDK 容器创建接口](https://docker-py.readthedocs.io/en/stable/containers.html)。自定义 labels 与控制器归属标签合并，不能覆盖归属标识。
+
+这是受限的 Compose 风格配置，**不是完整 Compose 文件**。未知键直接报错，不支持任意 Docker flags、privileged、auto_remove、端口范围、匿名卷、相对源路径或变量插值。host/none 网络不能同时配置 ports；host 网络应设置 ports: []。volumes 的源为 Engine 主机的绝对 POSIX 路径或具名卷，不是 redstinger 容器内的路径；目标必须为唯一的绝对路径。世界、配置和需要保留的文件必须正确挂载，否则 stop 删除容器时会丢弃可写层。
+
+环境变量中的 ENTRYPOINT、COMMAND、PORTS、VOLUMES、ENVIRONMENT、DNS、EXTRA_HOSTS、LABELS 使用 JSON；布尔值用 true/false，其他字段使用普通字符串或数值文本。例如：
 
 ~~~sh
+export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_WORKING_DIR=/server
+export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_USER=1000:1000
+export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_MEM_LIMIT=8g
+export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_CPUS=2.5
+export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_RESTART=unless-stopped
 export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_NETWORK_MODE=host
 export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PORTS='[]'
 export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_COMMAND='["java","-jar","server.jar"]'
@@ -79,6 +106,10 @@ export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_ENVIRONMENT='{"EULA":"true"}'
 ~~~
 
 command/entrypoint 为 null 时继承默认行为；提供 entrypoint 而 command 为 null 时清空镜像 CMD，遵循 Compose 语义。复杂参数建议使用数组。
+
+restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)，不是 redstinger 对失败 API 操作的自动重试；POST stop 仍会先停止再删除容器。处于 restarting 的容器也会先停止，异常退出/OOM 等检查仍执行。
+
+参数仅在创建容器时应用；修改后重启 redstinger，再通过 POST restart 重建已有容器才会生效。start 对已经运行的容器保持幂等，不原地修改它的参数。
 
 ## 旧配置迁移
 

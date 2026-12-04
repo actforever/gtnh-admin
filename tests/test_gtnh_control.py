@@ -583,3 +583,193 @@ def test_removed_control_switch_is_rejected_in_enabled_module(config_file):
     config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
     with pytest.raises(ConfigError, match="enabled"):
         load_config()
+
+
+def test_common_container_options_from_yaml_reach_engine(engine, config_file):
+    document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    document["gtnh"]["control"]["driver"]["config"]["container"].update(
+        working_dir="/server",
+        user=1000,
+        hostname="gtnh",
+        init=True,
+        tty=True,
+        stdin_open=True,
+        read_only=True,
+        mem_limit="8g",
+        mem_reservation="4g",
+        shm_size="128m",
+        cpus=2.5,
+        pids_limit=512,
+        dns=["1.1.1.1", "2001:4860:4860::8888"],
+        extra_hosts={"host.docker.internal": "host-gateway", "nas": "192.0.2.10"},
+        labels={"app": "gtnh"},
+        restart="unless-stopped",
+    )
+    config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
+    engine.app = create_app()
+    engine.client = engine.app.test_client()
+    engine.control = engine.app.extensions["gtnh_control"]
+    assert finish(engine, "start")["status"] == "succeeded"
+    body = engine.created_body
+    assert body["WorkingDir"] == "/server"
+    assert body["User"] == "1000"
+    assert body["Hostname"] == "gtnh"
+    assert body["Tty"] is True and body["OpenStdin"] is True
+    assert body["Labels"] == {"app": "gtnh", service._OWNER_LABEL: engine.control.owner}
+    host = body["HostConfig"]
+    assert host["Init"] is True and host["ReadonlyRootfs"] is True
+    assert host["Memory"] == 8 * 1024**3
+    assert host["MemoryReservation"] == 4 * 1024**3
+    assert host["ShmSize"] == 128 * 1024**2
+    assert host["NanoCpus"] == 2_500_000_000 and host["PidsLimit"] == 512
+    assert host["Dns"] == ["1.1.1.1", "2001:4860:4860::8888"]
+    assert set(host["ExtraHosts"]) == {
+        "host.docker.internal:host-gateway",
+        "nas:192.0.2.10",
+    }
+    assert host["RestartPolicy"] == {"Name": "unless-stopped", "MaximumRetryCount": 0}
+    assert finish(engine, "stop")["status"] == "succeeded"
+
+
+@pytest.mark.parametrize(
+    ("value", "policy", "retries"),
+    [
+        ("no", "no", 0),
+        ("always", "always", 0),
+        ("unless-stopped", "unless-stopped", 0),
+        ("on-failure", "on-failure", 0),
+        ("on-failure:3", "on-failure", 3),
+    ],
+)
+def test_restart_policy_translates_to_engine(
+    engine, monkeypatch, value, policy, retries
+):
+    monkeypatch.setenv(PREFIX + "CONTAINER_RESTART", value)
+    engine.control.options = load_config()["gtnh"]["control"]["driver"]["config"]
+    assert finish(engine, "start")["status"] == "succeeded"
+    assert engine.created_body["HostConfig"]["RestartPolicy"] == {
+        "Name": policy,
+        "MaximumRetryCount": retries,
+    }
+
+
+def test_stop_can_stop_a_container_in_restart_loop(engine):
+    existing(engine, status="restarting")
+    assert finish(engine, "stop")["status"] == "succeeded"
+    assert writes(engine) == [
+        ("POST", f"/containers/{engine.id}/stop"),
+        ("DELETE", f"/containers/{engine.id}"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected"),
+    [
+        ("working_dir", "/opt/gtnh", "/opt/gtnh"),
+        ("user", "1000:1000", "1000:1000"),
+        ("hostname", "gtnh", "gtnh"),
+        ("init", "TRUE", True),
+        ("tty", "false", False),
+        ("stdin_open", "true", True),
+        ("read_only", "false", False),
+        ("mem_limit", "8GB", 8 * 1024**3),
+        ("mem_reservation", "512mb", 512 * 1024**2),
+        ("shm_size", "1.5m", 1572864),
+        ("cpus", "2.5", 2.5),
+        ("pids_limit", "-1", -1),
+        ("dns", '["1.1.1.1"]', ["1.1.1.1"]),
+        ("extra_hosts", '{"nas":"192.0.2.10"}', {"nas": "192.0.2.10"}),
+        ("labels", '{"app":"gtnh"}', {"app": "gtnh"}),
+        ("restart", "on-failure:5", "on-failure:5"),
+    ],
+)
+def test_common_option_environment_overrides_yaml(
+    config_file, monkeypatch, field, value, expected
+):
+    document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    document["gtnh"]["control"]["driver"]["config"]["container"][field] = {
+        "invalid": True
+    }
+    config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
+    monkeypatch.setenv(PREFIX + "CONTAINER_" + field.upper(), value)
+    container = load_config()["gtnh"]["control"]["driver"]["config"]["container"]
+    assert container[field] == expected
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("working_dir", "server"),
+        ("working_dir", "/server\u0000"),
+        ("user", True),
+        ("user", -1),
+        ("hostname", "bad hostname"),
+        ("init", "false"),
+        ("tty", 1),
+        ("stdin_open", "off"),
+        ("read_only", 0),
+        ("mem_limit", True),
+        ("mem_limit", -1),
+        ("mem_limit", 1.5),
+        ("mem_limit", "8GiB"),
+        ("mem_limit", "bad"),
+        ("mem_limit", 2**64),
+        ("mem_reservation", -1),
+        ("shm_size", "0.1b"),
+        ("cpus", True),
+        ("cpus", -1),
+        ("cpus", "nan"),
+        ("cpus", "inf"),
+        ("cpus", "0.0000000001"),
+        ("cpus", "10000000000"),
+        ("pids_limit", True),
+        ("pids_limit", -2),
+        ("pids_limit", 1.5),
+        ("dns", "1.1.1.1"),
+        ("dns", ["dns.example"]),
+        ("extra_hosts", {"nas": "invalid"}),
+        ("extra_hosts", {"bad host": "127.0.0.1"}),
+        ("labels", {"io.redstinger.gtnh-control.owner": "foreign"}),
+        ("labels", {"app": True}),
+        ("restart", False),
+        ("restart", "always:3"),
+        ("restart", "on-failure:-1"),
+        ("restart", "on-failure:2147483648"),
+        ("restart", "on-failure:3\n"),
+        ("privileged", True),
+        ("auto_remove", True),
+        ("restart_policy", {"Name": "always"}),
+    ],
+)
+def test_invalid_common_container_option_fails_at_config_load(
+    config_file, field, value
+):
+    document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    document["gtnh"]["control"]["driver"]["config"]["container"][field] = value
+    config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config()
+
+
+def test_memory_reservation_cannot_exceed_limit(config_file):
+    document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    document["gtnh"]["control"]["driver"]["config"]["container"].update(
+        mem_limit="1g", mem_reservation="2g"
+    )
+    config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
+    with pytest.raises(ConfigError, match="mem_reservation"):
+        load_config()
+
+
+@pytest.mark.parametrize("value", ["1", " false", "", "null"])
+def test_invalid_container_boolean_environment_is_not_coerced(monkeypatch, value):
+    monkeypatch.setenv(PREFIX + "CONTAINER_INIT", value)
+    with pytest.raises(ConfigError):
+        load_config()
+
+
+def test_new_fields_are_skipped_when_gtnh_is_disabled(monkeypatch):
+    monkeypatch.setenv("GTNH_ENABLED", "false")
+    monkeypatch.setenv(PREFIX + "CONTAINER_CPUS", "invalid")
+    monkeypatch.setenv(PREFIX + "CONTAINER_INIT", "1")
+    assert load_config()["gtnh"] == {"enabled": False}
