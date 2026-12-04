@@ -73,7 +73,7 @@ Co-authored-by: Codex <codex@openai.com>
 
 - 文档开关为嵌套配置 `app.docs.enabled`，环境变量为 `APP_DOCS_ENABLED`，默认开启；关闭时同时停用 Swagger UI 和 OpenAPI JSON，业务接口和健康探针不受影响，修改后需重启。
 - 业务 Blueprint 在应用工厂统一添加 `/api/v1` 前缀，健康检查为 `/api/v1/health`，OpenAPI 为 `/api/v1/openapi.json`，Swagger UI 独立使用根路径 `/docs`；界面由现有 Schema 与 Blueprint 自动生成，端点 docstring 提供摘要；变更路径时同步健康探针、文档和测试。
-- RCON 接口集中在 `/api/v1/gtnh/rcon`：`GET /status` 只连接登录，`GET /list` 查询在线玩家，`GET /whitelist` 与 `GET /whitelist/list` 查询同一白名单，`GET /whitelist/add`、`GET /whitelist/remove` 以 `player_name` 参数增删。旧 `/api/v1/gtnh/players` 不保留。
+- `gtnh_admin/api/cron_api.py` 定义 RCON 接口，路径集中在 `/api/v1/gtnh/rcon`：`GET /status` 只连接登录，`GET /list` 查询在线玩家，`GET /whitelist` 与 `GET /whitelist/list` 查询同一白名单，`GET /whitelist/add`、`GET /whitelist/remove` 以 `player_name` 参数增删。旧 `/api/v1/gtnh/players` 不保留。
 - Service 位于 `gtnh_admin/service/rcon_service.py`，复用同步 mctools 和连接逻辑，由 gevent patch 后的 socket 在等待时让出 greenlet；每个请求独立连接并关闭，只执行固定命令，不接受调用者指定目标、凭据或命令，所有操作都不自动重试。
 - `gtnh.rcon_timeout` 为整次连接、认证、命令操作共用的总秒数，同值也传给 socket 超时；不能退化为每次读取重新计时。连接、登录或读取超时为业务码 1004 / HTTP 504；写命令发送后的超时必须按结果未知返回 1007 / HTTP 502。
 - 按用户要求，白名单写操作使用 GET；明确拒绝写端点 HEAD，返回 405 且不发送命令。全部 RCON 响应必须带 `Cache-Control: no-store`。HTTP 参数和 Service 都校验玩家名为 1 至 16 个英文字母、数字或下划线，拒绝未知查询参数。
@@ -84,7 +84,7 @@ Co-authored-by: Codex <codex@openai.com>
 
 ## GTNH 生命周期
 
-- `gtnh.control.enabled` 是默认关闭的子开关。仅当父子开关都开启时加载 `control_api.py` 和驱动，不在应用启动时连接 Engine。
+- `gtnh.control.enabled` 是默认关闭的子开关。仅当父子开关都开启时加载 `gtnh_admin/api/control_api.py` 和驱动，不在应用启动时连接 Engine。
 - `GET /api/v1/gtnh/status` 和同级 POST `start`、`stop`、`restart` 不接受外部参数。目标只能来自配置，不允许任意命令、容器创建、删除或强杀。
 - 新驱动实现 `GTNHControl` 的三个抽象方法，沿用重启模板、写入互斥和操作总时限。写后未确认返回 1105，不自动重试，未确认停止不得启动。
 - Docker 使用显式 Unix socket 或双向 TLS、准确容器名和同一次操作内固定的 ID。停止传 `timeout=-1`，客户端超时不取消 Engine 操作。容器运行不等于游戏就绪。

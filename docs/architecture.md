@@ -8,7 +8,7 @@
 
 本地 `uv run python src/app.py` 在导入 Flask 和网络依赖前 patch，再启动 `gevent.pywsgi.WSGIServer`。Linux/NAS 继续通过镜像内 Gunicorn 启动，由 gevent worker 先 patch 再加载应用；配置固定为 `worker_class="gevent"`、`workers=2`、`worker_connections=64`、`preload_app=False`。不能开启 `--preload` 或覆盖成 sync worker，以免改变初始化顺序或失去协作能力。
 
-请求依次进入 `api.py` Controller、`service.py` 业务层以及有持久化需求时的 `model.py` 实体层。每个模块通过 `schemas.py` 声明接口模型。健康检查无请求体、数据库和业务异常，因此没有无意义的参数 Schema、数据库实体或异常类；后续服务产生业务异常时，在该模块 Controller 捕获并映射响应。
+请求依次进入 `api` 控制层、`service` 业务层以及有持久化需求时的 `model.py` 实体层。每个模块通过 `schemas.py` 声明接口模型。健康检查无请求体、数据库和业务异常，因此没有无意义的参数 Schema、数据库实体或异常类；后续服务产生业务异常时，在该模块 Controller 捕获并映射响应。
 
 共享响应正文仅包含业务码、消息、对象或空值数据。追踪标识使用 `X-Trace-ID` 请求/响应头：复用格式有效的上游值，缺失或无效时生成 UUID，并在请求自身的 environ 中缓存；复用应用上下文也不会串用请求 ID。格式为 1 至 128 个 ASCII 字符，首字符为字母或数字，其余允许字母、数字、点、下划线和连字符。追踪头不能用于身份、权限或幂等判断。
 
@@ -20,7 +20,7 @@ Flask-Smorest 默认 HTTP 错误处理器由应用统一处理器覆盖，保持
 
 `GET /api/v1/openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构；`GET /docs` 使用 Flask-Smorest 内置 Swagger UI 展示该文档，按 Blueprint 分组，支持查看参数、响应模型和在线调用，无需新增 Python 依赖或自建前端。`app.docs.enabled` 默认开启，关闭时应用工厂不注册 Swagger UI 和 OpenAPI 路由，两个文档地址均返回 404，已启用的业务 Blueprint 仍正常注册。业务接口统一使用 `/api/v1`，Swagger UI 页面独立使用根路径 `/docs`；`GET /api/v1/health` 报告进程存活，GTNH RCON 接口位于 `/api/v1/gtnh/rcon`。旧的无版本地址及 `/api/v1/gtnh/players` 不再保留。当前 HTTP 接口按用户要求公开，后续统一实现鉴权。
 
-GTNH Controller 调用 `gtnh_admin/service/rcon_service.py`，后者接收应用启动时加载的 `gtnh` 配置，复用连接与登录代码，使用 mctools 1.4.1 为每次请求创建独立连接并在结束时关闭，不共享长连接。`/status` 仅检测连接与登录，成功返回 `connected`、`authenticated` 和非负的 `elapsed_ms`，不发送游戏命令；`/list` 执行固定 `list`；`/whitelist` 与 `/whitelist/list` 执行相同的 `whitelist list`。当前不使用数据库。
+RCON 控制器 `gtnh_admin/api/cron_api.py` 调用 `gtnh_admin/service/rcon_service.py`，后者接收应用启动时加载的 `gtnh` 配置，复用连接与登录代码，使用 mctools 1.4.1 为每次请求创建独立连接并在结束时关闭，不共享长连接。`/status` 仅检测连接与登录，成功返回 `connected`、`authenticated` 和非负的 `elapsed_ms`，不发送游戏命令；`/list` 执行固定 `list`；`/whitelist` 与 `/whitelist/list` 执行相同的 `whitelist list`。当前不使用数据库。
 
 `gtnh.rcon_timeout` 对一次 RCON 连接、认证和命令操作设置共同的总时限，socket 仍使用同值作为自身超时；收到部分数据不会重新获得完整的操作预算。超时会关闭本次连接，读取或登录阶段返回业务码 1004 / HTTP 504，写命令发送后返回结果未知的 1007 / HTTP 502。计时范围是 RCON 操作，不保证 HTTP 排队、应用处理及网络传输的总耗时；总时限依赖 gevent 的协作调度。
 
@@ -32,7 +32,7 @@ Service 解析原版英文旧格式和新版格式，兼容颜色码、换行、
 
 GTNH 性能接口未来放在 `/api/v1/gtnh` 下，不属于 RCON 连接状态检查。存档和文件备份尚未实现。
 
-生命周期使用独立的 `gtnh_control` Blueprint，随 `gtnh.control.enabled` 按需加载。`control_api.py` 映射 HTTP 方法、响应和业务异常。`service/control_service.py` 根据配置选择驱动。抽象类 `GTNHControl` 定义 `start`、`stop`、`status`，并以 `restart` 模板组合前两步。驱动确认目标状态后才返回，失败抛出异常。新增驱动须同步扩展配置校验和驱动映射。
+生命周期使用独立的 `gtnh_control` Blueprint，随 `gtnh.control.enabled` 按需加载。`gtnh_admin/api/control_api.py` 映射 HTTP 方法、响应和业务异常。`service/control_service.py` 根据配置选择驱动。抽象类 `GTNHControl` 定义 `start`、`stop`、`status`，并以 `restart` 模板组合前两步。驱动确认目标状态后才返回，失败抛出异常。新增驱动须同步扩展配置校验和驱动映射。
 
 `DockerGTNHControl` 每次请求建立 SDK 会话，按准确容器名查询，按 ID 修改和复查。gevent 总时限覆盖一次完整操作，包括重启的两步。启停使用临时目录中的非阻塞文件锁，将同一后端实例内的 Gunicorn worker 串行化。状态查询不拿锁。锁在请求结束时释放，不协调外部 Docker 客户端、其他部署实例或超时后仍在执行的 Engine 操作。
 

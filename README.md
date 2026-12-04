@@ -37,8 +37,9 @@ redstinger/
 │   │   ├── service.py            # Service：业务逻辑与业务异常
 │   │   └── model.py              # Model：数据库实体；当前无实体
 │   ├── gtnh_admin/
-│   │   ├── api.py                # RCON 查询与白名单接口
-│   │   ├── control_api.py        # 生命周期接口
+│   │   ├── api/
+│   │   │   ├── cron_api.py       # RCON 查询与白名单接口
+│   │   │   └── control_api.py    # 生命周期接口
 │   │   ├── schemas.py            # GTNH 参数与响应模型
 │   │   ├── model.py              # 暂无数据库实体
 │   │   └── service/

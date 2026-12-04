@@ -133,7 +133,12 @@ def test_local_entry_patches_before_imports_and_serves_configured_address(
     original_import = builtins.__import__
 
     def checked_import(name, *args, **kwargs):
-        if name in {"flask", "flask_smorest", "gtnh_admin.api", "gevent.pywsgi"}:
+        if name in {
+            "flask",
+            "flask_smorest",
+            "gtnh_admin.api.cron_api",
+            "gevent.pywsgi",
+        }:
             assert events == ["patch"]
         return original_import(name, *args, **kwargs)
 
