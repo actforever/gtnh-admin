@@ -17,7 +17,7 @@ uv run ruff format --check .
 - 并发：隔离 Python 子进程先 gevent patch，再启动回环 HTTP/RCON 假服务，覆盖 gevent WSGIServer 与 Werkzeug threaded 服务。验证慢请求期间健康响应、总时限不被分段数据重置、写入后超时未知、trace 不串用，不污染 pytest 主进程。
 - Docker 控制：Flask + 真实 Docker SDK，只有 HTTP 传输被替换。验证已有镜像检查、创建参数、host 网络、启动、停止后删除、重启改变 ID、保留卷、不拉取；检查真实 SDK 发出的 stop 请求不带 t 参数，沿用容器/Engine 宽限期；同名已有容器直接管理、新控制器清理上次启动的容器；非零退出码/OOM 不阻止已退出容器清理，created/exited 不校验停止配置。运行中不安全信号/不支持状态、镜像缺失、创建失败、停止超时仍不删除或继续启动。
 - 容器参数：使用 YAML 加载并检查 SDK 实际创建请求的 WorkingDir/User/Hostname、布尔选项、资源限制、DNS/ExtraHosts、标签与 RestartPolicy；验证所有新增字段的环境覆盖、严格类型、单位换算、自定义标签透传及 restarting 容器停止。
-- 后台任务：派发前查询实况，无需执行返回 200；检查失败或派发异常不写 Engine。覆盖同 worker/跨 worker 重复启停独立提交、后台再次检查名称、已退出容器清理、超时后显式调用重新查状态；旧任务和 owner 文件即使损坏也不影响请求，旧 operation.lock 被其他进程持有也不阻止启停。
+- 后台任务：派发前查询实况，无需执行返回 200；检查失败或派发异常不写 Engine。覆盖同 worker/跨 worker 重复启停独立提交、后台执行前再次检查名称、已退出容器清理、超时后显式调用重新查状态；验证 stop 后紧接 remove，start/remove 后不追加状态查询，后台不生成状态快照，Engine 拒绝删除时不继续重启；旧任务和 owner 文件即使损坏也不影响请求，旧 operation.lock 被其他进程持有也不阻止启停。
 - 容器名称：配置可省略/null/空字符串，环境优先；验证首次生成使用独立名称锁、跨进程一致、已有名称不等待锁、重启复用、配置覆盖后恢复备用名、无效持久名称拒绝，以及创建/查询实际使用解析后的名称。
 - 文档与路由：GTNH control 的 GET 查询/POST 写，独立 RCON 路径及 POST 白名单写，旧路径 404，GET/HEAD 写路径 405，OPTIONS 不执行写操作；运行时数据对照 Marshmallow Schema。
 - 部署配置：Gunicorn gevent/2 worker/64 连接/preload_app=False，健康探针跟随监听配置；Werkzeug 入口在不同工作目录下读取相同应用配置，保持 gevent patch 且不启用调试器/重载。镜像提供非 root 可写 runtime，不把本地 runtime 打包。

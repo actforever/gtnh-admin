@@ -48,6 +48,7 @@ def engine(monkeypatch):
         image_missing=False,
         version="1.45",
         ignore_stop=False,
+        start_state="running",
         auto_remove=False,
         name="redstinger-gtnh",
         lookup_name="redstinger-gtnh",
@@ -123,7 +124,7 @@ def engine(monkeypatch):
                 }
         elif path == f"/containers/{state.id}/start":
             assert request.method == "POST"
-            state.status = "running"
+            state.status = state.start_state
             result.status_code = 204
         elif path == f"/containers/{state.id}/stop":
             assert request.method == "POST"
@@ -137,8 +138,12 @@ def engine(monkeypatch):
                 value[0].lower() in ("false", "0")
                 for value in parse_qs(url.query).values()
             )
-            state.exists = False
-            result.status_code = 204
+            if state.status == "running":
+                result.status_code = 409
+                payload = {"message": "Cannot remove a running container"}
+            else:
+                state.exists = False
+                result.status_code = 204
         else:
             raise AssertionError((request.method, path))
         result._content = json.dumps(payload).encode()
@@ -246,6 +251,38 @@ def test_restart_removes_old_container_before_creating_new_one(engine):
         ("POST", "/containers/create"),
         ("POST", f"/containers/{engine.id}/start"),
     ]
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
+def test_operations_do_not_query_state_after_commands(engine, action):
+    if action != "start":
+        existing(engine)
+    assert finish(engine, action) == {"status": "succeeded"}
+    for index, (method, path, _) in enumerate(engine.calls):
+        if method == "POST" and path.endswith("/stop"):
+            assert engine.calls[index + 1][:2] == ("DELETE", path.removesuffix("/stop"))
+    method, path, _ = engine.calls[-1]
+    if action == "stop":
+        assert (method, path) == ("DELETE", f"/containers/{engine.id}")
+    else:
+        assert (method, path) == ("POST", f"/containers/{engine.id}/start")
+
+
+def test_start_result_is_not_a_running_state_snapshot(engine):
+    engine.start_state = "exited"
+    assert finish(engine, "start") == {"status": "succeeded"}
+    assert engine.client.get(BASE + "/status").json["data"]["state"] == "exited"
+
+
+def test_engine_remove_rejection_stops_restart_without_forcing(engine):
+    existing(engine)
+    engine.ignore_stop = True
+    assert finish(engine, "restart")["status"] == "uncertain"
+    assert writes(engine) == [
+        ("POST", f"/containers/{engine.id}/stop"),
+        ("DELETE", f"/containers/{engine.id}"),
+    ]
+    assert engine.exists and engine.created == 0
 
 
 @pytest.mark.parametrize("action", ["start", "stop"])
@@ -419,7 +456,6 @@ def test_new_controller_stops_container_from_previous_start_by_name(engine):
         ("status", "paused", "ControlConflict"),
         ("signal", "SIGKILL", "ControlConflict"),
         ("auto_remove", True, "ControlConflict"),
-        ("ignore_stop", True, "ControlUncertain"),
         ("fail", "/containers/" + "a" * 64 + "/stop", "ControlUncertain"),
     ],
 )

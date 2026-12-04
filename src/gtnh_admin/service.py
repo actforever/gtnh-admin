@@ -235,7 +235,7 @@ class DockerGTNHControl(GTNHControl):
                 if action in ("stop", "restart") and container is not None:
                     self._check_stop(container)
                     written = True
-                    self._stop(container, client)
+                    self._stop(container)
                     container = None
                 if action in ("start", "restart"):
                     if container is not None and container.status != "running":
@@ -257,14 +257,8 @@ class DockerGTNHControl(GTNHControl):
                             image.id, **self._create_options()
                         )
                         container.start()
-                        container.reload()
-                        if container.status != "running":
-                            raise ControlUncertain()
-                result = self._state(container)
-            log.info(
-                "GTNH %s 完成：%s (%s)", action, self.container_name, result["state"]
-            )
-            return {"status": "succeeded", "result": result}
+            log.info("GTNH %s 命令执行完成：%s", action, self.container_name)
+            return {"status": "succeeded"}
         except Exception as exc:
             error = exc if isinstance(exc, ControlError) else EngineUnavailable()
             if written and isinstance(error, (EngineUnavailable, ControlTimeout)):
@@ -340,16 +334,8 @@ class DockerGTNHControl(GTNHControl):
         ):
             raise ControlConflict()
 
-    def _stop(self, container, client):
+    def _stop(self, container):
         if container.status in ("running", "restarting"):
             # 沿用容器/Engine 的停止宽限期，避免覆盖为无限等待。
             container.stop()
-            container.reload()
-            if container.status != "exited":
-                raise ControlUncertain()
         container.remove(v=False, force=False)
-        try:
-            client.containers.get(container.id)
-        except docker.errors.NotFound:
-            return
-        raise ControlUncertain()
