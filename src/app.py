@@ -15,11 +15,13 @@ from common.http.api_response import error
 from common.http.schemas import TRACE_ID_HEADERS, ApiResponseSchema
 from utils.config import load_config
 from utils.log import configure_logging, log
+from utils.runtime import init_runtime
 from utils.trace_context import get_trace_id
 
 
 def create_app() -> Flask:
     config = load_config()
+    runtime = init_runtime()
     settings = config["app"]
     configure_logging()
     app = Flask(__name__)
@@ -63,8 +65,12 @@ def create_app() -> Flask:
     if config["gtnh"]["enabled"]:
         app.config["GTNH"] = config["gtnh"]
         if config["gtnh"]["control"]["enabled"]:
-            from gtnh_admin.api.control_api import bp as control_bp
+            from gtnh_admin.api import bp as control_bp
+            from gtnh_admin.service import DockerGTNHControl
 
+            app.extensions["gtnh_control"] = DockerGTNHControl(
+                config["gtnh"]["control"], runtime / "gtnh"
+            )
             api.register_blueprint(control_bp, url_prefix="/api/v1")
 
     @app.after_request

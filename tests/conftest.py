@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from app import create_app
-from utils import config
+from utils import config, runtime
 
 
 @pytest.fixture(autouse=True)
@@ -16,6 +16,7 @@ def config_file(monkeypatch, tmp_path_factory):
     path = tmp_path_factory.mktemp("config") / "config.yaml"
     path.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
     monkeypatch.setattr(config, "CONFIG_PATH", path)
+    monkeypatch.setattr(runtime, "RUNTIME_PATH", path.parent / "runtime")
     return path
 
 

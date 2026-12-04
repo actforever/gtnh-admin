@@ -19,3 +19,4 @@ logs/
 *.log.*
 .__*.lock
 /config.yaml
+/runtime/

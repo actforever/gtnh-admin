@@ -2,7 +2,7 @@
 
 正文中的 code 表示业务结果，通用业务码在本模块集中定义。
 HTTP 状态码通过 fail 的 http 参数单独设置，使用标准库 HTTPStatus 表达。
-业务成功码为 0，对应的 HTTP 状态仍为 200；两者无需使用相同数值。
+业务成功码为 0，HTTP 状态可为 200 或任务接受时的 202；两者独立。
 """
 
 from datetime import date, datetime

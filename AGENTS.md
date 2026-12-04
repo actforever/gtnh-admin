@@ -81,14 +81,17 @@ Co-authored-by: Codex <codex@openai.com>
 - 查询超时 1004/504；明确拒绝命令 1006/502；发送写命令后的超时、断线、协议错误或未知回复为 1007/502，先查询名单再决定，不自动重试。Service 名字错误 1008/422。
 - 原 /api/v1/gtnh/rcon/* 和 RCON status 已移除。RCON 无 HTTP 头，不能向 RCON 服务端透传 X-Trace-ID。
 
-## 接口文档
+## 文档与 GTNH 生命周期
 
-- 文档开关为嵌套配置 `app.docs.enabled`，环境变量为 `APP_DOCS_ENABLED`，默认开启；关闭时同时停用 Swagger UI 和 OpenAPI JSON，业务接口和健康探针不受影响，修改后需重启。
-- 业务 Blueprint 在应用工厂统一添加 `/api/v1` 前缀，健康检查为 `/api/v1/health`，OpenAPI 为 `/api/v1/openapi.json`，Swagger UI 独立使用根路径 `/docs`；界面由现有 Schema 与 Blueprint 自动生成，端点 docstring 提供摘要；变更路径时同步健康探针、文档和测试。
-## GTNH 生命周期
-
-- `gtnh.control.enabled` 是默认关闭的子开关。仅当父子开关都开启时加载 `gtnh_admin/api/control_api.py` 和驱动，不在应用启动时连接 Engine。
-- `GET /api/v1/gtnh/status` 和同级 POST `start`、`stop`、`restart` 不接受外部参数。目标只能来自配置，不允许任意命令、容器创建、删除或强杀。
-- 新驱动实现 `GTNHControl` 的三个抽象方法，沿用重启模板、写入互斥和操作总时限。写后未确认返回 1105，不自动重试，未确认停止不得启动。
-- Docker 使用显式 Unix socket 或双向 TLS、准确容器名和同一次操作内固定的 ID。停止传 `timeout=-1`，客户端超时不取消 Engine 操作。容器运行不等于游戏就绪。
-- 本地只模拟 Engine 传输，不连接真实 Docker。部署权限、停止信号和故障处理见 `docs/deployment.md`。
+- app.docs.enabled / APP_DOCS_ENABLED 同时控制 /docs 和 /api/v1/openapi.json；业务 Blueprint 统一 /api/v1，健康检查 /api/v1/health。
+- gtnh_admin 使用扁平 api.py、service.py。gtnh.control.enabled 默认 false，父子开关均开启才初始化控制器。启动仅创建本地工作区，不连接 Engine。
+- runtime/ 启动时创建并被 Git 忽略；GTNH 直接使用 runtime/gtnh/。Docker 中 /app/runtime 为 UID 10001 可写目录，部署须持久挂载，所有 worker 共用。
+- 路径 /api/v1/gtnh/control/*：GET status/info，POST start/stop/restart；不接受外部参数。GTNHControl 提供对应方法，不引入通用 shell 或任意目标接口。
+- driver 为对象，type=docker，config.engine/container 分别声明引擎与受限 Compose 风格参数。只从 Engine 已有镜像创建，不拉取；未知配置项拒绝，启动参数仅来自管理员配置。
+- start 创建并启动；stop 确认停止后删除容器；restart 停止、删除后重建。保持 world 等持久化挂载，不删除卷，不强杀。准确名称加持久 owner 标签验证归属，后续写操作固定 ID，拒绝同名外部容器。
+- POST 写请求持久化任务后派发 gevent greenlet，立即返回 202；跨 worker 文件锁覆盖提交到执行结束。重复请求返回同一任务、accepted=false 与等待提示，不派发第二个任务。
+- status 是同步有界只读快照，不创建查询任务、不等待启停锁；仍可能等待网络。返回容器状态及最近任务。running 不代表游戏就绪，absent 表示未创建/已删除。
+- info 报告控制器健康与精简 Engine 版本、系统、架构、CPU 数、内存，不泄露完整 info、环境、凭据或证书。URL 只允许 Unix socket 或 HTTPS 双向 TLS。
+- 停止 timeout=-1，客户端超时不取消 Engine 操作。异常信号、状态、OOM 或异常退出码不删除/重启。写入后不确定结果不自动重试；未确认停止标记须跨请求保留，确认退出前不得重复停止/启动。
+- operation.json 原子持久化，不是任务队列；worker 中断不恢复执行，下次 status 标记 interrupted。不要假装任务成功或自动修复损坏记录。文件锁不协调外部 Docker/MCP 恢复。
+- 本地测试模拟 Docker SDK HTTP 传输；必须覆盖删除、异常停止、后台并发与跨进程锁。真实 Linux/Gunicorn/Engine/GTNH 验收由用户完成，步骤和限制见 docs/deployment.md。

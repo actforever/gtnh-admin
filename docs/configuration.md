@@ -41,30 +41,63 @@ YAML 开关只接受布尔值；开关环境变量只接受大小写不敏感的
 
 ## 生命周期驱动
 
-`gtnh.control` 为可选子节，环境变量优先。父模块关闭时忽略整节。子开关关闭时仅校验该节为映射和开关值，跳过驱动参数。修改配置后重启服务。
+gtnh.control.enabled 默认 false；必须父、子开关同时开启，才初始化 runtime/gtnh 并注册控制接口。关闭时忽略驱动业务配置，不连接 Docker Engine。应用启动只创建本地目录，Engine 不可达不阻止启动。
 
-| gtnh.control 字段 | 环境变量 | 默认值与要求 |
+| 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
-| `enabled` | `GTNH_CONTROL_ENABLED` | `false`，布尔规则同模块开关 |
-| `driver` | `GTNH_CONTROL_DRIVER` | `docker`，目前唯一驱动 |
-| `engine_url` | `GTNH_CONTROL_ENGINE_URL` | `unix:///var/run/docker.sock` 或 `https://主机:端口` |
-| `container_name` | `GTNH_CONTROL_CONTAINER_NAME` | 开启时必填，已有容器的准确名称 |
-| `cert_dir` | `GTNH_CONTROL_CERT_DIR` | 本地 socket 留空，HTTPS 使用绝对目录，内含 ca.pem、cert.pem、key.pem |
-| `timeout` | `GTNH_CONTROL_TIMEOUT` | `120` 秒，正整数，重启两步共用一个时限 |
+| gtnh.control.enabled | GTNH_CONTROL_ENABLED | false |
+| gtnh.control.timeout | GTNH_CONTROL_TIMEOUT | 120，整次后台任务总秒数，重启两步共用 |
+| gtnh.control.driver.type | GTNH_CONTROL_DRIVER_TYPE | docker |
+| gtnh.control.driver.config.engine.url | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_URL | unix:///var/run/docker.sock |
+| gtnh.control.driver.config.engine.cert_dir | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_CERT_DIR | 空；HTTPS 时为包含 ca.pem、cert.pem、key.pem 的绝对目录 |
+| gtnh.control.driver.config.engine.timeout | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_TIMEOUT | 5，只读 status/info 查询总秒数 |
 
-不使用 Docker CLI 的当前上下文选择目标。容器的镜像、启动命令、挂载和重启策略由部署者预先配置。Engine 不可达时应用仍可启动，调用生命周期接口时才报告错误。
+Engine 支持显式 Unix socket 或 https://主机:端口 加双向 TLS，不使用 Docker CLI 的当前 context，不接受带凭据的 URL。要求 Engine API >= 1.41。
 
-## 日志环境变量
+container 的环境变量统一使用前缀 GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_：
 
-日志配置由进程环境变量提供，保持现有规则：
-
-| 变量 | 默认值 | 说明 |
+| container 字段 | 环境变量后缀 | 规则 |
 | --- | --- | --- |
-| `LOG_LEVEL` | `INFO` | 日志最低级别：DEBUG、INFO、WARNING、ERROR、CRITICAL，大小写不敏感。无效值使启动失败。 |
-| `LOG_DIR` | 空 | 空值仅输出控制台；非空时同时写 default.log 和 error.log。相对路径按进程工作目录解析，支持用户目录 ~，目录必须可创建且可写。 |
+| image | IMAGE | 必填，已经存在于配置 Engine 的镜像，不拉取镜像 |
+| container_name | CONTAINER_NAME | 必填，专用名称，不接管已有外部容器 |
+| entrypoint | ENTRYPOINT | 字符串、字符串数组或 null，null 继承镜像 |
+| command | COMMAND | 字符串、字符串数组或 null，不隐式启动 shell |
+| network_mode | NETWORK_MODE | bridge（默认）、host、none |
+| ports | PORTS | 字符串数组，支持 HOST:CONTAINER 或 IPv4:HOST:CONTAINER[/tcp|udp] |
+| volumes | VOLUMES | 字符串数组，支持 SOURCE:/TARGET[:ro|rw] |
+| environment | ENVIRONMENT | 字符串键值映射，默认 {} |
 
-`.env.example` 列出所有应用、GTNH、健康模块和日志环境变量，但应用不会自动读取 `.env`。可在启动前设置进程环境变量，或给 Docker 使用 `--env-file`。
+这是受限的 Compose 风格配置，**不是完整 Compose 文件**。未知键直接报错，不支持任意 Docker flags、privileged、auto_remove、restart、端口范围、匿名卷、相对源路径或变量插值。host/none 网络不能同时配置 ports；host 网络应设置 ports: []。volumes 的源为 Engine 主机的绝对 POSIX 路径或具名卷，不是 redstinger 容器内的路径；目标必须为唯一的绝对路径。世界、配置和需要保留的文件必须正确挂载，否则 stop 删除容器时会丢弃可写层。
 
-不需要文件日志时，将 `LOG_DIR` 留空或移除该变量。Docker 工作目录为 `/app`，由非 root 用户运行，文件日志应使用可写的绝对路径和持久挂载，见 [logging.md](logging.md)。当前没有数据库或 Redis 配置。
+环境变量中的 ENTRYPOINT、COMMAND、PORTS、VOLUMES、ENVIRONMENT 使用 JSON，其他字段为普通字符串。例如：
 
-RCON 已独立：旧 gtnh.rcon_* 配置移至 rcon.*，GTNH_RCON_* 改为 RCON_*，使用 RCON_ENABLED 控制模块。
+~~~sh
+export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_NETWORK_MODE=host
+export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PORTS='[]'
+export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_COMMAND='["java","-jar","server.jar"]'
+export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_VOLUMES='["/srv/gtnh:/server:rw"]'
+export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_ENVIRONMENT='{"EULA":"true"}'
+~~~
+
+command/entrypoint 为 null 时继承默认行为；提供 entrypoint 而 command 为 null 时清空镜像 CMD，遵循 Compose 语义。复杂参数建议使用数组。
+
+## 旧配置迁移
+
+- gtnh.rcon_host/rcon_port/rcon_password/rcon_timeout 移到 rcon.host/port/password/timeout。
+- GTNH_RCON_* 改为 RCON_*；RCON 开关改为 RCON_ENABLED，独立于 GTNH_ENABLED。
+- 字符串 gtnh.control.driver 改为对象，驱动名放在 driver.type。
+- engine_url、cert_dir 移到 driver.config.engine.url/cert_dir。
+- container_name 移到 driver.config.container.container_name，并配置 image 和持久化挂载。
+- 旧 GTNH_CONTROL_ENGINE_URL/CONTAINER_NAME/CERT_DIR/DRIVER 环境变量不再读取。
+- 不再接管旧容器；迁移前在部署环境自行停止旧容器、确认存档保存并复用其数据挂载，再使用新的专用名称创建容器。
+
+## 运行目录与日志
+
+启动时总会创建项目根 runtime/，GTNH 使用 runtime/gtnh/，内含控制器归属标识、跨进程操作锁与最近任务记录。runtime/ 已被 Git 和镜像构建上下文忽略。不要删除或替换正在使用的运行目录，部署重建时应保留挂载，详见 [部署说明](deployment.md)。
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| LOG_LEVEL | INFO | DEBUG、INFO、WARNING、ERROR、CRITICAL，大小写不敏感 |
+| LOG_DIR | 空 | 留空仅控制台，非空增加 default.log 和 error.log；目录须可写 |
+
+日志目录相对路径按进程工作目录解析，支持 ~。Docker 推荐使用绝对可写目录和持久挂载，见 [日志说明](logging.md)。.env.example 列出支持的变量；应用不自动加载 .env。当前没有数据库或 Redis 配置。

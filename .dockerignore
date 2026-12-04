@@ -8,6 +8,7 @@
 !config.example.yaml
 !src/
 !src/**
+runtime/
 **/__pycache__/
 **/*.py[cod]
 **/.env

@@ -1,27 +1,20 @@
 # 架构
 
-应用入口为 `src/app.py`，`create_app()` 创建 Flask 应用并根据业务模块开关注册 Flask-Smorest Api 和业务 Blueprint。源码运行时以 `src/` 为导入根目录，本项目是 HTTP 应用，不发布 Python wheel。
+src/app.py 提供 Flask 应用工厂。Python 3.13 / uv，Flask-Smorest 与 Marshmallow 生成 OpenAPI。每个模块使用 api.py、service.py、model.py、schemas.py；暂无数据库实体。common 提供统一 HTTP 响应与缓存占位，utils 提供配置、运行目录、trace 与日志。
 
-配置加载完成后，应用工厂分别检查 `rcon.enabled`、`gtnh.enabled` 和 `health_check.enabled`，只有启用时才导入模块、执行初始化并注册路由、hooks 与 OpenAPI。停用模块没有 HTTP 端点或文档条目，也不会因其业务连接字段或业务环境变量无效而阻止启动。三个业务模块均停用仍可创建应用；共享响应、配置、日志等 `common`、`utils`、`clients` 基础设施不设置开关，文档开关 `app.docs.enabled` 独立生效。新增业务模块按 `<对应配置节>.enabled` 延续此加载顺序。
+应用工厂先加载并校验配置、创建根 runtime，再分别检查 health_check.enabled、rcon.enabled、gtnh.enabled。关闭模块不导入、初始化或注册路由/hooks/OpenAPI，也不校验业务字段。GTNH 控制需额外开启 gtnh.control.enabled；其本地工作区为 runtime/gtnh，无更深的 gtnh_control 子目录。模块之间没有启用依赖。
 
-运行时保留同步 Flask 和 mctools，使用 gevent monkey patch 将 socket 等网络等待变为协作式 I/O；等待 RCON 时当前 greenlet 让出执行机会，同一 worker 可继续响应其他请求。这里使用 greenlet，不使用 asyncio 或 async 视图；CPU 密集工作仍会占用当前 worker。
+本地入口先 gevent monkey patch 再导入 Flask 与网络库，使用 gevent.pywsgi.WSGIServer。生产使用 Gunicorn gevent worker（2 个 worker、每个 64 个连接、preload_app=False）。业务函数保留同步写法，网络等待让出 greenlet；不混用 asyncio。
 
-本地 `uv run python src/app.py` 在导入 Flask 和网络依赖前 patch，再启动 `gevent.pywsgi.WSGIServer`。Linux/NAS 继续通过镜像内 Gunicorn 启动，由 gevent worker 先 patch 再加载应用；配置固定为 `worker_class="gevent"`、`workers=2`、`worker_connections=64`、`preload_app=False`。不能开启 `--preload` 或覆盖成 sync worker，以免改变初始化顺序或失去协作能力。
+## HTTP 与追踪
 
-请求依次进入 `api` 控制层、`service` 业务层以及有持久化需求时的 `model.py` 实体层。每个模块通过 `schemas.py` 声明接口模型。健康检查无请求体、数据库和业务异常，因此没有无意义的参数 Schema、数据库实体或异常类；后续服务产生业务异常时，在该模块 Controller 捕获并映射响应。
+JSON envelope 只有 code、message、data，业务码常量位于 common/http/api_response.py；HTTP 状态单独使用 HTTPStatus。Controller 映射业务异常，意外异常由 Flask 统一处理，不暴露堆栈或敏感上游消息。ok/fail 返回 Response，因此 Schema 负责文档，运行时输出须由测试核对。
 
-共享响应正文仅包含业务码、消息、对象或空值数据。追踪标识使用 `X-Trace-ID` 请求/响应头：复用格式有效的上游值，缺失或无效时生成 UUID，并在请求自身的 environ 中缓存；复用应用上下文也不会串用请求 ID。格式为 1 至 128 个 ASCII 字符，首字符为字母或数字，其余允许字母、数字、点、下划线和连字符。追踪头不能用于身份、权限或幂等判断。
+X-Trace-ID 只出现在请求/响应头和请求日志中，合法上游值原样透传，缺省或无效时生成新值。它不是身份或幂等凭据。RCON 协议不支持 HTTP 头，不发送 X-Trace-ID；后台任务用持久 operation.id 追踪，当前不自动继承请求日志上下文。
 
-所有经过 Flask 响应处理的请求，包括成功和 HTTP 错误响应，都返回 `X-Trace-ID`。业务日志保留同一 ID，统一响应工具不再生成或返回该字段。未来下游客户端通过请求头显式传递 `get_trace_id()`；当前尚无出站客户端或后台任务的自动传播机制，约定见 [logging.md](logging.md)。
-
-`ok`/`fail` 返回 Flask Response，Flask-Smorest 的响应 Schema 此时只提供文档，不再次序列化运行时数据。测试应校验响应符合 Schema。日期和时间转换为 ISO 8601 字符串；没有 MongoDB 依赖，不支持 ObjectId 转换。
-
-Flask-Smorest 默认 HTTP 错误处理器由应用统一处理器覆盖，保持 404、405、422 等错误的响应结构，并保留 `Allow` 等协议头。未处理异常交由 Flask 记录日志并转换为 500，响应不暴露异常详情。请求校验详情放在 `data.errors`。
-
-`GET /api/v1/openapi.json` 返回原生 OpenAPI 文档，不套用业务响应结构；`GET /docs` 使用 Flask-Smorest 内置 Swagger UI 展示该文档，按 Blueprint 分组，支持查看参数、响应模型和在线调用，无需新增 Python 依赖或自建前端。`app.docs.enabled` 默认开启，关闭时应用工厂不注册 Swagger UI 和 OpenAPI 路由，两个文档地址均返回 404，已启用的业务 Blueprint 仍正常注册。业务接口统一使用 `/api/v1`，Swagger UI 页面独立使用根路径 `/docs`；`GET /api/v1/health` 报告进程存活，GTNH RCON 接口位于 `/api/v1/rcon`。旧的无版本地址及 `/api/v1/gtnh/players` 不再保留。当前 HTTP 接口按用户要求公开，后续统一实现鉴权。
+接口为动作式路径，读 GET、写 POST。全部业务路径位于 /api/v1，健康检查为 /api/v1/health；Swagger UI 为 /docs，OpenAPI 为 /api/v1/openapi.json，app.docs.enabled 同时控制两者。HTTP 当前公开，后续统一增加鉴权。
 
 ## 独立 RCON
-
 
 rcon/api.py 调用 rcon/service.py，使用独立 rcon 配置。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，写操作通过 player_name 查询参数传名。原 /api/v1/gtnh/rcon/* 和 RCON status 均移除。
 
@@ -31,16 +24,24 @@ info 只连接、认证并关闭，返回 host、port、healthy、connected、au
 
 rcon.timeout 限制整次连接、认证、命令操作；socket 超时使用同值。读取超时为 1004/504，写命令发出后的超时、断线或未知回复为 1007/502，须查名单后再决定，不自动重试。所有响应 no-store；GET/HEAD 访问写路径返回 405，无副作用。
 
-GTNH 性能接口未来放在 `/api/v1/gtnh` 下，不属于 RCON 连接状态检查。存档和文件备份尚未实现。
+## GTNH 生命周期
 
-生命周期使用独立的 `gtnh_control` Blueprint，随 `gtnh.control.enabled` 按需加载。`gtnh_admin/api/control_api.py` 映射 HTTP 方法、响应和业务异常。`service/control_service.py` 根据配置选择驱动。抽象类 `GTNHControl` 定义 `start`、`stop`、`status`，并以 `restart` 模板组合前两步。驱动确认目标状态后才返回，失败抛出异常。新增驱动须同步扩展配置校验和驱动映射。
+gtnh_admin/api.py 和 service.py 为扁平结构，GTNHControl 定义 start、stop、restart、status、info。当前仅支持 Docker，配置 type 校验为 docker。
 
-`DockerGTNHControl` 每次请求建立 SDK 会话，按准确容器名查询，按 ID 修改和复查。gevent 总时限覆盖一次完整操作，包括重启的两步。启停使用临时目录中的非阻塞文件锁，将同一后端实例内的 Gunicorn worker 串行化。状态查询不拿锁。锁在请求结束时释放，不协调外部 Docker 客户端、其他部署实例或超时后仍在执行的 Engine 操作。
+POST start/stop/restart 先取得 runtime/gtnh/operation.lock 的非阻塞跨进程锁，持久化 operation.json，再派发 gevent greenlet，立即返回 HTTP 202、accepted 和 operation。锁从提交到后台结束始终持有；其他 worker 的并发写请求返回同一任务与“请等待”，accepted=false，不再派发。业务成功码 0 表示接受请求，不代表启停已完成。
 
-日志入口为 `utils/log.py` 的原生 `log` 实例。应用工厂启动时配置控制台及可选文件 handler，并让 Flask `app.logger` 共享此实例。`utils/logger.py` 的格式化器注入请求 trace ID，因此未处理异常的日志和 API 错误响应头可以关联。无请求上下文的日志使用 `-`，不生成虚假的请求标识。
+后台任务通过独立 SDK 会话执行。start 从已存在镜像创建并启动容器；stop 确认停止后删除；restart 在同一锁和时限内停止、删除后重新创建。按配置的准确名称定位，后续对固定 ID 操作，归属标签必须匹配持久 owner。已运行 start 和不存在 stop 幂等；已存在但未运行的容器需显式 stop 清理后再 start。
 
-日志配置不覆盖 root 或第三方 logger，也不在导入时创建文件。文件日志由 concurrent-log-handler 处理多进程轮转，配置与限制见 [logging.md](logging.md)。
+停止使用 timeout=-1，不因等待时间到而强杀。异常状态、AutoRemove、不安全停止信号、OOM、异常退出码拒绝删除或后续启动。remove 使用 force=False、v=False，保留卷及宿主机目录。写入后超时记 uncertain；未确认的 stop 标记跨请求保留，直到后续显式请求观察到退出或不存在，避免重复停止或启动。失败不自动重试，不自动清理不确定状态。
 
-应用配置由 `utils/config.py` 先用 safe_load 读取项目根目录 `config.yaml`，再覆盖已设置的 `APP_*`、`GTNH_ENABLED`、`HEALTH_CHECK_ENABLED` 并校验开关；只对启用模块继续合并和校验业务字段，例如 `RCON_*`。停用模块的结果只包含 `enabled: false`，无效或未知业务字段被忽略。开关自身、全局 app、根未知字段及 YAML/模块映射结构始终校验；启用时无效环境值不会回退到文件。路径与工作目录无关，不在导入时读取，也不缓存或热更新。仓库只维护 `config.example.yaml`，真实配置不跟踪，容器从示例生成默认配置。
+GET status 同步执行有界的只读 Engine inspect，返回 state/running/container_id/checked_at 和最近 operation；不创建查询任务、不等待启停锁。它仍可能等待网络，受 engine.timeout 限制。running 只说明容器进程运行，不代表游戏已加载完成。没有容器返回 absent；未启用模块则 404。
 
-`app.name` 设置 Flask 应用名称和 OpenAPI 标题；`app.host`、`app.port` 由本地入口、`docker/gunicorn.conf.py` 和 `health_check/probe.py` 共用。镜像预设 `APP_HOST=0.0.0.0`；探针将通配监听地址转换为对应回环地址，端口跟随配置，使用 HTTPConnection 避免代理环境变量干扰。健康检查关闭时 `/api/v1/health` 返回 404；独立探针在发送 HTTP 前明确报错，部署方须同时关闭 Docker 的镜像健康探针。
+GET info 查询控制器本身，返回 type、healthy、配置 URL、elapsed_ms 和 Engine 版本、系统、架构、CPU 数、内存大小。连接失败返回 healthy=false 与安全错误摘要，不输出完整 docker info、容器环境或证书信息。
+
+任务是进程内 greenlet，不是可恢复任务队列。worker 退出时锁释放，下次 status 读到未完成记录会标为 interrupted；不会恢复执行。状态由 Engine 实况与最近任务记录共同判断，操作文件损坏时拒绝继续控制。多个 worker 必须共享相同配置与同一 runtime。本机文件锁不协调外部 Docker、旧 MCP 恢复流程或未共享目录的其他部署。
+
+## 配置与日志
+
+utils/config.py 安全加载固定位置 config.yaml，环境变量优先，停用模块跳过业务校验；具体规则见 [配置说明](configuration.md)。运行目录不依赖 cwd；Docker 为 UID 10001 创建可写 /app/runtime。
+
+日志默认控制台，LOG_DIR 非空才写文件，使用 concurrent-log-handler 支持多进程轮转。Flask logger 共用业务日志器，请求 trace 不串用；不配置第三方/root logger，不记录凭据或原始敏感异常。详见 [日志说明](logging.md)。

@@ -119,6 +119,8 @@ Path(config_path).write_text(
     encoding="utf-8",
 )
 config.CONFIG_PATH = Path(config_path)
+from utils import runtime
+runtime.RUNTIME_PATH = Path(config_path).parent / "runtime"
 from app import create_app
 
 application = create_app()

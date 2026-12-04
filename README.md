@@ -9,13 +9,13 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 | 模块 | 用途 | 当前能力 | 开关 |
 | --- | --- | --- | --- |
 | `gtnh_admin` | 管理 GTNH 服务端 | 按需启用 Docker 生命周期控制 | `gtnh.enabled`，默认开启 |
-| `rcon` | Minecraft RCON | 连接检测、在线玩家、白名单增删 | `rcon.enabled`，默认开启 |
+| `rcon` | Minecraft RCON | 连接检测、玩家查询、白名单增删 | `rcon.enabled`，默认开启 |
 | `health_check` | HTTP 健康检查 | `GET /api/v1/health` | `health_check.enabled`，默认开启 |
 | `utils` | 全项目共用工具 | 配置、请求 trace ID 与日志器 | 基础设施，无开关 |
 | `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 | 基础设施，无开关 |
 | `clients` | 第三方 API 客户端封装 | 预留模块 | 基础设施，无开关 |
 
-健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。独立 RCON 接口按请求连接配置的服务端；容器启停由独立开关控制。存档、备份和性能监控尚未实现。
+健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。独立 RCON 模块按请求连接配置的服务端；容器启停由独立开关控制。存档、备份和性能监控尚未实现。
 
 设置 `GTNH_ENABLED=false`、`RCON_ENABLED=false` 或 `HEALTH_CHECK_ENABLED=false` 可关闭对应业务模块，环境变量优先于文件。关闭后应用不导入、初始化或注册该模块，接口返回 404，也不出现在 OpenAPI 中；该模块的业务配置和业务环境变量不参与校验。三个模块都关闭时应用仍可启动，文档由独立的 `app.docs.enabled` 控制。开关格式与校验边界见 [配置说明](docs/configuration.md)。
 
@@ -38,13 +38,15 @@ redstinger/
 │   │   ├── service.py            # Service：业务逻辑与业务异常
 │   │   └── model.py              # Model：数据库实体；当前无实体
 │   ├── gtnh_admin/
-│   │   ├── api/
-│   │   │   └── control_api.py    # 生命周期接口
-│   │   ├── schemas.py            # GTNH 参数与响应模型
-│   │   ├── model.py              # 暂无数据库实体
-│   │   └── service/
-│   │       └── control_service.py # 生命周期策略与 Docker 驱动
-│   ├── rcon/                    # 独立 RCON，api.py/service.py/schemas.py/model.py
+│   │   ├── api.py                # 生命周期动作接口
+│   │   ├── service.py            # GTNHControl 与 Docker 驱动
+│   │   ├── schemas.py
+│   │   └── model.py
+│   ├── rcon/
+│   │   ├── api.py                # 独立 RCON 接口
+│   │   ├── service.py            # 固定命令与结果解析
+│   │   ├── schemas.py
+│   │   └── model.py
 │   ├── common/
 │   │   ├── http/
 │   │   │   ├── schemas.py        # ApiResponseSchema
@@ -52,6 +54,7 @@ redstinger/
 │   │   └── cache.py              # 缓存模块，未来接入 Redis
 │   ├── utils/
 │   │   ├── config.py             # 加载根目录 config.yaml
+│   │   ├── runtime.py            # 共用运行目录
 │   │   ├── trace_context.py
 │   │   ├── log.py                # 日志实例与初始化
 │   │   └── logger.py             # 带 trace ID 的日志格式
@@ -61,6 +64,7 @@ redstinger/
 ├── deploy/                      # 部署资源
 ├── docker/
 │   └── Dockerfile
+├── runtime/                     # 启动创建，Git 忽略；GTNH 使用 gtnh/ 子目录
 ├── docs/                        # 项目文档
 └── tests/
 ```
@@ -161,18 +165,23 @@ docker run --rm -p 8000:8000 redstinger:local
 
 ## GTNH 生命周期
 
-启用 `gtnh.control.enabled` 并填写 `gtnh.control.container_name` 后，可控制指定 Docker Engine 上已有的容器。该功能默认关闭，关闭时不导入 Docker SDK，也不注册相应路由或 Swagger 条目。父开关 `gtnh.enabled` 对整个模块生效。
+开启 gtnh.control.enabled 后使用 gtnh.control.driver 对象选择驱动和启动配置。Docker 使用 Engine 已有镜像，参数采用受限 Compose 风格，参见 [配置示例](config.example.yaml)。
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| `GET /api/v1/gtnh/status` | 查询容器状态 |
-| `POST /api/v1/gtnh/start` | 启动，已运行时直接返回 |
-| `POST /api/v1/gtnh/stop` | 请求停止，已停止时直接返回 |
-| `POST /api/v1/gtnh/restart` | 确认停止后启动，原本已停止时直接启动 |
+| GET /api/v1/gtnh/control/status | 同步查询容器状态及最近任务快照 |
+| GET /api/v1/gtnh/control/info | 控制器健康、Engine URL 和精简引擎信息 |
+| POST /api/v1/gtnh/control/start | 后台创建并运行容器，等效 docker run |
+| POST /api/v1/gtnh/control/stop | 后台停止后删除容器，保留挂载数据与卷 |
+| POST /api/v1/gtnh/control/restart | 后台停止、删除，再创建运行 |
 
-请求无需参数或正文。成功时 `data` 形如 `{"driver":"docker","state":"running","running":true}`。容器运行时 GTNH 可能仍在加载，可另查 `/api/v1/rcon/info` 确认 RCON 登录。启停不依赖 RCON 密码。
+控制接口不接受查询参数或正文。写操作立即返回 HTTP 202，data 包含 accepted 和 operation；已有任务时 accepted=false，返回同一任务及等待提示。轮询 status.operation.status（running/succeeded/failed/uncertain/interrupted）。业务码 0 表示接受请求，不代表启停完成。
 
-HTTP 当前无鉴权。启用前请限制访问来源，并验证容器能正常保存世界、响应停止信号。具体配置、错误处理和验收见 [配置说明](docs/configuration.md#生命周期驱动) 和 [部署说明](docs/deployment.md#docker-生命周期控制)。
+status 同步执行只读 Engine 查询，不派发任务、不等待启停锁，网络等待受 engine.timeout 限制。state=absent 表示容器不存在；running 不表示游戏已经就绪。info 返回控制器健康，RCON info 可另查游戏连接。
+
+启动时创建根 runtime/，GTNH 使用 runtime/gtnh/，内含归属标识、跨 worker 操作锁及最近任务记录，已被 Git 忽略。Docker 提供可写 /app/runtime，部署须持久挂载。worker 中断的任务不自动恢复或重试。
+
+仅操作配置目标，拒绝接管同名外部容器，不强杀，不删除卷。stop 会删除容器可写层，世界和配置必须通过 volumes 持久化。配置与故障处理见 [配置说明](docs/configuration.md)、[部署说明](docs/deployment.md)。
 
 ## 独立 Minecraft RCON
 
@@ -204,4 +213,4 @@ HTTP 当前无鉴权。启用前请限制访问来源，并验证容器能正常
 
 HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace ID 仅在 X-Trace-ID 头中。HTTP 当前公开，后续统一鉴权。
 
-旧 /api/v1/gtnh/rcon/* 和 RCON status 已移除；配置 gtnh.rcon_* 移至 rcon.*，GTNH_RCON_* 改为 RCON_*。
+旧 /api/v1/gtnh/rcon/*、RCON status、/api/v1/gtnh/{start,stop,status,restart} 已移除。旧 gtnh.rcon_*、GTNH_RCON_* 与扁平 control 配置须按 [迁移说明](docs/configuration.md#旧配置迁移) 更新。存档 /save、备份和性能监控暂未实现。

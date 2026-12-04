@@ -152,7 +152,8 @@ class BlockDisabledImports(importlib.abc.MetaPathFinder):
 
 
 sys.meta_path.insert(0, BlockDisabledImports())
-from utils import config
+from utils import config, runtime
+runtime.RUNTIME_PATH = Path(sys.argv[1]).parent / "runtime"
 config.CONFIG_PATH = Path(sys.argv[1])
 from app import create_app
 

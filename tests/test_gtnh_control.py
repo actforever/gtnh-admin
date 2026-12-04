@@ -1,253 +1,546 @@
-"""从 Flask 到 Docker SDK 的集成测试，只替换 HTTP 传输，不访问真实引擎。"""
+"""Flask + 真实 Docker SDK 集成测试，只替换 HTTP 传输，不接触真实 Engine。"""
 
 import json
 import subprocess
 import sys
 from types import SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import docker
 import gevent
 import pytest
+from gevent.event import Event
 from requests import Response
 
 from app import create_app
-from gtnh_admin.service import control_service as service
+from gtnh_admin import service
+from utils import runtime
 from utils.config import ConfigError, load_config
 
-BASE = "/api/v1/gtnh"
-ID = "a" * 64
+BASE = "/api/v1/gtnh/control"
+PREFIX = "GTNH_CONTROL_DRIVER_CONFIG_"
 
 
 @pytest.fixture
-def engine(monkeypatch, tmp_path):
+def engine(monkeypatch):
     monkeypatch.setenv("GTNH_CONTROL_ENABLED", "true")
-    monkeypatch.setenv("GTNH_CONTROL_CONTAINER_NAME", "gtnh")
-    monkeypatch.setattr(service, "_LOCK_PATH", tmp_path / "test.lock")
     state = SimpleNamespace(
-        status="running",
         calls=[],
-        name="gtnh",
+        exists=False,
+        status="running",
         exit_code=0,
+        oom=False,
         signal="",
-        delay=None,
-        missing=False,
-        ignore_stop=False,
-        version="1.45",
+        labels={},
+        id="a" * 64,
+        created=0,
+        created_body=None,
         fail=None,
+        delay=None,
+        gate=Event(),
+        entered=Event(),
+        image_missing=False,
+        version="1.45",
+        ignore_stop=False,
+        auto_remove=False,
+        name="redstinger-gtnh",
     )
 
     def send(self, request, **kwargs):
-        if self.cert:
-            state.tls = (request.url, self.verify, self.cert)
         url = urlsplit(request.url)
-        path = url.path.removeprefix("/v" + state.version)
-        state.calls.append((request.method, path))
+        path = unquote(url.path).removeprefix("/v" + state.version)
+        state.calls.append((request.method, path, parse_qs(url.query)))
         if path == state.delay:
-            gevent.sleep(1)
+            state.entered.set()
+            state.gate.wait()
         if path == state.fail:
             raise ConnectionError("private engine detail")
         result = Response()
-        result.status_code = 200
         result.url = request.url
+        result.status_code = 200
+        payload = {}
         if path == "/version":
             payload = {"ApiVersion": state.version}
-        elif path in ("/containers/gtnh/json", f"/containers/{ID}/json"):
-            if state.missing:
-                result.status_code = 404
-                result._content = b'{"message":"No such container: gtnh"}'
-                return result
+        elif path == "/info":
             payload = {
-                "Id": ID,
-                "Name": "/" + state.name,
-                "State": {
-                    "Status": state.status,
-                    "ExitCode": state.exit_code,
-                    "OOMKilled": False,
-                },
-                "HostConfig": {"AutoRemove": False},
-                "Config": {"StopSignal": state.signal, "Env": ["PRIVATE=secret"]},
+                "ServerVersion": "27.0",
+                "OSType": "linux",
+                "Architecture": "x86_64",
+                "NCPU": 4,
+                "MemTotal": 1024,
+                "Name": "private-host",
+                "RegistryConfig": {"password": "secret"},
             }
-        else:
-            assert request.method == "POST"
-            assert not request.body
-            if path == f"/containers/{ID}/stop":
-                assert url.query == "t=-1"
-                if not state.ignore_stop:
-                    state.status = "exited"
+        elif path == "/images/gtnh:local/json":
+            if state.image_missing:
+                result.status_code = 404
+                payload = {"message": "No such image: gtnh:local"}
             else:
-                assert path == f"/containers/{ID}/start"
-                state.status = "running"
-            payload = None
+                payload = {
+                    "Id": "sha256:" + "b" * 64,
+                    "Config": {"StopSignal": state.signal},
+                }
+        elif path == "/containers/create":
+            assert request.method == "POST"
+            assert parse_qs(url.query)["name"] == ["redstinger-gtnh"]
+            state.created_body = json.loads(request.body)
+            assert state.created_body["Image"] == "sha256:" + "b" * 64
+            state.labels = state.created_body["Labels"]
+            state.created += 1
+            state.id = str(state.created) * 64
+            state.status, state.exists = "created", True
+            result.status_code = 201
+            payload = {"Id": state.id}
+        elif path.endswith("/json") and path.startswith("/containers/"):
+            if not state.exists or path not in (
+                "/containers/redstinger-gtnh/json",
+                f"/containers/{state.id}/json",
+            ):
+                result.status_code = 404
+                payload = {"message": "No such container"}
+            else:
+                payload = {
+                    "Id": state.id,
+                    "Name": "/" + state.name,
+                    "State": {
+                        "Status": state.status,
+                        "ExitCode": state.exit_code,
+                        "OOMKilled": state.oom,
+                    },
+                    "Config": {
+                        "Labels": state.labels,
+                        "StopSignal": state.signal,
+                        "Env": ["SECRET=secret"],
+                    },
+                    "HostConfig": {"AutoRemove": state.auto_remove},
+                }
+        elif path == f"/containers/{state.id}/start":
+            assert request.method == "POST"
+            state.status = "running"
             result.status_code = 204
+        elif path == f"/containers/{state.id}/stop":
+            assert request.method == "POST"
+            assert parse_qs(url.query) == {"t": ["-1"]}
+            if not state.ignore_stop:
+                state.status = "exited"
+            result.status_code = 204
+        elif path == f"/containers/{state.id}" and request.method == "DELETE":
+            assert all(
+                value[0].lower() in ("false", "0")
+                for value in parse_qs(url.query).values()
+            )
+            state.exists = False
+            result.status_code = 204
+        else:
+            raise AssertionError((request.method, path))
         result._content = json.dumps(payload).encode()
         return result
 
     monkeypatch.setattr(docker.APIClient, "send", send)
     monkeypatch.setattr(docker.api.client.config, "load_general_config", lambda: {})
     monkeypatch.setattr(docker.api.client.auth, "load_config", lambda **kwargs: {})
-    state.client = create_app().test_client()
-    return state
+    state.app = create_app()
+    state.client = state.app.test_client()
+    state.control = state.app.extensions["gtnh_control"]
+    assert state.calls == []  # 初始化只创建本地工作区，不访问 Engine。
+    yield state
+    state.gate.set()
+    if state.control.task is not None:
+        state.control.task.join(timeout=2)
 
 
-def test_restart_uses_same_id_and_confirms_both_steps(engine):
-    result = engine.client.post(BASE + "/restart", headers={"X-Trace-ID": "restart-1"})
-    assert result.status_code == 200
-    assert result.headers["X-Trace-ID"] == "restart-1"
+def existing(engine, status="running"):
+    engine.exists = True
+    engine.status = status
+    engine.labels = {service._OWNER_LABEL: engine.control.owner}
+
+
+def finish(engine, action):
+    result = engine.client.post(BASE + "/" + action, headers={"X-Trace-ID": "op-1"})
+    assert result.status_code == 202
+    assert result.json["data"]["accepted"]
+    assert result.headers["X-Trace-ID"] == "op-1"
     assert result.headers["Cache-Control"] == "no-store"
-    assert result.json["data"] == {
-        "driver": "docker",
-        "state": "running",
-        "running": True,
-    }
-    assert engine.calls == [
-        ("GET", "/version"),
-        ("GET", "/containers/gtnh/json"),
-        ("POST", f"/containers/{ID}/stop"),
-        ("GET", f"/containers/{ID}/json"),
-        ("POST", f"/containers/{ID}/start"),
-        ("GET", f"/containers/{ID}/json"),
+    engine.control.task.join(timeout=2)
+    assert engine.control.task.ready()
+    return engine.control._read_operation()
+
+
+def writes(engine):
+    return [(method, path) for method, path, _ in engine.calls if method != "GET"]
+
+
+def test_start_creates_with_compose_options_without_pulling(engine):
+    options = engine.control.options["container"]
+    options.update(
+        command=["java", "-jar", "server.jar"],
+        entrypoint=["/entrypoint.sh"],
+        ports=["127.0.0.1:25565:25565", "25566:25565/udp"],
+        volumes=["/srv/gtnh:/server:rw", "gtnh-cache:/cache:ro"],
+        environment={"EULA": "true"},
+    )
+    response = engine.client.post(BASE + "/start")
+    assert response.status_code == 202 and engine.calls == []
+    engine.control.task.join(timeout=2)
+    assert engine.control._read_operation()["status"] == "succeeded"
+    body = engine.created_body
+    assert body["Cmd"] == options["command"]
+    assert body["Entrypoint"] == options["entrypoint"]
+    assert body["Env"] == ["EULA=true"]
+    assert body["HostConfig"]["NetworkMode"] == "bridge"
+    assert body["HostConfig"]["Binds"] == options["volumes"]
+    assert body["HostConfig"]["PortBindings"]["25565/tcp"] == [
+        {"HostIp": "127.0.0.1", "HostPort": "25565"}
+    ]
+    assert body["HostConfig"].get("AutoRemove", False) is False
+    assert not any(
+        "pull" in path or path == "/images/create" for _, path, _ in engine.calls
+    )
+
+
+def test_host_network_and_overridden_entrypoint_clear_image_command(engine):
+    engine.control.options["container"].update(
+        network_mode="host", ports=[], entrypoint=["/entrypoint.sh"], command=None
+    )
+    assert finish(engine, "start")["status"] == "succeeded"
+    assert engine.created_body["HostConfig"]["NetworkMode"] == "host"
+    assert engine.created_body["Cmd"] == []
+
+
+def test_stop_then_remove_keeps_mounts_and_volumes(engine):
+    existing(engine)
+    old_id = engine.id
+    assert finish(engine, "stop")["status"] == "succeeded"
+    assert writes(engine) == [
+        ("POST", f"/containers/{old_id}/stop"),
+        ("DELETE", f"/containers/{old_id}"),
+    ]
+    snapshot = engine.client.get(BASE + "/status").json["data"]
+    assert snapshot["state"] == "absent" and snapshot["running"] is False
+    assert snapshot["operation"]["status"] == "succeeded"
+
+
+def test_restart_removes_old_container_before_creating_new_one(engine):
+    existing(engine)
+    old_id = engine.id
+    operation = finish(engine, "restart")
+    assert operation["status"] == "succeeded" and engine.id != old_id
+    assert writes(engine) == [
+        ("POST", f"/containers/{old_id}/stop"),
+        ("DELETE", f"/containers/{old_id}"),
+        ("POST", "/containers/create"),
+        ("POST", f"/containers/{engine.id}/start"),
     ]
 
 
-@pytest.mark.parametrize(
-    ("state", "action"), [("running", "start"), ("exited", "stop")]
-)
-def test_already_in_target_state_does_not_send_write(engine, state, action):
-    engine.status = state
-    result = engine.client.post(BASE + "/" + action)
-    assert result.json["data"]["state"] == state
-    assert all(method == "GET" for method, _ in engine.calls)
+@pytest.mark.parametrize("action", ["start", "stop"])
+def test_already_in_target_state_does_not_write(engine, action):
+    if action == "start":
+        existing(engine)
+    assert finish(engine, action)["status"] == "succeeded"
+    assert writes(engine) == []
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
+def test_same_name_foreign_container_is_never_changed(engine, action):
+    engine.exists = True
+    operation = finish(engine, action)
+    assert operation["error"] == "ControlConflict" and writes(engine) == []
+    assert engine.client.get(BASE + "/status").status_code == 409
 
 
 @pytest.mark.parametrize(
-    ("field", "value", "http", "code"),
+    ("field", "value", "error"),
     [
-        ("name", "other", 404, 1102),
-        ("missing", True, 404, 1102),
-        ("status", "paused", 409, 1103),
-        ("signal", "SIGKILL", 409, 1103),
-        ("version", "1.40", 502, 1101),
-        ("exit_code", 137, 409, 1103),
-        ("ignore_stop", True, 502, 1105),
-        ("fail", "/version", 502, 1101),
-        ("fail", f"/containers/{ID}/json", 502, 1105),
+        ("status", "paused", "ControlConflict"),
+        ("signal", "SIGKILL", "ControlConflict"),
+        ("exit_code", 137, "ControlConflict"),
+        ("oom", True, "ControlConflict"),
+        ("auto_remove", True, "ControlConflict"),
+        ("ignore_stop", True, "ControlUncertain"),
+        ("fail", "/containers/" + "a" * 64 + "/stop", "ControlUncertain"),
     ],
 )
-def test_failed_stop_cannot_start_or_retry(engine, field, value, http, code):
+def test_failed_stop_never_removes_or_starts(engine, field, value, error):
+    existing(engine)
     setattr(engine, field, value)
-    result = engine.client.post(BASE + "/restart")
-    assert result.status_code == http and result.json["code"] == code
-    assert "private engine detail" not in result.text and "secret" not in result.text
-    writes = [path for method, path in engine.calls if method == "POST"]
-    assert writes in ([], [f"/containers/{ID}/stop"])
+    operation = finish(engine, "restart")
+    assert operation["error"] == error
+    assert operation["status"] in ("failed", "uncertain")
+    assert all(
+        method != "DELETE" and not path.endswith("/start")
+        for method, path in writes(engine)
+    )
+    assert "private" not in json.dumps(operation)
 
 
-@pytest.mark.parametrize(
-    ("delay", "http", "code"),
-    [("/version", 504, 1104), (f"/containers/{ID}/stop", 502, 1105)],
-)
-def test_timeout_during_restart_releases_lock(engine, delay, http, code):
-    settings = engine.client.application.config["GTNH"]["control"]
-    settings["timeout"] = 0.1
-    engine.delay = delay
-    result = engine.client.post(BASE + "/restart")
-    assert result.status_code == http and result.json["code"] == code
-    assert ("POST", f"/containers/{ID}/start") not in engine.calls
+def test_missing_image_does_not_create_or_pull(engine):
+    engine.image_missing = True
+    assert finish(engine, "start")["error"] == "TargetNotFound"
+    assert writes(engine) == []
+
+
+def test_failed_start_retains_created_container_for_explicit_cleanup(engine):
+    engine.fail = "/containers/" + "1" * 64 + "/start"
+    assert finish(engine, "start")["status"] == "uncertain"
+    assert engine.exists and engine.status == "created"
+    assert not any(method == "DELETE" for method, _ in writes(engine))
+    engine.fail = None
+    assert finish(engine, "stop")["status"] == "succeeded"
+    assert not engine.exists
+
+
+def test_stop_timeout_does_not_allow_repeat_stop_or_start(engine):
+    existing(engine)
+    engine.delay = "/containers/" + engine.id + "/stop"
+    engine.control.settings["timeout"] = 0.02
+    assert finish(engine, "stop")["status"] == "uncertain"
     engine.delay = None
-    assert engine.client.post(BASE + "/start").status_code == 200
+    for action in ("start", "restart", "stop"):
+        assert finish(engine, action)["status"] == "uncertain"
+    assert len(writes(engine)) == 1
+    engine.status = "exited"  # Engine 后续自行完成停止；新的显式 stop 才清理。
+    assert finish(engine, "stop")["status"] == "succeeded"
 
 
-def test_inflight_write_rejects_other_writes_but_not_status(engine):
-    with service.control_session(
-        engine.client.application.config["GTNH"]["control"], write=True
-    ):
-        assert engine.client.post(BASE + "/stop").status_code == 409
-        assert engine.client.get(BASE + "/status").json["data"]["running"]
-    assert not any(method == "POST" for method, _ in engine.calls)
+def test_duplicate_cross_worker_returns_current_job_and_reads_do_not_wait(engine):
+    existing(engine)
+    engine.delay = "/containers/" + engine.id + "/stop"
+    first = engine.client.post(BASE + "/stop").json["data"]
+    assert engine.entered.wait(timeout=1)
+    other = create_app()
+    other_client = other.test_client()
+    repeat = other_client.post(BASE + "/start")
+    assert repeat.status_code == 202
+    assert repeat.json["data"]["accepted"] is False
+    assert repeat.json["data"]["operation"]["id"] == first["operation"]["id"]
+    assert "请等待" in repeat.json["message"]
+    with gevent.Timeout(0.5):
+        snapshot = other_client.get(BASE + "/status").json["data"]
+        assert snapshot["operation"]["status"] == "running"
+        assert snapshot["state"] == "running"
+        assert other_client.get("/api/v1/health").status_code == 200
+    engine.gate.set()
+    engine.control.task.join(timeout=2)
+    assert other_client.get(BASE + "/status").json["data"]["state"] == "absent"
 
 
-def test_routes_never_take_a_target_from_request(engine):
-    paths = engine.client.get("/api/v1/openapi.json").json["paths"]
-    assert "get" in paths[BASE + "/status"]
-    for operation in ("start", "stop", "restart"):
-        path = BASE + "/" + operation
-        assert "post" in paths[path] and "get" not in paths[path]
-        assert engine.client.get(path).status_code == 405
-        assert engine.client.post(path + "?container=other").status_code == 400
-        assert engine.client.post(path, json={"command": "other"}).status_code == 400
+def test_process_lock_and_persisted_interruption(engine):
+    accepted = engine.client.post(BASE + "/start").json["data"]
+    code = """
+import portalocker, sys
+try:
+    with portalocker.Lock(sys.argv[1], mode="a", timeout=0, fail_when_locked=True):
+        raise AssertionError("lock unexpectedly available")
+except portalocker.exceptions.AlreadyLocked:
+    print("locked")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(engine.control.workspace / "operation.lock")],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0 and result.stdout.strip() == "locked"
+    engine.control.task.join(timeout=2)
+    operation = engine.control._read_operation()
+    operation.update(status="running")
+    engine.control._write_operation(operation)
+    second = create_app().test_client()
+    snapshot = second.get(BASE + "/status").json["data"]
+    assert snapshot["operation"]["status"] == "interrupted"
+    assert snapshot["operation"]["id"] == accepted["operation"]["id"]
+    assert snapshot["state"] == "running"
+
+
+def test_info_is_minimal_and_engine_failure_reports_unhealthy(engine):
+    result = engine.client.get(BASE + "/info")
+    assert result.status_code == 200
+    data = result.json["data"]
+    assert data["type"] == "docker" and data["healthy"]
+    assert data["url"] == "unix:///var/run/docker.sock" and data["elapsed_ms"] >= 0
+    assert set(data["engine"]) == {
+        "version",
+        "os",
+        "architecture",
+        "cpus",
+        "memory_bytes",
+    }
+    assert "secret" not in result.text and "private" not in result.text
+    engine.fail = "/version"
+    failed = engine.client.get(BASE + "/info")
+    assert failed.status_code == 200 and not failed.json["data"]["healthy"]
+    assert engine.client.get(BASE + "/status").status_code == 502
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
+@pytest.mark.parametrize("method", ["GET", "HEAD", "PUT"])
+def test_wrong_write_methods_have_no_side_effects(engine, action, method):
+    response = engine.client.open(BASE + "/" + action, method=method)
+    assert response.status_code == 405 and engine.calls == []
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_parameters_are_rejected_and_docs_match_new_routes(engine):
+    assert engine.client.post(BASE + "/start?container=other").status_code == 400
+    assert engine.client.post(BASE + "/stop", json={"force": True}).status_code == 400
     assert engine.calls == []
+    spec = engine.client.get("/api/v1/openapi.json").json
+    for action in ("start", "stop", "restart", "status", "info"):
+        method = "get" if action in ("status", "info") else "post"
+        assert method in spec["paths"][BASE + "/" + action]
+        assert engine.client.get("/api/v1/gtnh/" + action).status_code == 404
+    assert "202" in spec["paths"][BASE + "/start"]["post"]["responses"]
 
 
-def test_control_is_opt_in_and_parent_switch_wins(monkeypatch):
+def test_runtime_initializes_even_with_modules_disabled(monkeypatch):
+    for name in ("GTNH_ENABLED", "RCON_ENABLED", "HEALTH_CHECK_ENABLED"):
+        monkeypatch.setenv(name, "false")
+    app = create_app()
+    assert runtime.RUNTIME_PATH.is_dir()
+    assert not (runtime.RUNTIME_PATH / "gtnh").exists()
+    assert app.test_client().get("/api/v1/openapi.json").json["paths"] == {}
+
+
+def test_control_is_opt_in_and_independent_of_rcon(monkeypatch):
     monkeypatch.setenv("GTNH_CONTROL_TIMEOUT", "invalid")
-    client = create_app().test_client()
-    assert client.get(BASE + "/status").status_code == 404
-    assert BASE + "/status" not in client.get("/api/v1/openapi.json").json["paths"]
+    assert create_app().test_client().get(BASE + "/status").status_code == 404
     monkeypatch.setenv("GTNH_ENABLED", "false")
     monkeypatch.setenv("GTNH_CONTROL_ENABLED", "true")
-    assert create_app().test_client().post(BASE + "/stop").status_code == 404
+    app = create_app()
+    assert app.test_client().get(BASE + "/info").status_code == 404
+    assert app.test_client().get("/api/v1/rcon/list").status_code == 503
 
 
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        ("DRIVER", "shell"),
-        ("ENGINE_URL", "tcp://nas:2375"),
-        ("ENGINE_URL", "https://nas:2376"),
-        ("TIMEOUT", "0"),
-        ("CONTAINER_NAME", ""),
-        ("CONTAINER_NAME", "other/name"),
-        ("ENABLED", "1"),
+        ("ENGINE_URL", "http://localhost:2375"),
+        ("ENGINE_URL", "unix://host/socket"),
+        ("ENGINE_URL", "https://user:secret@host:2376"),
+        ("ENGINE_TIMEOUT", "0"),
+        ("CONTAINER_IMAGE", ""),
+        ("CONTAINER_CONTAINER_NAME", "not a name"),
+        ("CONTAINER_PORTS", '["65536:25565"]'),
+        ("CONTAINER_PORTS", '["25565"]'),
+        ("CONTAINER_PORTS", '["999.0.0.1:25565:25565"]'),
+        ("CONTAINER_VOLUMES", '["../world:/server"]'),
+        ("CONTAINER_VOLUMES", '["/srv:/server:garbage"]'),
+        ("CONTAINER_VOLUMES", '["data:/server", "other:/server"]'),
+        ("CONTAINER_COMMAND", "not json"),
+        ("CONTAINER_COMMAND", "123"),
+        ("CONTAINER_ENVIRONMENT", '{"KEY": true}'),
     ],
 )
-def test_invalid_control_configuration_fails_at_startup(monkeypatch, name, value):
+def test_invalid_driver_environment_is_rejected(monkeypatch, name, value):
     monkeypatch.setenv("GTNH_CONTROL_ENABLED", "true")
-    monkeypatch.setenv("GTNH_CONTROL_CONTAINER_NAME", "gtnh")
-    monkeypatch.setenv("GTNH_CONTROL_" + name, value)
+    monkeypatch.setenv(PREFIX + name, value)
     with pytest.raises(ConfigError):
         load_config()
 
 
-def test_remote_engine_uses_verified_client_certificates(engine, monkeypatch, tmp_path):
+def test_host_network_rejects_ports_and_environment_supplies_missing_sections(
+    monkeypatch, config_file
+):
+    config_file.write_text(
+        "app: {name: test, host: localhost, port: 8000}\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("GTNH_CONTROL_ENABLED", "true")
+    monkeypatch.setenv(PREFIX + "CONTAINER_IMAGE", "test:local")
+    monkeypatch.setenv(PREFIX + "CONTAINER_CONTAINER_NAME", "test")
+    monkeypatch.setenv(PREFIX + "CONTAINER_NETWORK_MODE", "host")
+    monkeypatch.setenv(PREFIX + "CONTAINER_PORTS", '["25565:25565"]')
+    with pytest.raises(ConfigError):
+        load_config()
+    monkeypatch.setenv(PREFIX + "CONTAINER_PORTS", "[]")
+    loaded = load_config()
+    assert (
+        loaded["gtnh"]["control"]["driver"]["config"]["container"]["image"]
+        == "test:local"
+    )
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "{",
+        "[]",
+        '{"id":"x","action":"stop","status":"running"}',
+        '{"id":"x","action":"stop","status":"running","unconfirmed_stop":"false"}',
+    ],
+)
+def test_corrupt_journal_refuses_writes(engine, contents):
+    engine.control.operation_path.write_text(contents, encoding="utf-8")
+    response = engine.client.post(BASE + "/start")
+    assert response.status_code == 502 and response.json["code"] == 1105
+    assert engine.calls == [] and engine.control.task is None
+
+
+def test_acceptance_is_persisted_before_any_engine_call(engine, monkeypatch):
+    def fail_to_persist(operation):
+        raise OSError("simulated full disk")
+
+    monkeypatch.setattr(engine.control, "_write_operation", fail_to_persist)
+    with pytest.raises(OSError):
+        engine.control.start()
+    assert engine.calls == [] and engine.control.task is None
+    with engine.control._lock():
+        pass
+
+
+def test_failed_delete_never_creates_replacement(engine):
+    existing(engine)
+    engine.fail = "/containers/" + engine.id
+    operation = finish(engine, "restart")
+    assert operation["status"] == "uncertain"
+    assert engine.exists and engine.status == "exited"
+    assert engine.created == 0
+
+
+def test_driver_replies_validate_against_documented_schemas(engine):
+    from gtnh_admin.schemas import (
+        ControlInfoResponseSchema,
+        ControlOperationResponseSchema,
+        ControlResponseSchema,
+    )
+
+    response = engine.client.post(BASE + "/start")
+    assert ControlOperationResponseSchema().validate(response.json) == {}
+    engine.control.task.join(timeout=2)
+    response = engine.client.get(BASE + "/status")
+    assert ControlResponseSchema().validate(response.json) == {}
+    response = engine.client.get(BASE + "/info")
+    assert ControlInfoResponseSchema().validate(response.json) == {}
+    engine.fail = "/version"
+    response = engine.client.get(BASE + "/info")
+    assert ControlInfoResponseSchema().validate(response.json) == {}
+
+
+def test_tls_uses_explicit_certificate_paths_without_exposing_them(
+    engine, tmp_path, monkeypatch
+):
     for name in ("ca.pem", "cert.pem", "key.pem"):
-        (tmp_path / name).touch()
-    monkeypatch.setenv("GTNH_CONTROL_ENGINE_URL", "https://engine.test:2376")
-    monkeypatch.setenv("GTNH_CONTROL_CERT_DIR", str(tmp_path))
-    result = create_app().test_client().get(BASE + "/status")
-    assert result.status_code == 200
-    url, ca, cert = engine.tls
-    assert url.startswith("https://engine.test:2376/")
-    assert ca == str(tmp_path / "ca.pem")
-    assert cert == (str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
+        (tmp_path / name).write_text("test-only", encoding="ascii")
+    monkeypatch.setenv(PREFIX + "ENGINE_URL", "https://engine.test:2376")
+    monkeypatch.setenv(PREFIX + "ENGINE_CERT_DIR", str(tmp_path))
+    real_send = docker.APIClient.send
+    observed = []
+
+    def checked_send(self, request, **kwargs):
+        observed.append((request.url, self.verify, self.cert))
+        return real_send(self, request, **kwargs)
+
+    monkeypatch.setattr(docker.APIClient, "send", checked_send)
+    response = create_app().test_client().get(BASE + "/info")
+    assert response.json["data"]["healthy"]
+    assert all(url.startswith("https://engine.test:2376/") for url, _, _ in observed)
+    assert observed[0][1] == str(tmp_path / "ca.pem")
+    assert observed[0][2] == (str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
+    assert "cert.pem" not in response.text and "key.pem" not in response.text
 
 
-def test_second_worker_cannot_acquire_inflight_write_lock(engine):
-    with service.control_session(
-        engine.client.application.config["GTNH"]["control"], write=True
-    ):
-        subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                """
-import portalocker, sys
-try:
-    with portalocker.Lock(sys.argv[1], mode="a", timeout=0, fail_when_locked=True):
-        raise AssertionError("Second worker acquired active lock")
-except portalocker.exceptions.AlreadyLocked:
-    pass
-""",
-                str(service._LOCK_PATH),
-            ],
-            check=True,
-            timeout=10,
-        )
-
-
-def test_restart_reports_start_failure_after_successful_stop(engine):
-    engine.fail = f"/containers/{ID}/start"
-    result = engine.client.post(BASE + "/restart")
-    assert result.status_code == 502 and result.json["code"] == 1105
-    assert engine.status == "exited"
-    assert engine.calls.count(("POST", engine.fail)) == 1
+def test_rcon_can_be_disabled_while_control_is_enabled(engine, monkeypatch):
+    monkeypatch.setenv("RCON_ENABLED", "false")
+    client = create_app().test_client()
+    assert client.get("/api/v1/rcon/info").status_code == 404
+    assert client.get(BASE + "/info").json["data"]["healthy"]

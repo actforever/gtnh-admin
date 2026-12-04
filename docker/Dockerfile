@@ -19,7 +19,9 @@ COPY config.example.yaml ./config.yaml
 COPY docker/gunicorn.conf.py ./gunicorn.conf.py
 COPY src ./src
 
-RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin redstinger
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin redstinger \
+    && mkdir -p /app/runtime \
+    && chown redstinger:redstinger /app/runtime
 USER redstinger
 
 EXPOSE 8000
