@@ -16,7 +16,7 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --locked --no-dev --no-install-project --no-cache
 
 COPY config.example.yaml ./config.yaml
-COPY docker/gunicorn.conf.py ./gunicorn.conf.py
+COPY deploy/gunicorn.conf.py deploy/run_gunicorn.sh ./deploy/
 COPY src ./src
 
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin redstinger \
@@ -29,4 +29,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python", "-m", "health_check.probe"]
 
-CMD ["gunicorn", "--config", "/app/gunicorn.conf.py", "--access-logfile", "-", "--error-logfile", "-", "app:create_app()"]
+CMD ["sh", "/app/deploy/run_gunicorn.sh"]

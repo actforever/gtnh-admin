@@ -1,5 +1,13 @@
 # Linux / NAS 部署
 
+## 直接启动
+
+在项目根目录执行 `uv sync --locked` 安装依赖，准备好 `config.yaml` 后，在 macOS/Linux 使用 `sh deploy/run_gunicorn.sh`。脚本定位项目根目录，加载 `deploy/gunicorn.conf.py`；启动时不重新同步依赖，更新依赖后须先重新执行 `uv sync --locked`。
+
+本地可用 `uv run python deploy/run_werkzeug.py` 启动 Werkzeug，Windows 同样适用。该入口先执行 gevent patch，保持网络等待与后台任务可用，关闭调试器和自动重载；[Werkzeug 开发服务器](https://werkzeug.palletsprojects.com/en/stable/serving/) 不用于生产。
+
+两种入口均按环境变量 > 根目录 `config.yaml` 读取 `app.name`、`app.host`、`app.port`。原 `uv run python src/app.py` 仍启动 gevent WSGIServer。
+
 ## 构建与运行
 
 在项目根目录执行，Dockerfile 位于 `docker/`，构建上下文必须是项目根目录：
@@ -8,6 +16,8 @@
 docker build -f docker/Dockerfile -t redstinger:local .
 docker run -d --name redstinger --restart unless-stopped -p 8000:8000 redstinger:local
 ```
+
+需要代理时，填写 `docker/build.sh` 的 `PROXY_HOST` 后运行 `sh docker/build.sh`。镜像复制 `deploy/` 中的 Gunicorn 配置与启动脚本，通过 `sh /app/deploy/run_gunicorn.sh` 启动。
 
 默认访问 `http://<NAS地址>:8000/api/v1/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。接口文档默认开启，交互式页面位于 `/docs`，原始 OpenAPI 位于 `/api/v1/openapi.json`；设置 `app.docs.enabled: false` 或 `APP_DOCS_ENABLED=false` 并重启后关闭两者，不影响业务接口和健康探针。
 

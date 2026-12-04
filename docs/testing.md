@@ -14,11 +14,11 @@ uv run ruff format --check .
 - HTTP、Schema、日志：健康检查、统一 code/message/data、日期转换、404/405/422/500、敏感异常隐藏、文档开关、trace 头与日志隔离、默认控制台和可选文件轮转。
 - 配置与模块：环境优先、默认值、严格布尔/整数、关闭模块跳过业务校验但保留结构校验；隔离子进程验证停用模块不导入。GTNH/RCON 独立，gtnh.enabled 统一控制驱动初始化和路由；关闭时跳过无效驱动配置与依赖导入，不创建 GTNH 子目录，但仍创建 runtime 根目录。
 - RCON：每次连接配置与关闭、info 目标/认证/耗时、固定命令、新旧英文名单、颜色和分隔符、未知/重复/非法名字；写接口使用 POST，GET/HEAD 无副作用，参数仍为查询字符串。所有业务错误保留独立 HTTP 映射，不重试。实际 OpenAPI 名字正则在本机 Node.js 可用时额外验证 JavaScript 兼容性。
-- 并发：隔离 Python 子进程先 gevent patch，再启动回环 HTTP/RCON 假服务。验证慢请求期间健康响应、总时限不被分段数据重置、写入后超时未知、trace 不串用，不污染 pytest 主进程。
+- 并发：隔离 Python 子进程先 gevent patch，再启动回环 HTTP/RCON 假服务，覆盖 gevent WSGIServer 与 Werkzeug threaded 服务。验证慢请求期间健康响应、总时限不被分段数据重置、写入后超时未知、trace 不串用，不污染 pytest 主进程。
 - Docker 控制：Flask + 真实 Docker SDK，只有 HTTP 传输被替换。验证已有镜像检查、创建参数、host 网络、启动、优雅停止后删除、重启改变 ID、保留卷、不拉取；同名外部容器、异常信号/状态/OOM/退出码、镜像缺失、创建后失败、停止超时不会删除或继续启动。
 - 容器参数：使用 YAML 加载并检查 SDK 实际创建请求的 WorkingDir/User/Hostname、布尔选项、资源限制、DNS/ExtraHosts、标签与 RestartPolicy；验证所有新增字段的环境覆盖、严格类型、单位换算、保留标签保护及 restarting 容器停止。
 - 后台任务：202 返回前无 Engine I/O，两个应用实例共享任务与互斥锁，重复请求返回同一 ID；慢 stop 期间 status 与健康检查不等任务。子进程检查文件锁，重建应用读取持久任务，中断标记 interrupted。未确认停止不能通过多次请求绕过。
 - 文档与路由：GTNH control 的 GET 查询/POST 写，独立 RCON 路径及 POST 白名单写，旧路径 404，GET/HEAD 写路径 405，OPTIONS 不执行写操作；运行时数据对照 Marshmallow Schema。
-- 部署配置：Gunicorn gevent/2 worker/64 连接/preload_app=False，健康探针跟随监听配置。镜像提供非 root 可写 runtime，不把本地 runtime 打包。
+- 部署配置：Gunicorn gevent/2 worker/64 连接/preload_app=False，健康探针跟随监听配置；Werkzeug 入口在不同工作目录下读取相同应用配置，保持 gevent patch 且不启用调试器/重载。镜像提供非 root 可写 runtime，不把本地 runtime 打包。
 
 本地测试没有连接真实 Engine、RCON/GTNH，没有构建镜像，也没有运行 Linux Gunicorn 或真实证书握手。真实世界保存、卷挂载、worker 退出与 Linux 文件锁效果由用户在隔离 Linux/NAS 环境验收，见 [部署说明](deployment.md)；不使用生产服作为首次测试。

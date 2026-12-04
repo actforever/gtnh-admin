@@ -6,7 +6,7 @@ set -eu
 readonly PROXY_HOST=""
 
 if [ -z "${PROXY_HOST}" ]; then
-    printf '%s\n' '请先填写 scripts/build.sh 中的 PROXY_HOST（包含协议和端口）。' >&2
+    printf '%s\n' '请先填写 docker/build.sh 中的 PROXY_HOST（包含协议和端口）。' >&2
     exit 1
 fi
 

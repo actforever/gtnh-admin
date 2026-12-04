@@ -1,5 +1,6 @@
 import json
 import runpy
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -7,7 +8,7 @@ import pytest
 
 from health_check import probe
 
-GUNICORN_CONFIG = Path(__file__).resolve().parents[1] / "docker" / "gunicorn.conf.py"
+GUNICORN_CONFIG = Path(__file__).resolve().parents[1] / "deploy" / "gunicorn.conf.py"
 
 
 def test_gunicorn_uses_bounded_gevent_workers_without_preloading(monkeypatch):
@@ -45,6 +46,34 @@ def test_gunicorn_and_probe_follow_environment(monkeypatch, host, bind, probe_ho
     connection_factory.assert_called_once_with(probe_host, 9123, timeout=3)
     connection.request.assert_called_once_with("GET", "/api/v1/health")
     connection.close.assert_called_once_with()
+
+
+def test_werkzeug_entry_uses_app_config_and_keeps_gevent(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setenv("APP_NAME", "werkzeug-test")
+    monkeypatch.setenv("APP_HOST", "127.0.0.2")
+    monkeypatch.setenv("APP_PORT", "9123")
+    patch_all = Mock()
+    run_simple = Mock()
+    monkeypatch.setattr("gevent.monkey.patch_all", patch_all)
+    monkeypatch.setattr("werkzeug.serving.run_simple", run_simple)
+
+    entry = GUNICORN_CONFIG.parent / "run_werkzeug.py"
+    runpy.run_path(str(entry), run_name="__main__")
+
+    patch_all.assert_called_once_with()
+    application = run_simple.call_args.args[2]
+    assert application.name == "werkzeug-test"
+    assert application.test_client().get("/api/v1/health").status_code == 200
+    run_simple.assert_called_once_with(
+        "127.0.0.2",
+        9123,
+        application,
+        threaded=True,
+        use_reloader=False,
+        use_debugger=False,
+    )
 
 
 def test_probe_closes_connection_on_unhealthy_response(monkeypatch):

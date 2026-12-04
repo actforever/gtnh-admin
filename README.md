@@ -60,10 +60,13 @@ redstinger/
 │   │   └── logger.py             # 带 trace ID 的日志格式
 │   └── clients/
 ├── scripts/                     # Python / JS / sh / PowerShell 脚本
-│   └── build.sh                 # 通过 PROXY_HOST 配置构建代理
-├── deploy/                      # 部署资源
+├── deploy/                      # 部署配置与启动入口
+│   ├── gunicorn.conf.py          # Gunicorn/gevent 配置
+│   ├── run_gunicorn.sh           # Gunicorn 启动脚本
+│   └── run_werkzeug.py           # Werkzeug 开发服务入口
 ├── docker/
-│   └── Dockerfile
+│   ├── Dockerfile
+│   └── build.sh                 # 通过 PROXY_HOST 配置构建代理
 ├── runtime/                     # 启动创建，Git 忽略；GTNH 使用 gtnh/ 子目录
 ├── docs/                        # 项目文档
 └── tests/
@@ -82,6 +85,14 @@ uv run python src/app.py
 ```
 
 本地入口在导入 Flask 前执行 gevent monkey patch，再启动 `gevent.pywsgi.WSGIServer`；业务函数保持同步写法，RCON socket 等待期间可以处理其他请求。
+
+需要使用 Werkzeug 开发服务器时，在项目根目录运行：
+
+```powershell
+uv run python deploy/run_werkzeug.py
+```
+
+该入口同样先执行 gevent patch，以支持现有 RCON 超时和后台任务；使用 `threaded=True`，默认关闭调试器与自动重载。Werkzeug 仅用于本地开发，生产仍使用 Gunicorn。
 
 应用名称和监听地址按环境变量 > 根目录 `config.yaml` 的优先级读取，字段 `app.name`、`app.host`、`app.port` 分别对应 `APP_NAME`、`APP_HOST`、`APP_PORT`，修改后重启生效。本地开发服务初始监听 `127.0.0.1:8000`。访问 `GET http://127.0.0.1:8000/api/v1/health`：
 
@@ -115,14 +126,10 @@ if [ ! -e config.yaml ]; then
   cp config.example.yaml config.yaml
 fi
 
-PYTHONPATH=src uv run gunicorn \
-  --config docker/gunicorn.conf.py \
-  --access-logfile - \
-  --error-logfile - \
-  'app:create_app()'
+sh deploy/run_gunicorn.sh
 ```
 
-`PYTHONPATH=src` 让配置文件与应用能导入源码模块；`app:create_app()` 表示导入 `src/app.py` 并调用应用工厂。Gunicorn 不执行该文件的 `__main__` 分支，而是由 gevent worker 完成 monkey patch 后加载应用。
+脚本会定位项目根目录、设置 `PYTHONPATH`，使用 `deploy/gunicorn.conf.py` 并通过 `uv run --locked --no-sync gunicorn` 启动；因此先执行 `uv sync --locked` 安装依赖。`app:create_app()` 表示导入 `src/app.py` 并调用应用工厂；gevent worker 在加载应用前完成 monkey patch。
 
 配置文件指定 2 个 gevent worker、每个最多 64 个连接，并关闭预加载。不要添加 `--preload` 或覆盖为 sync worker。监听地址和端口仍按环境变量 > `config.yaml` 读取，默认 `127.0.0.1:8000`；需要监听所有 IPv4 接口时，可在上述启动命令前设置：
 
@@ -131,7 +138,7 @@ export APP_HOST=0.0.0.0
 export APP_PORT=8000
 ```
 
-启动后访问 `/api/v1/health` 和 `/docs` 验证服务，对应模块或文档开关须开启。前台运行时按 Ctrl+C 停止。Windows 本地使用上面的 `uv run python src/app.py`；生产容器按下节启动，镜像已配置 Gunicorn 命令，无需手动进入容器运行。
+启动后访问 `/api/v1/health` 和 `/docs` 验证服务，对应模块或文档开关须开启。前台运行时按 Ctrl+C 停止。Windows 本地使用上面的 `uv run python src/app.py`；生产容器按下节启动，镜像复用 `deploy/run_gunicorn.sh`，无需手动进入容器运行。
 
 ## 统一响应与模块约定
 
@@ -152,7 +159,7 @@ docker build -f docker/Dockerfile -t redstinger:local .
 docker run --rm -p 8000:8000 redstinger:local
 ```
 
-需要代理构建时，先填写 `scripts/build.sh` 中的 `PROXY_HOST`，再执行 `sh scripts/build.sh`。
+需要代理构建时，先填写 `docker/build.sh` 中的 `PROXY_HOST`，再执行 `sh docker/build.sh`。
 
 镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn/gevent，由非 root 用户运行，默认监听容器的 `0.0.0.0:8000`。生产配置为 2 个 gevent worker、每个 worker 连接上限 64，关闭应用预加载；保留镜像的 Gunicorn 启动方式。通过 `APP_NAME`、`APP_HOST`、`APP_PORT` 覆盖应用配置，Gunicorn 和健康探针读取同一配置；更改端口时同步调整 `-p` 映射。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。关闭健康检查模块时，Docker 启动必须加 `--no-healthcheck`；独立探针会明确报错，不会把停用状态当作健康。
 

@@ -1,7 +1,9 @@
 **
 !docker/
 !docker/Dockerfile
-!docker/gunicorn.conf.py
+!deploy/
+!deploy/gunicorn.conf.py
+!deploy/run_gunicorn.sh
 !pyproject.toml
 !uv.lock
 !README.md

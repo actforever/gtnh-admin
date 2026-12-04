@@ -26,7 +26,7 @@ from gevent.server import StreamServer
 
 from utils import config
 
-mode, config_path = sys.argv[1:]
+mode, config_path, server_kind = sys.argv[1:]
 expected_command = "whitelist add Steve" if mode == "write_timeout" else "list"
 request_path = (
     "/api/v1/rcon/whitelist/add?player_name=Steve"
@@ -128,10 +128,16 @@ application = create_app()
 if mode != "success":
     # 公开配置仍是整数；测试用短截止时间减少等待。
     application.config["RCON"]["timeout"] = 2.0
-http_server = WSGIServer(
-    ("127.0.0.1", 0), application, log=None, error_log=None, spawn=64
-)
-http_server.start()
+if server_kind == "werkzeug":
+    from werkzeug.serving import make_server
+
+    http_server = make_server("127.0.0.1", 0, application, threaded=True)
+    http_task = gevent.spawn(http_server.serve_forever)
+else:
+    http_server = WSGIServer(
+        ("127.0.0.1", 0), application, log=None, error_log=None, spawn=64
+    )
+    http_server.start()
 
 
 def http_get(path, trace_id):
@@ -181,7 +187,11 @@ try:
 finally:
     release_reply.set()
     pending.kill(block=True)
-    http_server.stop(timeout=1)
+    if server_kind == "werkzeug":
+        http_task.kill(block=True)
+        http_server.server_close()
+    else:
+        http_server.stop(timeout=1)
     for connection in connections:
         connection.close()
     rcon_server.stop(timeout=1)
@@ -191,7 +201,10 @@ finally:
 @pytest.mark.parametrize(
     ("mode", "status"), [("success", 200), ("timeout", 504), ("write_timeout", 502)]
 )
-def test_gevent_serves_health_during_rcon_and_closes_connection(tmp_path, mode, status):
+@pytest.mark.parametrize("server_kind", ["gevent", "werkzeug"])
+def test_gevent_serves_health_during_rcon_and_closes_connection(
+    tmp_path, mode, status, server_kind
+):
     project_root = Path(__file__).resolve().parents[1]
     environment = {
         key: value
@@ -213,6 +226,7 @@ def test_gevent_serves_health_during_rcon_and_closes_connection(tmp_path, mode, 
             _CHILD_SCRIPT,
             mode,
             str(tmp_path / "gevent-config.yaml"),
+            server_kind,
         ],
         cwd=project_root,
         env=environment,
