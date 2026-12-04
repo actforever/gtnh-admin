@@ -30,7 +30,11 @@ Service 解析原版英文旧格式和新版格式，兼容颜色码、换行、
 
 服务层定义业务异常，由 Controller 分别映射业务码和 HTTP 状态。已知命令拒绝返回业务码 1006 / HTTP 502；写命令发出后超时、断线、协议异常或无法识别回复时，返回结果未知的业务码 1007 / HTTP 502。此时先通过白名单查询确认实际状态，再决定是否再次操作；所有命令均不自动重试。Service 的非法用户名异常映射业务码 1008 / HTTP 422，HTTP 参数校验仍使用标准 422 响应。1001 至 1005 的业务码与 HTTP 状态映射保持不变，1004 的 RCON 超时范围扩展为整次操作总时限。
 
-GTNH 性能接口未来放在 `/api/v1/gtnh` 下，不属于 RCON 连接状态检查。当前没有存档 `/save` 接口，也未实现启动、停止或文件备份。
+GTNH 性能接口未来放在 `/api/v1/gtnh` 下，不属于 RCON 连接状态检查。存档和文件备份尚未实现。
+
+生命周期使用独立的 `gtnh_control` Blueprint，随 `gtnh.control.enabled` 按需加载。`control_api.py` 映射 HTTP 方法、响应和业务异常。`service/control_service.py` 根据配置选择驱动。抽象类 `GTNHControl` 定义 `start`、`stop`、`status`，并以 `restart` 模板组合前两步。驱动确认目标状态后才返回，失败抛出异常。新增驱动须同步扩展配置校验和驱动映射。
+
+`DockerGTNHControl` 每次请求建立 SDK 会话，按准确容器名查询，按 ID 修改和复查。gevent 总时限覆盖一次完整操作，包括重启的两步。启停使用临时目录中的非阻塞文件锁，将同一后端实例内的 Gunicorn worker 串行化。状态查询不拿锁。锁在请求结束时释放，不协调外部 Docker 客户端、其他部署实例或超时后仍在执行的 Engine 操作。
 
 日志入口为 `utils/log.py` 的原生 `log` 实例。应用工厂启动时配置控制台及可选文件 handler，并让 Flask `app.logger` 共享此实例。`utils/logger.py` 的格式化器注入请求 trace ID，因此未处理异常的日志和 API 错误响应头可以关联。无请求上下文的日志使用 `-`，不生成虚假的请求标识。
 

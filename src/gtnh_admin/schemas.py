@@ -1,4 +1,4 @@
-"""RCON 接口的查询参数和 OpenAPI 响应模型。"""
+"""GTNH 接口的查询参数和 OpenAPI 响应模型。"""
 
 from marshmallow import Schema, fields, validate
 
@@ -76,3 +76,16 @@ class WhitelistChangeSchema(Schema):
 
 class WhitelistChangeResponseSchema(ApiResponseSchema):
     data = fields.Nested(WhitelistChangeSchema, required=True)
+
+
+class ControlStatusSchema(Schema):
+    driver = fields.String(required=True)
+    state = fields.String(required=True, metadata={"description": "驱动报告的原始状态"})
+    running = fields.Boolean(
+        required=True,
+        metadata={"description": "容器处于 running 状态，游戏可能仍在加载"},
+    )
+
+
+class ControlResponseSchema(ApiResponseSchema):
+    data = fields.Nested(ControlStatusSchema, required=True)

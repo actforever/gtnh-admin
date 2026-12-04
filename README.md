@@ -8,13 +8,13 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 
 | 模块 | 用途 | 当前能力 | 开关 |
 | --- | --- | --- | --- |
-| `gtnh_admin` | 管理 GTNH 服务端 | RCON 连接检测、在线玩家查询与白名单查询/增删 | `gtnh.enabled`，默认开启 |
+| `gtnh_admin` | 管理 GTNH 服务端 | RCON 查询与白名单增删、按需启用 Docker 生命周期控制 | `gtnh.enabled`，默认开启 |
 | `health_check` | HTTP 健康检查 | `GET /api/v1/health` | `health_check.enabled`，默认开启 |
 | `utils` | 全项目共用工具 | 配置、请求 trace ID 与日志器 | 基础设施，无开关 |
 | `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 | 基础设施，无开关 |
 | `clients` | 第三方 API 客户端封装 | 预留模块 | 基础设施，无开关 |
 
-健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。GTNH RCON 接口按请求连接配置的服务端；启动、停止、存档、备份和性能监控尚未实现。
+健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。GTNH RCON 接口按请求连接配置的服务端；容器启停由独立开关控制。存档、备份和性能监控尚未实现。
 
 设置 `GTNH_ENABLED=false` 或 `HEALTH_CHECK_ENABLED=false` 可关闭对应业务模块，环境变量优先于文件。关闭后应用不导入、初始化或注册该模块，接口返回 404，也不出现在 OpenAPI 中；该模块的业务配置和业务环境变量不参与校验。两个模块都关闭时应用仍可启动，文档由独立的 `app.docs.enabled` 控制。开关格式与校验边界见 [配置说明](docs/configuration.md)。
 
@@ -38,9 +38,11 @@ redstinger/
 │   │   └── model.py              # Model：数据库实体；当前无实体
 │   ├── gtnh_admin/
 │   │   ├── api.py                # RCON 查询与白名单接口
-│   │   ├── schemas.py            # RCON 参数与响应模型
+│   │   ├── control_api.py        # 生命周期接口
+│   │   ├── schemas.py            # GTNH 参数与响应模型
 │   │   ├── model.py              # 暂无数据库实体
 │   │   └── service/
+│   │       ├── control_service.py # 生命周期策略与 Docker 驱动
 │   │       └── rcon_service.py   # RCON 连接、固定命令与结果解析
 │   ├── common/
 │   │   ├── http/
@@ -156,6 +158,21 @@ docker run --rm -p 8000:8000 redstinger:local
 
 默认输出到控制台；通过 `LOG_LEVEL` 设置最低级别，配置 `LOG_DIR` 后增加按天轮转的文件日志。`.env.example` 提供变量示例，应用不会自动读取 `.env`。详情见 [日志说明](docs/logging.md) 和 [配置说明](docs/configuration.md)。
 
+## GTNH 生命周期
+
+启用 `gtnh.control.enabled` 并填写 `gtnh.control.container_name` 后，可控制指定 Docker Engine 上已有的容器。该功能默认关闭，关闭时不导入 Docker SDK，也不注册相应路由或 Swagger 条目。父开关 `gtnh.enabled` 对整个模块生效。
+
+| 方法与路径 | 行为 |
+| --- | --- |
+| `GET /api/v1/gtnh/status` | 查询容器状态 |
+| `POST /api/v1/gtnh/start` | 启动，已运行时直接返回 |
+| `POST /api/v1/gtnh/stop` | 请求停止，已停止时直接返回 |
+| `POST /api/v1/gtnh/restart` | 确认停止后启动，原本已停止时直接启动 |
+
+请求无需参数或正文。成功时 `data` 形如 `{"driver":"docker","state":"running","running":true}`。容器运行时 GTNH 可能仍在加载，可另查 `/api/v1/gtnh/rcon/status` 确认 RCON 登录。启停不依赖 RCON 密码。
+
+HTTP 当前无鉴权。启用前请限制访问来源，并验证容器能正常保存世界、响应停止信号。具体配置、错误处理和验收见 [配置说明](docs/configuration.md#生命周期驱动) 和 [部署说明](docs/deployment.md#docker-生命周期控制)。
+
 ## GTNH RCON 接口
 
 在 `config.yaml` 配置 `gtnh.rcon_host`、`rcon_port`、`rcon_password`、`rcon_timeout`，对应 `GTNH_RCON_*` 环境变量优先；字段和默认值见 [配置说明](docs/configuration.md)。`gtnh.enabled=false` 会移除整个模块的接口；模块启用但 RCON 密码留空时，接口仍注册，调用返回业务码 1001 / HTTP 503，不影响 HTTP 启动和已启用的健康检查。`rcon_timeout` 是整次连接、认证和命令操作共用的总秒数，默认 5 秒，同时作为客户端 socket 超时值。
@@ -203,4 +220,4 @@ docker run --rm -p 8000:8000 redstinger:local
 
 业务码与 HTTP 状态分别表示业务结果和 HTTP 结果。写入后超时、断线、协议异常或无法识别回复不会被当作明确失败，也不会自动重试；应先查询白名单，再决定下一次操作。
 
-错误正文仍为 `code`、`message`、`data`，追踪标识位于 `X-Trace-ID` 响应头。名单解析支持原版英文旧/新格式、颜色码和逗号或 `and` 分隔，模组或语言修改的格式需按实际输出适配。性能接口未来放在 `/api/v1/gtnh` 下；存档 `/save`、启动、停止和文件备份尚未实现。实际 GTNH/NAS 验收见 [部署说明](docs/deployment.md)。
+错误正文仍为 `code`、`message`、`data`，追踪标识位于 `X-Trace-ID` 响应头。名单解析支持原版英文旧/新格式、颜色码和逗号或 `and` 分隔，模组或语言修改的格式需按实际输出适配。性能接口未来放在 `/api/v1/gtnh` 下；存档 `/save` 和文件备份尚未实现。实际 GTNH/NAS 验收见 [部署说明](docs/deployment.md)。

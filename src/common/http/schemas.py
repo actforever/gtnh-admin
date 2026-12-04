@@ -18,6 +18,16 @@ TRACE_ID_HEADERS = {
 }
 
 
+TRACE_PARAMETERS = [
+    {
+        "in": "header",
+        "name": "X-Trace-ID",
+        "required": False,
+        **TRACE_ID_HEADERS["X-Trace-ID"],
+    }
+]
+
+
 class ApiResponseSchema(Schema):
     code = fields.Integer(required=True)
     message = fields.String(required=True)

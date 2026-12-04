@@ -22,6 +22,19 @@ gtnh:
   rcon_password: ""
   # GTNH_RCON_TIMEOUT：整次 RCON 连接、认证和命令操作的总秒数。
   rcon_timeout: 5
+  control:
+    # GTNH_CONTROL_ENABLED 开启容器状态和启停接口。
+    enabled: false
+    # GTNH_CONTROL_DRIVER 选择生命周期驱动。
+    driver: docker
+    # GTNH_CONTROL_ENGINE_URL 指定 Unix socket 或 https://主机:端口。
+    engine_url: unix:///var/run/docker.sock
+    # GTNH_CONTROL_CONTAINER_NAME 填写已有 GTNH 容器的准确名称。
+    container_name: ""
+    # GTNH_CONTROL_CERT_DIR 指定 HTTPS 证书目录，Unix socket 留空。
+    cert_dir: ""
+    # GTNH_CONTROL_TIMEOUT 限制整次操作的等待秒数。
+    timeout: 120
 
 health_check:
   # HEALTH_CHECK_ENABLED：是否启用健康检查模块。

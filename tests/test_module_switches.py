@@ -131,7 +131,7 @@ import sys
 from pathlib import Path
 
 disabled = json.loads(sys.argv[2])
-prefixes = []
+prefixes = ["docker", "gtnh_admin.control_api", "gtnh_admin.service.control_service"]
 if "gtnh" in disabled:
     prefixes.extend(("gtnh_admin", "mctools"))
 if "health_check" in disabled:

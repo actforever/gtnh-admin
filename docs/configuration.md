@@ -78,6 +78,21 @@ uv run python src/app.py
 
 Docker 只将 `config.example.yaml` 复制为镜像的 `/app/config.yaml`，不会打包开发机真实配置。镜像预设 `APP_HOST=0.0.0.0`，使默认发布端口可从容器外访问；需要更改主机时使用环境变量覆盖它。端口默认来自示例配置，设置 `APP_PORT` 后须同步调整端口映射。部署示例见 [deployment.md](deployment.md)。
 
+## 生命周期驱动
+
+`gtnh.control` 为可选子节，环境变量优先。父模块关闭时忽略整节。子开关关闭时仅校验该节为映射和开关值，跳过驱动参数。修改配置后重启服务。
+
+| gtnh.control 字段 | 环境变量 | 默认值与要求 |
+| --- | --- | --- |
+| `enabled` | `GTNH_CONTROL_ENABLED` | `false`，布尔规则同模块开关 |
+| `driver` | `GTNH_CONTROL_DRIVER` | `docker`，目前唯一驱动 |
+| `engine_url` | `GTNH_CONTROL_ENGINE_URL` | `unix:///var/run/docker.sock` 或 `https://主机:端口` |
+| `container_name` | `GTNH_CONTROL_CONTAINER_NAME` | 开启时必填，已有容器的准确名称 |
+| `cert_dir` | `GTNH_CONTROL_CERT_DIR` | 本地 socket 留空，HTTPS 使用绝对目录，内含 ca.pem、cert.pem、key.pem |
+| `timeout` | `GTNH_CONTROL_TIMEOUT` | `120` 秒，正整数，重启两步共用一个时限 |
+
+不使用 Docker CLI 的当前上下文选择目标。容器的镜像、启动命令、挂载和重启策略由部署者预先配置。Engine 不可达时应用仍可启动，调用生命周期接口时才报告错误。
+
 ## 日志环境变量
 
 日志配置由进程环境变量提供，保持现有规则：

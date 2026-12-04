@@ -4,7 +4,7 @@
 
 - redstinger 是独立 HTTP 后端，采用 Python 3.13、uv、Flask、Flask-Smorest、Marshmallow，使用 Gunicorn/gevent 的 greenlet 协作处理阻塞网络 I/O，不引入 asyncio。
 - 新功能按需增加到 `src/` 下的独立模块。MCP 和 AstrBot 协议适配属于其他项目。
-- 已实现健康检查、共享响应工具及 `gtnh_admin` 的 RCON 连接检测、在线玩家查询、白名单查询和增删；通用 `clients`、Redis 缓存仍为占位，GTNH 启停、存档、备份和性能监控尚未实现。
+- 已实现健康检查、共享响应工具及 `gtnh_admin` 的 RCON 连接检测、在线玩家查询、白名单查询和增删；通用 `clients`、Redis 缓存仍为占位，GTNH 已支持可选的 Docker 生命周期控制。存档、备份和性能监控尚未实现。
 - 不引入未使用的数据库、Redis 依赖或业务抽象。架构、命令、配置改变时同步更新 README、本文及相关文档。
 
 ## 模块与 MVC
@@ -80,4 +80,12 @@ Co-authored-by: Codex <codex@openai.com>
 - `gtnh.enabled=false` 时不导入或注册 GTNH 模块，接口为 404 且 OpenAPI 不含其条目；仅 RCON 密码为空时模块仍注册，调用返回业务码 1001 / HTTP 503，不阻止已启用的 HTTP 健康检查。服务端登录失败是上游错误，与未来的 HTTP 调用者鉴权无关。
 - 在线玩家返回 `online_count`、`max_players`、`players`；白名单返回 `count`、`players`，旧标题的 `seen` 不作人数上限，不推断白名单开关状态。解析失败、人数不一致、重复或非法名字返回错误，不静默当作空列表；新增回复格式须有样本依据和测试。
 - 已知命令拒绝为业务码 1006 / HTTP 502；写命令发出后超时、断线、协议错误或未知回复为业务码 1007 / HTTP 502，不能宣称写入失败，需提示先查名单再决定。Service 用户名错误为业务码 1008 / HTTP 422。不得记录密码或原始敏感异常。
-- `/status` 成功只表示连接和登录完成，返回非负 `elapsed_ms`；不是性能监控。未来性能接口放在 `/api/v1/gtnh` 下，当前不实现存档 `/save`、进程启停或文件备份。
+- `/status` 成功只表示连接和登录完成，返回非负 `elapsed_ms`；不是性能监控。未来性能接口放在 `/api/v1/gtnh` 下，当前不实现存档 `/save` 或文件备份。
+
+## GTNH 生命周期
+
+- `gtnh.control.enabled` 是默认关闭的子开关。仅当父子开关都开启时加载 `control_api.py` 和驱动，不在应用启动时连接 Engine。
+- `GET /api/v1/gtnh/status` 和同级 POST `start`、`stop`、`restart` 不接受外部参数。目标只能来自配置，不允许任意命令、容器创建、删除或强杀。
+- 新驱动实现 `GTNHControl` 的三个抽象方法，沿用重启模板、写入互斥和操作总时限。写后未确认返回 1105，不自动重试，未确认停止不得启动。
+- Docker 使用显式 Unix socket 或双向 TLS、准确容器名和同一次操作内固定的 ID。停止传 `timeout=-1`，客户端超时不取消 Engine 操作。容器运行不等于游戏就绪。
+- 本地只模拟 Engine 传输，不连接真实 Docker。部署权限、停止信号和故障处理见 `docs/deployment.md`。

@@ -78,7 +78,7 @@ docker stop redstinger
 docker rm redstinger
 ```
 
-停止时 Docker 将信号发送给 Gunicorn；后端容器不保存业务数据，白名单增删由 GTNH 服务端执行和保存。后续引入进程控制、文件备份或 Redis 时补充持久化及隔离验收方案。
+停止时 Docker 将信号发送给 Gunicorn；后端容器不保存业务数据，白名单增删由 GTNH 服务端执行和保存。停止 redstinger 不会停止 GTNH。
 
 ## 验证范围
 
@@ -104,7 +104,7 @@ Windows 本地测试验证配置合并、Gunicorn 配置值、健康探针参数
 
 白名单增删按当前约定使用 GET，访问 URL 就会触发修改；客户端和代理不得对这些地址预取或自动重试。收到业务码 1006 表示服务端明确拒绝命令；收到 1007 表示写入结果未知，应先通过白名单查询确认实际状态，再决定是否再次操作。连接断开或超时不证明命令未生效。
 
-当前 HTTP 接口按用户要求公开；RCON 密码仅用于后端连接，不是 HTTP 鉴权凭据。RCON 不提供传输加密，部署时限定在可信内网。RCON 只能操作正在运行的服务端，当前没有存档 `/save`、启动进程、备份文件或性能监控接口。
+当前 HTTP 接口按用户要求公开；RCON 密码仅用于后端连接，不是 HTTP 鉴权凭据。RCON 不提供传输加密，部署时限定在可信内网。RCON 只能操作正在运行的服务端，容器启停使用下文的独立驱动。存档、备份和性能监控尚未实现。
 
 Windows 本地验证使用模拟客户端、Flask test client，以及隔离子进程中的 gevent HTTP 服务和回环假 RCON；实际 RCON 端口连通性、模组回复格式、白名单修改及 Linux/NAS 容器连接仍需由用户在部署环境验收。
 
@@ -119,3 +119,33 @@ Windows 本地验证使用模拟客户端、Flask test client，以及隔离子�
 5. 查看 Gunicorn 启动日志和实际加载配置，确认使用 gevent 与 2 个 worker，未通过环境变量或启动参数改为 sync 或预加载。再次确认 `/docs`、OpenAPI、健康检查和现有 RCON 返回格式保持不变。
 
 本地隔离测试覆盖协作 I/O 的核心行为，不能代替 Linux Gunicorn 的进程模型、容器网络或真实 GTNH 验收。
+
+## Docker 生命周期控制
+
+只操作已有的 GTNH 容器。Docker Engine API 需为 1.41 或更新版本。镜像默认不挂载 socket，不开放生命周期接口。启用后，能访问 HTTP 服务的人就能启停 GTNH。只向可信管理员开放，建议将端口绑定到回环地址并通过受控入口访问。
+
+同机部署可将有权限的 Unix socket 挂载到容器内。redstinger 使用 UID 10001，需要额外赋予 socket 所属组的权限。**直接挂载 Docker socket 等于授予后端进程管理整个引擎的权限，即使挂载标记为只读。** 可用受限代理或 Engine 授权插件只允许版本查询、目标容器检查和启停。以下命令仅供已决定授予引擎权限的 Linux 隔离环境使用，先将 `gtnh` 替换为实际容器名。
+
+```sh
+docker run -d --name redstinger -p 127.0.0.1:8000:8000 \
+  --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock \
+  --group-add "$(stat -c '%g' /var/run/docker.sock)" \
+  -e GTNH_CONTROL_ENABLED=true -e GTNH_CONTROL_CONTAINER_NAME=gtnh \
+  redstinger:local
+```
+
+远程部署使用 `GTNH_CONTROL_ENGINE_URL=https://主机:2376` 和 `GTNH_CONTROL_CERT_DIR=/run/docker-certs`。将证书目录只读挂载到该路径，保证运行用户可读取。服务端证书须匹配主机名，客户端证书也应限制权限。见 [Docker Engine 访问保护](https://docs.docker.com/engine/security/protect-access/)。
+
+容器须长期保留，入口必须处理或转发 SIGTERM 或 SIGINT，并允许 Java 保存世界后退出。若启动脚本用 `while true` 重启 Java，先改为单次 `exec java` 或使用能转发信号、等待退出的入口。驱动不修改重启策略，不发送 RCON 命令。容器退出码不能证明存档成功。
+
+[Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 使用 `t=-1`，避免等待超时触发 SIGKILL。后端按配置限制等待时间，代理和客户端超时应略长于此值。**客户端断线或超时后，Engine 可能仍在执行停止。** 先查状态和日志，不要自动重发。重启中止可能留下已停止的容器，确认安全后再手动启动。
+
+| 业务码 | HTTP | 处理方式 |
+| --- | --- | --- |
+| 1101 | 502 | 检查 Engine 版本、权限、连接和证书 |
+| 1102 | 404 | 检查容器是否存在且名称完全匹配 |
+| 1103 | 409 | 检查并发操作、暂停或重启等状态、停止信号、自动删除设置和退出码 |
+| 1104 | 504 | 操作在写入前超时，检查网络或引擎 |
+| 1105 | 502 | 写入后未确认结果，先检查状态与日志 |
+
+隔离验收时，先备份测试世界并核对 `GET /api/v1/gtnh/status`。分别 POST 同级 `start`、`stop` 和 `restart`，核实容器 ID 未变、日志有保存完成记录、世界数据重启后仍在。停止后遇到 OOM 或退出码不属于 0、130、143，重启会中止。模拟慢停止时，验证健康检查仍可响应、并发启停返回 409、超时后不会接着启动。容器运行后另查 RCON 和游戏连接。若原 MCP 的恢复流程仍在使用，恢复期间须停用本控制入口，双方未共享恢复锁。

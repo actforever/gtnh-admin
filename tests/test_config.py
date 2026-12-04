@@ -12,6 +12,7 @@ from utils import config
 DEFAULT_APP = {"name": "redstinger", "host": "127.0.0.1", "port": 8000}
 EXPECTED_APP = {**DEFAULT_APP, "docs": {"enabled": True}}
 DEFAULT_GTNH = {
+    "control": {"enabled": False},
     "enabled": True,
     "rcon_host": "127.0.0.1",
     "rcon_port": 25575,
@@ -273,10 +274,10 @@ def test_gtnh_yaml_fields_and_partial_environment(config_file, monkeypatch):
     config_file.write_text(
         json.dumps({"app": DEFAULT_APP, "gtnh": settings}), encoding="utf-8"
     )
-    assert config.load_config()["gtnh"] == {"enabled": True, **settings}
+    assert config.load_config()["gtnh"] == {**DEFAULT_GTNH, **settings}
     monkeypatch.setenv("GTNH_RCON_PORT", "25577")
     assert config.load_config()["gtnh"] == {
-        "enabled": True,
+        **DEFAULT_GTNH,
         **settings,
         "rcon_port": 25577,
     }
@@ -300,7 +301,7 @@ def test_gtnh_environment_overrides_invalid_yaml_fields(config_file, monkeypatch
     }
     for field, value in expected.items():
         monkeypatch.setenv(f"GTNH_{field.upper()}", str(value))
-    assert config.load_config()["gtnh"] == {"enabled": True, **expected}
+    assert config.load_config()["gtnh"] == {**DEFAULT_GTNH, **expected}
 
 
 def test_gtnh_environment_supplies_missing_section(config_file, monkeypatch):

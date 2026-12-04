@@ -19,7 +19,7 @@ from common.http.api_response import (
     fail,
     ok,
 )
-from common.http.schemas import TRACE_ID_HEADERS, ApiResponseSchema
+from common.http.schemas import TRACE_ID_HEADERS, TRACE_PARAMETERS, ApiResponseSchema
 from gtnh_admin.schemas import (
     OnlinePlayersResponseSchema,
     PlayerNameQuerySchema,
@@ -30,14 +30,6 @@ from gtnh_admin.schemas import (
 from gtnh_admin.service import rcon_service
 
 bp = Blueprint("gtnh_admin", __name__, description="GTNH RCON 命令")
-_TRACE_PARAMETERS = [
-    {
-        "in": "header",
-        "name": "X-Trace-ID",
-        "required": False,
-        **TRACE_ID_HEADERS["X-Trace-ID"],
-    }
-]
 _ERROR_RESPONSES = {
     rcon_service.RconNotConfiguredError: (
         CODE_GTNH_NOT_CONFIGURED,
@@ -131,14 +123,14 @@ def _rcon_response(schema):
     return decorate
 
 
-@bp.route("/gtnh/rcon/list", methods=["GET"], parameters=_TRACE_PARAMETERS)
+@bp.route("/gtnh/rcon/list", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_rcon_response(OnlinePlayersResponseSchema)
 def online_players():
     """执行 list，查询当前在线玩家。"""
     return ok(rcon_service.get_online_players(current_app.config["GTNH"]))
 
 
-@bp.route("/gtnh/rcon/status", methods=["GET"], parameters=_TRACE_PARAMETERS)
+@bp.route("/gtnh/rcon/status", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_rcon_response(RconStatusResponseSchema)
 def rcon_status():
     """检查 RCON 连接和认证。
@@ -148,8 +140,8 @@ def rcon_status():
     return ok(rcon_service.get_rcon_status(current_app.config["GTNH"]))
 
 
-@bp.route("/gtnh/rcon/whitelist", methods=["GET"], parameters=_TRACE_PARAMETERS)
-@bp.route("/gtnh/rcon/whitelist/list", methods=["GET"], parameters=_TRACE_PARAMETERS)
+@bp.route("/gtnh/rcon/whitelist", methods=["GET"], parameters=TRACE_PARAMETERS)
+@bp.route("/gtnh/rcon/whitelist/list", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_rcon_response(WhitelistResponseSchema)
 def whitelist_list():
     """执行 whitelist list，查询白名单成员。
@@ -159,7 +151,7 @@ def whitelist_list():
     return ok(rcon_service.get_whitelist(current_app.config["GTNH"]))
 
 
-@bp.route("/gtnh/rcon/whitelist/add", methods=["GET"], parameters=_TRACE_PARAMETERS)
+@bp.route("/gtnh/rcon/whitelist/add", methods=["GET"], parameters=TRACE_PARAMETERS)
 @bp.arguments(PlayerNameQuerySchema, location="query", unknown=RAISE)
 @_rcon_response(WhitelistChangeResponseSchema)
 def whitelist_add(arguments):
@@ -174,7 +166,7 @@ def whitelist_add(arguments):
     )
 
 
-@bp.route("/gtnh/rcon/whitelist/remove", methods=["GET"], parameters=_TRACE_PARAMETERS)
+@bp.route("/gtnh/rcon/whitelist/remove", methods=["GET"], parameters=TRACE_PARAMETERS)
 @bp.arguments(PlayerNameQuerySchema, location="query", unknown=RAISE)
 @_rcon_response(WhitelistChangeResponseSchema)
 def whitelist_remove(arguments):

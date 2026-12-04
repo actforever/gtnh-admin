@@ -60,6 +60,10 @@ def create_app() -> Flask:
 
         app.config["GTNH"] = config["gtnh"]
         api.register_blueprint(gtnh_admin_bp, url_prefix="/api/v1")
+        if config["gtnh"]["control"]["enabled"]:
+            from gtnh_admin.control_api import bp as control_bp
+
+            api.register_blueprint(control_bp, url_prefix="/api/v1")
 
     @app.after_request
     def add_trace_header(response):
