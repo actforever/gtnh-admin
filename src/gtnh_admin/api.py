@@ -78,19 +78,20 @@ def _control():
 def status():
     """同步查询当前服务状态，不返回任务记录、不等待启停任务。"""
     result = _control().status()
-    return response.ok(result, message=result["message"])
+    return response.ok(result, message=result.pop("message"))
 
 
 @bp.route("/gtnh/control/info", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlInfoResponseSchema)
 def info():
-    """检查控制器健康状态，返回精简 Engine 信息。"""
-    return response.ok(_control().info())
+    """检查服务控制器健康状态与响应耗时。"""
+    result = _control().info()
+    return response.ok(result, message=result.pop("message"))
 
 
 def _operation_response(result):
     http = HTTPStatus.ACCEPTED if result["in_progress"] else HTTPStatus.OK
-    return response.ok(result, message=result["message"]), http
+    return response.ok(result, message=result.pop("message")), http
 
 
 @bp.route("/gtnh/control/start", methods=["POST"], parameters=TRACE_PARAMETERS)

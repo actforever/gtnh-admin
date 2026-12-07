@@ -93,7 +93,7 @@ Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API �
 
 新任务返回 202、accepted=true、in_progress=true，并说明“已提交启动操作”或“已提交停止操作”等具体动作。Docker 已是 removing 时不创建任务，返回 202、accepted=false、in_progress=true、“正在移除服务”；start/restart 不自动续接，移除完成后需重新提交。各请求根据实况独立判断，不使用操作锁或任务记录。预检查失败直接返回错误。
 
-status 包含 state/message/running/container_id/checked_at，状态值来自 [Docker ContainerState](https://docs.docker.com/reference/api/engine/version/v1.57/schemas/ContainerState/)。removing 提示“正在移除服务”，absent 提示“服务不存在”。不缓存后台任务状态；停止等待时 Docker 仍可能返回 running，删除很快时轮询可能直接读到 absent，均以当次 inspect 为准。
+status 的 data 包含 state/running/checked_at，状态说明位于顶层 message（removing 提示“正在移除服务”，absent 提示“服务不存在”）；写接口的 data 仅包含 accepted/in_progress/state；info 仅返回 healthy 与 elapsed_ms。不缓存后台任务状态；停止等待时 Docker 仍可能返回 running，删除很快时轮询可能直接读到 absent，均以当次 inspect 为准。
 
 status/info 同步读 Engine，不创建查询任务、不等启停任务，仍可能等待网络，受 engine.timeout 限制。status 网络失败为 1101/502 或 1104/504；info 返回 healthy=false。running 不等于游戏已就绪，另查 RCON 和游戏登录。
 

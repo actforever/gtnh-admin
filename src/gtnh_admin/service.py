@@ -329,42 +329,25 @@ class DockerGTNHControl(GTNHControl):
         state = self._state()
         return {
             "state": state.name,
-            "message": state.message,
             "running": state.running,
-            "container_id": state.container.id if state.container else None,
             "checked_at": _now(),
+            "message": state.message,
         }
 
     def info(self):
-        """
-        查询 DockerEngine 当前连接状态
-        """
         started = perf_counter()
-        result = {
-            "type": "docker",
-            "url": self.driver_config["engine"]["url"],
-            "healthy": False,
-        }
+        healthy, message = False, "ok"
         try:
             with self._client(timeout=self.engine_timeout) as client:
-                details = client.info()
-                result.update(
-                    healthy=True,
-                    engine={
-                        key: details.get(source)
-                        for key, source in (
-                            ("version", "ServerVersion"),
-                            ("os", "OSType"),
-                            ("architecture", "Architecture"),
-                            ("cpus", "NCPU"),
-                            ("memory_bytes", "MemTotal"),
-                        )
-                    },
-                )
+                client.info()
+                healthy = True
         except ControlError as ex:
-            result.update(error=type(ex).__name__, message=type(ex).__doc__)
-        result["elapsed_ms"] = round((perf_counter() - started) * 1000, 3)
-        return result
+            message = str(ex) or type(ex).__doc__
+        return {
+            "healthy": healthy,
+            "elapsed_ms": round((perf_counter() - started) * 1000, 3),
+            "message": message,
+        }
 
     def start(self):
         state = self._state()

@@ -249,16 +249,8 @@ def test_info_authenticates_without_sending_a_command(configured_client, fake_rc
     assert response.json["code"] == 0
     assert response.headers["Cache-Control"] == "no-store"
     data = response.json["data"]
-    assert set(data) == {
-        "host",
-        "port",
-        "healthy",
-        "connected",
-        "authenticated",
-        "elapsed_ms",
-    }
-    assert data["connected"] is True
-    assert data["authenticated"] is True
+    assert set(data) == {"healthy", "elapsed_ms"}
+    assert data["healthy"] is True
     assert isinstance(data["elapsed_ms"], float)
     assert data["elapsed_ms"] >= 0
     connection = fake_rcon.instances[0]
@@ -687,13 +679,15 @@ def test_rcon_deadline_closes_connection_without_retry(
     assert len(connection.commands) == (1 if stage == "command" else 0)
 
 
-def test_rcon_info_contains_target_and_matches_schema(configured_client, fake_rcon):
+def test_rcon_info_matches_schema_and_hides_target_details(
+    configured_client, fake_rcon
+):
     from rcon.schemas import RconInfoResponseSchema
 
     response = configured_client.get("/api/v1/rcon/info")
-    assert response.json["data"]["host"] == "configured-server"
-    assert response.json["data"]["port"] == 25576
+    assert set(response.json["data"]) == {"healthy", "elapsed_ms"}
     assert response.json["data"]["healthy"] is True
+    assert "configured-server" not in response.text
     assert RconInfoResponseSchema().validate(response.json) == {}
     for path in (
         "/api/v1/rcon/status",

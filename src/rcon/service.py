@@ -130,11 +130,7 @@ def get_rcon_info(settings: dict) -> dict:
     with _connection(settings):
         pass
     return {
-        "host": settings["host"],
-        "port": settings["port"],
         "healthy": True,
-        "connected": True,
-        "authenticated": True,
         "elapsed_ms": round((perf_counter() - start) * 1000, 3),
     }
 

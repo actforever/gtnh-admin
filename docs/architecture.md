@@ -18,7 +18,7 @@ X-Trace-ID 只出现在请求/响应头和请求日志中，合法上游值原�
 
 rcon/api.py 调用 rcon/service.py，使用独立 rcon 配置。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，写操作通过 player_name 查询参数传名。原 /api/v1/gtnh/rcon/* 和 RCON status 均移除。
 
-info 只连接、认证并关闭，返回 host、port、healthy、connected、authenticated、elapsed_ms；elapsed_ms 是连接、认证及关闭总耗时，不是 ICMP ping 或游戏 tick 延迟。认证和网络失败沿用各自业务错误，不伪装成功。
+info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 host/port）；elapsed_ms 是连接、认证及关闭总耗时，不是 ICMP ping 或游戏 tick 延迟。认证和网络失败沿用各自业务错误，不伪装成功。
 
 名单解析保留原版新旧英文格式、颜色码、逗号及 and 分隔支持；未知格式、人数不符或非法/重复名字拒绝。名字允许 1–16 位英文字母、数字、下划线，兼容历史短名字。白名单列表不代表是否开启白名单限制。写参数在 HTTP 与 Service 层都校验，不能传目标、凭据或任意命令。
 
@@ -40,7 +40,7 @@ stop 对 running/restarting 不传 timeout，遵循容器 StopTimeout 或 Engine
 
 不维护 operation.lock、operation.json、owner 或 owner.lock；旧文件不读取、不修改。后台不再对 start/stop/remove 追加 inspect 或 reload，也不生成结果状态快照；只记录命令执行结果，服务状态由用户调用 status 查询。任务结果仅存于当前 greenlet，进程退出不恢复执行；后续请求重新读实况，不受历史任务影响。所有 worker 使用相同配置与 runtime，以复用持久化容器名。
 
-GET status 是有界的只读 Engine inspect，返回 state/message/running/container_id/checked_at，不等待启停任务。没有容器返回 absent 与“服务不存在”，removing 提示“正在移除服务”。状态只来自当次 Engine 查询，后台 409 不缓存、不回写已发出的 HTTP 响应；Docker 停止等待时仍可能报告 running。running 不代表游戏就绪。GET info 返回 type、healthy、URL、elapsed_ms 与精简 Engine 信息；错误不输出环境、凭据或证书内容。
+GET status 是有界的只读 Engine inspect，顶层 message 返回状态说明，data 仅含 state/running/checked_at（不暴露 container_id，不重复 message），不等待启停任务。没有容器返回 absent 与“服务不存在”，removing 提示“正在移除服务”。状态只来自当次 Engine 查询，后台 409 不缓存、不回写已发出的 HTTP 响应；Docker 停止等待时仍可能报告 running。running 不代表游戏就绪。GET info 仅返回 healthy 与 elapsed_ms，异常说明放顶层 message，不输出底层驱动、URL、宿主机、环境、凭据或证书内容。
 
 ## 配置与日志
 

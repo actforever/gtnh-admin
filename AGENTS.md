@@ -73,7 +73,7 @@ Co-authored-by: Codex <codex@openai.com>
 ## RCON 模块
 
 - RCON 为独立 src/rcon 模块，使用 api.py、service.py、model.py、schemas.py；配置位于 rcon.*，变量为 RCON_*，开关独立于 gtnh.enabled。
-- GET /api/v1/rcon/info 只连接、认证并关闭，返回目标 host/port、healthy、connected、authenticated、elapsed_ms；耗时不是游戏性能或 ping。GET list 查询在线玩家，GET whitelist 与 whitelist/list 查询同一名单。
+- GET /api/v1/rcon/info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 host/port）；耗时不是游戏性能或 ping。GET list 查询在线玩家，GET whitelist 与 whitelist/list 查询同一名单。
 - POST whitelist/add、whitelist/remove 使用 player_name 查询参数；GET/HEAD 必须返回 405 且不执行写命令。所有 RCON 响应 no-store。名字为 1–16 位英文字母、数字或下划线，HTTP 与 Service 双重校验，拒绝未知写查询参数。
 - 每请求独立 mctools 连接，由 gevent patch 后的 socket 让出等待；只执行固定命令，不接受目标、密码或任意命令参数，不自动重试。rcon.timeout 限制整次连接、认证和命令操作，部分数据不重置计时。
 - RCON 密码为空时返回 1001/503，不阻止 HTTP 启动；停用 rcon 才移除路由及依赖导入。认证失败为上游错误，不是 HTTP 调用者鉴权。
@@ -99,8 +99,8 @@ Co-authored-by: Codex <codex@openai.com>
 - start/stop/restart 先同步调用 status，响应 data.state 是预检查状态。已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false 与明确提示。removing 返回 202、accepted=false、in_progress=true、“正在移除服务”，启动/重启需移除完成后重新提交。仍存在的已退出容器需由 stop 清理。
 - 需要执行时派发 gevent greenlet，返回 202、accepted=true、in_progress=true 与提交的具体动作。各请求独立执行，不设置操作锁或任务去重；in_progress 表示本次已提交任务或 Docker 正在移除。写接口不返回 operation 快照。
 - 后台执行前再次检查准确名称与当前状态，随后固定容器 ID 操作。并发请求由 Engine 处理冲突，后端不串行化多步操作，不承诺 start/stop/restart 组合原子性。
-- status 只读 Engine，返回 state/message/running/container_id/checked_at，不等待启停任务；网络受 engine.timeout 限制。running 不代表游戏就绪，absent 表示未创建/已删除，removing 提示“正在移除服务”。只读当次 Engine 状态；不把后台结果缓存为 status，也不回写已发出的响应。
-- info 返回控制器健康与精简 Engine 信息，不泄露环境、凭据或证书；URL 只允许 Unix socket 或 HTTPS 双向 TLS。
+- status 只读 Engine，顶层 message 描述服务状态，data 仅返回 state/running/checked_at（不暴露 container_id，不重复 message），不等待启停任务；网络受 engine.timeout 限制。running 不代表游戏就绪，absent 表示未创建/已删除，removing 提示“正在移除服务”。只读当次 Engine 状态；不把后台结果缓存为 status，也不回写已发出的响应。
+- info 仅返回控制器 healthy 与 elapsed_ms，异常说明放顶层 message，不暴露 url、驱动类型、Engine/宿主机信息、凭据或证书；URL 配置仍只允许 Unix socket 或 HTTPS 双向 TLS。
 - 支持停止 restarting 容器；stop 不传 timeout，沿用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒），到期由 Engine 发送 SIGKILL；禁止覆盖为无限等待。gtnh.control.timeout 仅限制后台任务总时长，客户端超时不取消 Engine 操作。created/exited 直接删除，不按退出码、OOM 或停止配置拦截；运行前仍校验停止信号和 AutoRemove，stop 成功返回后直接 remove。start/stop/remove 后不再额外查询或确认状态，不返回后台结果快照；实际状态由用户调用 status 查询。停止/删除的 404 视为已不存在，以 INFO 提示；只识别删除同一容器时的 removal already in progress 409，提示“正在移除服务”，不报成功完成、不继续本次重启创建。其他 409 为 ControlConflict，其他命令异常或超时中止后续步骤。失败记录安全日志，不自动重试；下一次显式调用重新检查 Docker 实况，不受旧文件阻止。
 - worker 退出不自动恢复任务；后续请求重新判断状态。名称生成锁随进程退出释放，文件可保留。升级须重启所有 worker，旧文件残留无需清理。
 - 本地用真实 SDK 加模拟 HTTP 验证停止、删除、失败和并发；覆盖重复请求独立提交、旧操作锁忽略、容器名跨进程复用与配置优先级。真实 Linux/Gunicorn/Engine/GTNH 验收由用户完成，见 docs/deployment.md。

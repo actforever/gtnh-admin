@@ -39,11 +39,7 @@ class PlayerNameQuerySchema(Schema):
 
 
 class RconInfoSchema(Schema):
-    host = fields.String(required=True)
-    port = fields.Integer(required=True)
     healthy = fields.Boolean(required=True)
-    connected = fields.Boolean(required=True)
-    authenticated = fields.Boolean(required=True)
     elapsed_ms = fields.Float(
         required=True,
         validate=validate.Range(min=0),

@@ -179,7 +179,7 @@ gtnh.enabled 控制模块初始化和全部控制接口；gtnh.control.driver �
 | 方法与路径 | 行为 |
 | --- | --- |
 | GET /api/v1/gtnh/control/status | 只读查询当前服务状态 |
-| GET /api/v1/gtnh/control/info | 控制器健康及精简 Engine 信息 |
+| GET /api/v1/gtnh/control/info | 控制器健康状态与响应耗时 |
 | POST /api/v1/gtnh/control/start | 先查状态；已运行直接提示，否则后台创建运行 |
 | POST /api/v1/gtnh/control/stop | 先查状态；不存在直接提示，否则后台停止删除 |
 | POST /api/v1/gtnh/control/restart | 后台停止、删除，再创建运行 |
@@ -197,7 +197,7 @@ gtnh.enabled 控制模块初始化和全部控制接口；gtnh.control.driver �
 
 需要执行时 accepted=true、in_progress=true。各请求独立提交，不设置操作锁、不读取任务记录。后台只对同一容器的删除 409 `removal of container … is already in progress` 提示“正在移除服务”；停止/删除的 404 提示“服务不存在”，按已清理处理。其他 409 仍为冲突，网络异常和超时仍报错。重启遇到正在移除会中止本次后续创建，不会自动等待或重试。
 
-status 包含 state、message、running、container_id、checked_at，是 Engine inspect 的受限视图。removing 的说明为“正在移除服务”，absent 为“服务不存在”。不缓存异步任务结果，不追加状态确认查询；后台稍后收到的响应不会改写已经返回的 HTTP 内容。停止等待期间 Docker 仍可能报告 running，移除很快时轮询也可能直接看到 absent。running 不等于游戏就绪，另查 RCON 或游戏连接。
+status 的 data 包含 state、running、checked_at，状态说明放在顶层 message（removing 为“正在移除服务”，absent 为“服务不存在”）；写接口的 data 仅含 accepted、in_progress、state，操作说明同样放顶层 message；info 的 data 仅含 healthy、elapsed_ms，不暴露底层容器或驱动细节。不缓存异步任务结果，不追加状态确认查询；后台稍后收到的响应不会改写已经返回的 HTTP 内容。停止等待期间 Docker 仍可能报告 running，移除很快时轮询也可能直接看到 absent。running 不等于游戏就绪，另查 RCON 或游戏连接。
 
 runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，多个 worker 共用。启停不加锁；旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
 
@@ -209,7 +209,7 @@ stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出
 
 | 方法与路径 | 用途 |
 | --- | --- |
-| GET /api/v1/rcon/info | 返回 host、port、healthy、connected、authenticated、elapsed_ms |
+| GET /api/v1/rcon/info | 返回 healthy、elapsed_ms（连接与认证耗时） |
 | GET /api/v1/rcon/list | 查询 online_count、max_players、players |
 | GET /api/v1/rcon/whitelist | 查询 count、players |
 | GET /api/v1/rcon/whitelist/list | 同上 |

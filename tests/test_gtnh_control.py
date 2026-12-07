@@ -176,7 +176,7 @@ def finish(engine, action):
     assert result.status_code == 202
     assert result.json["data"]["accepted"]
     assert "已提交" in result.json["message"]
-    assert result.json["data"]["message"] == result.json["message"]
+    assert "message" not in result.json["data"]
     assert result.headers["X-Trace-ID"] == "op-1"
     assert result.headers["Cache-Control"] == "no-store"
     engine.control.task.join(timeout=2)
@@ -241,13 +241,7 @@ def test_stop_then_remove_keeps_mounts_and_volumes(engine):
     ]
     snapshot = engine.client.get(BASE + "/status").json["data"]
     assert snapshot["state"] == "absent" and snapshot["running"] is False
-    assert set(snapshot) == {
-        "state",
-        "message",
-        "running",
-        "container_id",
-        "checked_at",
-    }
+    assert set(snapshot) == {"state", "running", "checked_at"}
 
 
 def test_restart_removes_old_container_before_creating_new_one(engine):
@@ -310,7 +304,6 @@ def test_already_in_target_state_does_not_write(engine, action):
                 "accepted": False,
                 "in_progress": False,
                 "state": "running" if action == "start" else "absent",
-                "message": expected_message,
             },
         }
         assert result.headers["Cache-Control"] == "no-store"
@@ -542,8 +535,8 @@ def test_repeated_operations_are_submitted_independently(engine, action, other_w
             data = response.json["data"]
             assert data["accepted"] and data["in_progress"]
             assert data["state"] == ("absent" if action == "start" else "running")
-            assert "已提交" in data["message"]
-            assert response.json["message"] == data["message"]
+            assert "已提交" in response.json["message"]
+            assert "message" not in data
         assert first_task is not second_task
         gevent.sleep(0)
         assert sum(path == engine.delay for _, path, _ in engine.calls) == 2
@@ -561,20 +554,18 @@ def test_repeated_operations_are_submitted_independently(engine, action, other_w
 def test_info_is_minimal_and_engine_failure_reports_unhealthy(engine):
     result = engine.client.get(BASE + "/info")
     assert result.status_code == 200
+    assert result.json["message"] == "ok"
     data = result.json["data"]
-    assert data["type"] == "docker" and data["healthy"]
-    assert data["url"] == "unix:///var/run/docker.sock" and data["elapsed_ms"] >= 0
-    assert set(data["engine"]) == {
-        "version",
-        "os",
-        "architecture",
-        "cpus",
-        "memory_bytes",
-    }
+    assert set(data) == {"healthy", "elapsed_ms"}
+    assert data["healthy"] is True and data["elapsed_ms"] >= 0
     assert "secret" not in result.text and "private" not in result.text
+    assert "docker" not in result.text.lower()
     engine.fail = "/version"
     failed = engine.client.get(BASE + "/info")
-    assert failed.status_code == 200 and not failed.json["data"]["healthy"]
+    assert failed.status_code == 200
+    assert failed.json["message"] == "服务控制器不可用"
+    assert set(failed.json["data"]) == {"healthy", "elapsed_ms"}
+    assert failed.json["data"]["healthy"] is False
     assert engine.client.get(BASE + "/status").status_code == 502
 
 
@@ -1217,15 +1208,17 @@ def test_removing_is_reported_without_a_new_task(engine, action):
     existing(engine, "removing")
     response = engine.client.get(BASE + "/status")
     assert response.json["message"] == "正在移除服务"
-    assert response.json["data"]["message"] == "正在移除服务"
+    assert set(response.json["data"]) == {"state", "running", "checked_at"}
     assert response.json["data"]["state"] == "removing"
     assert response.json["data"]["running"] is False
     assert ControlResponseSchema().validate(response.json) == {}
     result = engine.client.post(BASE + "/" + action)
     assert result.status_code == 202 and result.json["code"] == 0
-    assert result.json["data"]["accepted"] is False
-    assert result.json["data"]["in_progress"] is True
-    assert result.json["data"]["state"] == "removing"
+    assert result.json["data"] == {
+        "accepted": False,
+        "in_progress": True,
+        "state": "removing",
+    }
     assert result.json["message"] == "正在移除服务"
     assert ControlOperationResponseSchema().validate(result.json) == {}
     assert engine.control.task is None and writes(engine) == []
@@ -1234,7 +1227,7 @@ def test_removing_is_reported_without_a_new_task(engine, action):
     result = engine.client.get(BASE + "/status")
     assert result.json["data"]["state"] == "absent"
     assert result.json["message"] == "服务不存在"
-    assert result.json["data"]["container_id"] is None
+    assert "container_id" not in result.json["data"]
 
 
 @pytest.mark.parametrize("action", ["start", "stop", "restart"])
@@ -1434,7 +1427,7 @@ def test_status_messages_describe_service_without_container_jargon(
     response = engine.client.get(BASE + "/status")
     assert response.status_code == 200
     assert response.json["message"] == expected_message
-    assert response.json["data"]["message"] == expected_message
+    assert set(response.json["data"]) == {"state", "running", "checked_at"}
     assert "容器" not in response.json["message"]
 
 
@@ -1446,10 +1439,10 @@ def test_unsupported_states_report_snapshot_and_reject_operations(
     engine, status, expected_message
 ):
     existing(engine, status=status)
-    snapshot = engine.client.get(BASE + "/status").json["data"]
-    assert snapshot["state"] == status
-    assert snapshot["message"] == expected_message
-    assert snapshot["running"] is False
+    status_response = engine.client.get(BASE + "/status").json
+    assert status_response["message"] == expected_message
+    assert status_response["data"]["state"] == status
+    assert status_response["data"]["running"] is False
 
     start_response = engine.client.post(BASE + "/start")
     assert start_response.status_code == 409
