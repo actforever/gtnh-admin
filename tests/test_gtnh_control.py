@@ -189,7 +189,7 @@ def writes(engine):
 
 
 def test_start_creates_with_compose_options_without_pulling(engine):
-    options = engine.control.options["container"]
+    options = engine.control.driver_config["container"]
     options.update(
         command=["java", "-jar", "server.jar"],
         entrypoint=["/entrypoint.sh"],
@@ -223,7 +223,7 @@ def test_start_creates_with_compose_options_without_pulling(engine):
 
 
 def test_host_network_and_overridden_entrypoint_clear_image_command(engine):
-    engine.control.options["container"].update(
+    engine.control.driver_config["container"].update(
         network_mode="host", ports=[], entrypoint=["/entrypoint.sh"], command=None
     )
     assert finish(engine, "start")["status"] == "succeeded"
@@ -370,17 +370,17 @@ def test_start_conflicting_state_is_rejected_before_scheduling(engine, status):
     assert not (engine.control.workspace / "operation.json").exists()
 
 
-@pytest.mark.parametrize("action", ["start", "stop"])
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
 @pytest.mark.parametrize("failure", ["connection", "timeout"])
 def test_preflight_failure_does_not_accept_a_task(engine, action, failure):
-    if action == "stop":
+    if action != "start":
         existing(engine)
     path = "/containers/redstinger-gtnh/json"
     if failure == "connection":
         engine.fail = path
     else:
         engine.delay = path
-        engine.control.options["engine"]["timeout"] = 0.02
+        engine.control.engine_timeout = 0.02
     result = engine.client.post(BASE + "/" + action)
     assert result.status_code == (502 if failure == "connection" else 504)
     assert result.json["code"] == (1101 if failure == "connection" else 1104)
@@ -414,9 +414,9 @@ def test_preflight_does_not_block_other_workers(engine):
     assert not (engine.control.workspace / "operation.lock").exists()
 
 
-@pytest.mark.parametrize("action", ["start", "stop"])
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
 def test_background_task_rechecks_exact_name_after_preflight(engine, action):
-    if action == "stop":
+    if action != "start":
         existing(engine)
     result = engine.client.post(BASE + "/" + action)
     assert result.status_code == 202 and writes(engine) == []
@@ -483,9 +483,10 @@ def test_failed_stop_never_removes_or_starts(engine, field, value, error):
     assert "private" not in json.dumps(operation)
 
 
-def test_missing_image_does_not_create_or_pull(engine):
+@pytest.mark.parametrize("action", ["start", "restart"])
+def test_missing_image_does_not_create_or_pull(engine, action):
     engine.image_missing = True
-    assert finish(engine, "start")["error"] == "TargetNotFound"
+    assert finish(engine, action)["error"] == "TargetNotFound"
     assert writes(engine) == []
 
 
@@ -502,7 +503,7 @@ def test_failed_start_retains_created_container_for_explicit_cleanup(engine):
 def test_stop_timeout_does_not_block_later_explicit_requests(engine, caplog):
     existing(engine)
     engine.delay = "/containers/" + engine.id + "/stop"
-    engine.control.settings["timeout"] = 0.02
+    engine.control.control_timeout = 0.02
     assert finish(engine, "stop")["status"] == "uncertain"
     assert len(writes(engine)) == 1
     assert "ControlUncertain" in caplog.text
@@ -863,7 +864,7 @@ def test_restart_policy_translates_to_engine(
     engine, monkeypatch, value, policy, retries
 ):
     monkeypatch.setenv(PREFIX + "CONTAINER_RESTART", value)
-    engine.control.options = load_config()["gtnh"]["control"]["driver"]["config"]
+    engine.control.driver_config = load_config()["gtnh"]["control"]["driver"]["config"]
     assert finish(engine, "start")["status"] == "succeeded"
     assert engine.created_body["HostConfig"]["RestartPolicy"] == {
         "Name": policy,
@@ -1025,13 +1026,23 @@ def test_missing_container_name_is_persisted_and_reused(engine, value):
     settings = deepcopy(engine.control.settings)
     settings["driver"]["config"]["container"]["container_name"] = value
     workspace = engine.control.workspace / "auto-name"
-    first = service.DockerGTNHControl(settings, workspace)
+    first = service.DockerGTNHControl(
+        settings,
+        workspace,
+        engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
+        control_timeout=settings["timeout"],
+    )
     assert re.fullmatch(r"redstinger-gtnh-[0-9a-f]{32}", first.container_name)
     assert (workspace / "container_name").read_text(
         encoding="ascii"
     ) == first.container_name
     with portalocker.Lock(workspace / "container_name.lock", mode="a", timeout=0):
-        second = service.DockerGTNHControl(settings, workspace)
+        second = service.DockerGTNHControl(
+            settings,
+            workspace,
+            engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
+            control_timeout=settings["timeout"],
+        )
     assert first.container_name == second.container_name
     assert engine.calls == []
     assert not (workspace / "owner").exists()
@@ -1045,19 +1056,42 @@ def test_configured_name_overrides_persisted_name_without_changing_it(engine):
     options = settings["driver"]["config"]["container"]
     options.pop("container_name")
     workspace = engine.control.workspace / "auto-name"
-    generated = service.DockerGTNHControl(settings, workspace).container_name
+    generated = service.DockerGTNHControl(
+        settings,
+        workspace,
+        engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
+        control_timeout=settings["timeout"],
+    ).container_name
     options["container_name"] = "configured-gtnh"
-    configured = service.DockerGTNHControl(settings, workspace)
+    configured = service.DockerGTNHControl(
+        settings,
+        workspace,
+        engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
+        control_timeout=settings["timeout"],
+    )
     assert configured.container_name == "configured-gtnh"
     assert (workspace / "container_name").read_text(encoding="ascii") == generated
     options["container_name"] = None
-    assert service.DockerGTNHControl(settings, workspace).container_name == generated
+    assert (
+        service.DockerGTNHControl(
+            settings,
+            workspace,
+            engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
+            control_timeout=settings["timeout"],
+        ).container_name
+        == generated
+    )
 
 
 def test_generated_name_is_used_for_inspection_and_creation(engine):
     settings = deepcopy(engine.control.settings)
     settings["driver"]["config"]["container"].pop("container_name")
-    control = service.DockerGTNHControl(settings, engine.control.workspace)
+    control = service.DockerGTNHControl(
+        settings,
+        engine.control.workspace,
+        engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
+        control_timeout=settings["timeout"],
+    )
     engine.name = engine.lookup_name = control.container_name
     engine.control = control
     engine.app.extensions["gtnh_control"] = control
@@ -1076,7 +1110,14 @@ def test_generated_name_is_shared_across_processes(engine):
 import json, sys
 from pathlib import Path
 from gtnh_admin.service import DockerGTNHControl
-print(DockerGTNHControl(json.loads(sys.argv[1]), Path(sys.argv[2])).container_name)
+settings = json.loads(sys.argv[1])
+control = DockerGTNHControl(
+    settings,
+    Path(sys.argv[2]),
+    engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
+    control_timeout=settings["timeout"],
+)
+print(control.container_name)
 """
     processes = [
         subprocess.Popen(
@@ -1111,12 +1152,22 @@ def test_invalid_saved_name_is_rejected_but_explicit_config_takes_priority(
     workspace = engine.control.workspace
     (workspace / "container_name").write_text(name, encoding="ascii")
     assert (
-        service.DockerGTNHControl(settings, workspace).container_name
+        service.DockerGTNHControl(
+            settings,
+            workspace,
+            engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
+            control_timeout=settings["timeout"],
+        ).container_name
         == "redstinger-gtnh"
     )
     settings["driver"]["config"]["container"]["container_name"] = None
     with pytest.raises(ValueError, match="持久化容器名称无效"):
-        service.DockerGTNHControl(settings, workspace)
+        service.DockerGTNHControl(
+            settings,
+            workspace,
+            engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
+            control_timeout=settings["timeout"],
+        )
 
 
 @pytest.mark.parametrize("name", [None, "", "custom-gtnh"])
@@ -1150,7 +1201,7 @@ def test_optional_container_name_and_environment_priority(
 
 
 def test_owner_label_is_now_an_ordinary_custom_label(engine):
-    engine.control.options["container"]["labels"] = {
+    engine.control.driver_config["container"]["labels"] = {
         "io.redstinger.gtnh-control.owner": "custom"
     }
     assert finish(engine, "start")["status"] == "succeeded"
@@ -1310,3 +1361,101 @@ def test_three_stops_handle_concurrent_removal_without_uncertain_errors(
     ]
     assert "正在移除容器" in caplog.text and "ControlUncertain" not in caplog.text
     assert engine.client.get(BASE + "/status").json["data"]["state"] == "absent"
+
+
+@pytest.mark.parametrize("action", ["start", "restart"])
+def test_image_lookup_failure_distinguishes_prior_container_writes(engine, action):
+    if action == "restart":
+        existing(engine)
+    old_id = engine.id
+    engine.fail = "/images/gtnh:local/json"
+    result = finish(engine, action)
+    if action == "start":
+        assert result == {"status": "failed", "error": "EngineUnavailable"}
+        assert writes(engine) == []
+    else:
+        assert result == {"status": "uncertain", "error": "ControlUncertain"}
+        assert writes(engine) == [
+            ("POST", f"/containers/{old_id}/stop"),
+            ("DELETE", f"/containers/{old_id}"),
+        ]
+    assert engine.created == 0
+
+
+def test_app_passes_configured_timeouts_to_controller(engine, monkeypatch):
+    monkeypatch.setenv(PREFIX + "ENGINE_TIMEOUT", "3")
+    monkeypatch.setenv("GTNH_CONTROL_TIMEOUT", "17")
+    control = create_app().extensions["gtnh_control"]
+    assert control.engine_timeout == 3
+    assert control.control_timeout == 17
+    assert engine.calls == []
+
+
+def test_stop_can_outlast_engine_timeout(engine):
+    existing(engine)
+    control = service.DockerGTNHControl(
+        engine.control.settings,
+        engine.control.workspace,
+        engine_timeout=0.02,
+        control_timeout=1,
+    )
+    engine.control = control
+    engine.app.extensions["gtnh_control"] = control
+    engine.delay = f"/containers/{engine.id}/stop"
+    result = engine.client.post(BASE + "/stop")
+    assert result.status_code == 202
+    try:
+        assert engine.entered.wait(timeout=1)
+        gevent.sleep(0.05)
+        assert not control.task.ready()
+    finally:
+        engine.gate.set()
+        control.task.join(timeout=2)
+    assert control.task.value == {"status": "succeeded"}
+    assert not engine.exists
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_message"),
+    [("dead", "容器状态异常"), ("custom-unknown", "容器状态未知")],
+)
+def test_unsupported_states_report_snapshot_and_reject_operations(
+    engine, status, expected_message
+):
+    existing(engine, status=status)
+    snapshot = engine.client.get(BASE + "/status").json["data"]
+    assert snapshot["state"] == status
+    assert snapshot["message"] == expected_message
+    assert snapshot["running"] is False
+
+    start_response = engine.client.post(BASE + "/start")
+    assert start_response.status_code == 409
+    assert start_response.json["message"] == f"{expected_message}，无法启动"
+    assert engine.control.task is None
+
+    for action in ("stop", "restart"):
+        assert finish(engine, action) == {
+            "status": "failed",
+            "error": "ControlConflict",
+        }
+    assert writes(engine) == []
+
+
+def test_background_start_handles_concurrent_running_and_exited_states(engine):
+    response = engine.client.post(BASE + "/start")
+    assert response.status_code == 202
+    existing(engine, status="running")
+    engine.control.task.join(timeout=2)
+    assert engine.control.task.value == {"status": "succeeded"}
+    assert writes(engine) == []
+
+    engine.exists = False
+    response = engine.client.post(BASE + "/start")
+    assert response.status_code == 202
+    existing(engine, status="exited")
+    engine.control.task.join(timeout=2)
+    assert engine.control.task.value == {
+        "status": "failed",
+        "error": "ControlConflict",
+    }
+    assert writes(engine) == []

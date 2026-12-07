@@ -67,8 +67,12 @@ def create_app() -> Flask:
         from gtnh_admin.api import bp as control_bp
         from gtnh_admin.service import DockerGTNHControl
 
+        control = config["gtnh"]["control"]
         app.extensions["gtnh_control"] = DockerGTNHControl(
-            config["gtnh"]["control"], runtime / "gtnh"
+            control,
+            runtime / "gtnh",
+            engine_timeout=control["driver"]["config"]["engine"]["timeout"],
+            control_timeout=control["timeout"],
         )
         api.register_blueprint(control_bp, url_prefix="/api/v1")
 

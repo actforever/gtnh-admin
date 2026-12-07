@@ -51,6 +51,8 @@ gtnh.enabled 是 GTNH 模块唯一开关：启用时校验驱动配置、初始�
 | gtnh.control.driver.config.engine.cert_dir | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_CERT_DIR | 空；HTTPS 时为包含 ca.pem、cert.pem、key.pem 的绝对目录 |
 | gtnh.control.driver.config.engine.timeout | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_TIMEOUT | 5，只读 status/info 查询总秒数 |
 
+应用工厂将 engine.timeout 作为 engine_timeout、gtnh.control.timeout 作为 control_timeout 显式传入 DockerGTNHControl，分别限制查询和后台启停；配置文件与环境变量仍使用上表名称。
+
 Engine 支持显式 Unix socket 或 https://主机:端口 加双向 TLS，不使用 Docker CLI 的当前 context，不接受带凭据的 URL。要求 Engine API >= 1.41。
 
 container 的环境变量统一使用前缀 GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_：

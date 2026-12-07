@@ -44,7 +44,8 @@ class ControlUncertain(ControlError):
     """操作结果未确认"""
 
 
-STATE_MESSAGES = {
+_SAFE_STOP_SIGNALS = ("SIGTERM", "SIGINT", "15", "2")
+_STATE_MESSAGES = {
     "absent": "容器不存在",
     "created": "容器已创建",
     "running": "容器正在运行",
@@ -53,6 +54,116 @@ STATE_MESSAGES = {
     "removing": "正在移除容器",
     "exited": "容器已停止",
     "dead": "容器状态异常",
+}
+
+
+def _remove_container(container, container_name: str) -> bool:
+    """移除已停止容器；返回 False 表示其他请求正在移除。"""
+    try:
+        container.remove(v=False, force=False)
+    except docker.errors.NotFound:
+        log.info("GTNH stop: %s，容器不存在", container_name)
+    except docker.errors.APIError as ex:
+        # 只识别同一容器的并发删除；其他 409 仍是操作冲突。
+        if ex.status_code == HTTPStatus.CONFLICT and ex.explanation == (
+            f"removal of container {container.id} is already in progress"
+        ):
+            return False
+        raise
+    return True
+
+
+def _stop_and_remove(container, container_name: str) -> bool:
+    """停止活动中的容器并移除；返回 False 表示其他请求正在移除。"""
+    try:
+        # 沿用容器/Engine 的停止宽限期，避免覆盖为无限等待。
+        container.stop()
+    except docker.errors.NotFound:
+        log.info("GTNH stop: %s，容器不存在", container_name)
+        return True
+    return _remove_container(container, container_name)
+
+
+class ContainerState:
+    """容器生命周期状态基类；默认拒绝启动与清理，供 paused/dead/未知状态复用。"""
+
+    running = False
+    in_progress = False
+    stop_message = "已提交停止操作"
+    writes_on_cleanup = False
+
+    def __init__(self, container=None):
+        self.container = container
+        self.name = container.status if container else "absent"
+        self.message = _STATE_MESSAGES.get(self.name, "容器状态未知")
+
+    def start(self) -> str | None:
+        raise ControlConflict(f"{self.message}，无法启动")
+
+    def stop(self) -> str | None:
+        return self.stop_message
+
+    def cleanup(self, container_name: str) -> bool:
+        raise ControlConflict()
+
+
+class AbsentState(ContainerState):
+    def start(self) -> str | None:
+        return None
+
+    def stop(self) -> str | None:
+        return None
+
+    def cleanup(self, container_name: str) -> bool:
+        return True
+
+
+class ActiveState(ContainerState):
+    writes_on_cleanup = True
+
+    def cleanup(self, container_name: str) -> bool:
+        signal = self.container.attrs["Config"].get("StopSignal") or "SIGTERM"
+        if signal not in _SAFE_STOP_SIGNALS or self.container.attrs["HostConfig"].get(
+            "AutoRemove"
+        ):
+            raise ControlConflict()
+        return _stop_and_remove(self.container, container_name)
+
+
+class RunningState(ActiveState):
+    running = True
+
+    def start(self) -> str | None:
+        return "容器已启动"
+
+
+class StoppedState(ContainerState):
+    stop_message = "已提交移除操作"
+    writes_on_cleanup = True
+
+    def cleanup(self, container_name: str) -> bool:
+        return _remove_container(self.container, container_name)
+
+
+class RemovingState(ContainerState):
+    in_progress = True
+
+    def start(self) -> str | None:
+        return self.message
+
+    def stop(self) -> str | None:
+        return None
+
+    def cleanup(self, container_name: str) -> bool:
+        return False
+
+
+_STATE_CLASSES = {
+    "running": RunningState,
+    "restarting": ActiveState,
+    "created": StoppedState,
+    "exited": StoppedState,
+    "removing": RemovingState,
 }
 
 
@@ -83,46 +194,66 @@ class GTNHControl(ABC):
 
 
 class DockerGTNHControl(GTNHControl):
-    def __init__(self, settings, workspace: Path):
+    """
+    基于 Docker 容器的 GTNH 生命周期控制器
+    """
+
+    def __init__(
+        self,
+        settings,
+        workspace: Path,
+        *,
+        engine_timeout: float,
+        control_timeout: float,
+    ):
         self.settings = settings
-        self.options = settings["driver"]["config"]
+        self.engine_timeout = engine_timeout
+        self.control_timeout = control_timeout
+        self.driver_config = settings["driver"]["config"]
         self.workspace = workspace
         workspace.mkdir(parents=True, exist_ok=True)
-        self.container_name = self._resolve_container_name()
+        self.container_name = (
+            self._resolve_container_name()
+        )  # 处理器启动时获取服务容器名称
         self.task = None
 
     def _resolve_container_name(self):
-        configured = self.options["container"].get("container_name")
+        configured = self.driver_config["container"].get("container_name")
         if configured:
             return configured
+
         path = self.workspace / "container_name"
         if not path.exists():
-            # 只锁定名称首次生成，已有名称直接读取；启停操作不使用此锁。
-            with portalocker.Lock(
-                self.workspace / "container_name.lock", mode="a", timeout=5
-            ):
-                if not path.exists():
-                    temporary = self.workspace / f"{uuid4().hex}.tmp"
-                    try:
-                        with temporary.open("w", encoding="ascii") as file:
-                            file.write(f"redstinger-gtnh-{uuid4().hex}")
-                            file.flush()
-                            os.fsync(file.fileno())
-                        os.replace(temporary, path)
-                    finally:
-                        temporary.unlink(missing_ok=True)
+            self._init_container_name(path)
+
         name = path.read_text(encoding="ascii").strip()
         if re.fullmatch(CONTAINER_NAME_PATTERN, name) is None:
             raise ValueError("持久化容器名称无效，请检查 runtime/gtnh/container_name")
         return name
 
+    def _init_container_name(self, path: Path):
+        # 只锁定名称首次生成，已有名称直接读取；启停操作不使用此锁。
+        with portalocker.Lock(
+            self.workspace / "container_name.lock", mode="a", timeout=5
+        ):
+            if path.exists():
+                return
+            temporary = self.workspace / f"{uuid4().hex}.tmp"
+            try:
+                with temporary.open("w", encoding="ascii") as file:
+                    file.write(f"redstinger-gtnh-{uuid4().hex}")
+                    file.flush()
+                    os.fsync(file.fileno())
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+
     @contextmanager
-    def _client(self, *, write=False):
-        engine = self.options["engine"]
-        timeout = self.settings["timeout"] if write else engine["timeout"]
+    def _client(self, *, timeout: float):
+        engine = self.driver_config["engine"]
         try:
             tls = False
-            if engine["cert_dir"]:
+            if engine["cert_dir"]:  # 启用 TLS
                 root = Path(engine["cert_dir"])
                 tls = docker.tls.TLSConfig(
                     ca_cert=str(root / "ca.pem"),
@@ -145,22 +276,26 @@ class DockerGTNHControl(GTNHControl):
                 if docker.utils.version_lt(client.api.api_version, "1.41"):
                     raise EngineUnavailable()
                 yield client
-        except docker.errors.APIError as exc:
-            if exc.status_code == HTTPStatus.CONFLICT:
-                raise ControlConflict() from exc
-            raise EngineUnavailable() from exc
+
+        except docker.errors.APIError as ex:
+            if ex.status_code == HTTPStatus.CONFLICT:
+                raise ControlConflict() from ex
+            raise EngineUnavailable() from ex
         except (
             docker.errors.DockerException,
             RequestException,
             OSError,
             KeyError,
             ValueError,
-        ) as exc:
-            if isinstance(exc.__cause__, ControlTimeout):
-                raise ControlTimeout() from exc
-            raise EngineUnavailable() from exc
+        ) as ex:
+            if isinstance(ex.__cause__, ControlTimeout):
+                raise ControlTimeout() from ex
+            raise EngineUnavailable() from ex
 
     def _container(self, client):
+        """
+        基于 container_name 获取对应容器
+        """
         name = self.container_name
         try:
             container = client.containers.get(name)
@@ -170,30 +305,48 @@ class DockerGTNHControl(GTNHControl):
             raise ControlConflict()
         return container
 
+    def _state(self, client=None) -> ContainerState:
+        if client is None:
+            with self._client(timeout=self.engine_timeout) as session:
+                container = self._container(session)
+        else:
+            container = self._container(client)
+        # 每次按 Engine 实况构造，不缓存，避免多 worker 或并发下读到过期状态。
+        if container is None:
+            return AbsentState()
+        return _STATE_CLASSES.get(container.status, ContainerState)(container)
+
     @staticmethod
-    def _state(container):
-        state = container.status if container else "absent"
+    def _submission(state: ContainerState, *, accepted=False, message=None) -> dict:
         return {
-            "state": state,
-            "message": STATE_MESSAGES.get(state, "容器状态未知"),
-            "running": state == "running",
-            "container_id": container.id if container else None,
-            "checked_at": _now(),
+            "accepted": accepted,
+            "in_progress": accepted or state.in_progress,
+            "state": state.name,
+            "message": state.message if message is None else message,
         }
 
     def status(self):
-        with self._client() as client:
-            return self._state(self._container(client))
+        state = self._state()
+        return {
+            "state": state.name,
+            "message": state.message,
+            "running": state.running,
+            "container_id": state.container.id if state.container else None,
+            "checked_at": _now(),
+        }
 
     def info(self):
+        """
+        查询 DockerEngine 当前连接状态
+        """
         started = perf_counter()
         result = {
             "type": "docker",
-            "url": self.options["engine"]["url"],
+            "url": self.driver_config["engine"]["url"],
             "healthy": False,
         }
         try:
-            with self._client() as client:
+            with self._client(timeout=self.engine_timeout) as client:
                 details = client.info()
                 result.update(
                     healthy=True,
@@ -208,123 +361,123 @@ class DockerGTNHControl(GTNHControl):
                         )
                     },
                 )
-        except ControlError as exc:
-            result.update(error=type(exc).__name__, message=type(exc).__doc__)
+        except ControlError as ex:
+            result.update(error=type(ex).__name__, message=type(ex).__doc__)
         result["elapsed_ms"] = round((perf_counter() - started) * 1000, 3)
         return result
 
     def start(self):
-        return self._submit("start")
+        state = self._state()
+        noop_message = state.start()
+        if noop_message is not None:
+            return self._submission(state, message=noop_message)
+        self.task = gevent.spawn(self._run_start)
+        return self._submission(state, accepted=True, message="已提交启动操作")
 
     def stop(self):
-        return self._submit("stop")
+        state = self._state()
+        submit_message = state.stop()
+        if submit_message is None:
+            return self._submission(state)
+        self.task = gevent.spawn(self._run_stop)
+        return self._submission(state, accepted=True, message=submit_message)
 
     def restart(self):
-        return self._submit("restart")
+        state = self._state()
+        if state.in_progress:
+            return self._submission(state)
+        self.task = gevent.spawn(self._run_restart)
+        return self._submission(state, accepted=True, message="已提交重启操作")
 
-    def _submit(self, action):
-        snapshot = self.status()
-        state = snapshot["state"]
-        result = {
-            "accepted": False,
-            "in_progress": False,
-            "state": state,
-            "message": snapshot["message"],
-        }
-
-        if state == "removing":
-            result["in_progress"] = True
-            return result
-
-        if action == "start":
-            if state == "running":
-                result["message"] = "容器已启动"
-                return result
-            if state != "absent":
-                raise ControlConflict(f"{snapshot['message']}，无法启动")
-            message = "已提交启动操作"
-        elif action == "stop":
-            if state == "absent":
-                result["message"] = "容器不存在"
-                return result
-            message = (
-                "已提交移除操作" if state in ("created", "exited") else "已提交停止操作"
-            )
-        else:
-            message = "已提交重启操作"
-        self.task = gevent.spawn(self._run, action)
-        result.update(accepted=True, in_progress=True, message=message)
-        return result
-
-    def _run(self, action):
+    def _run_start(self):
         written = False
         try:
-            with self._client(write=True) as client:
-                # 执行前再次读取目标，后续操作固定容器 ID。
-                container = self._container(client)
-                removing = container is not None and container.status == "removing"
-                if (
-                    action in ("stop", "restart")
-                    and container is not None
-                    and not removing
-                ):
-                    self._check_stop(container)
-                    written = True
-                    removing = not self._stop(container)
-                    container = None
-                if removing:
-                    message = "正在移除容器"
-                    if action != "stop":
-                        verb = "启动" if action == "start" else "重启"
-                        message += f"，{verb}未执行"
-                    log.info("GTNH %s：%s，%s", action, self.container_name, message)
+            with self._client(timeout=self.control_timeout) as client:
+                state = self._state(client)
+                noop_message = state.start()
+                if state.in_progress:
+                    message = "正在移除容器，启动未执行"
+                    log.info("GTNH start: %s，%s", self.container_name, message)
                     return {"status": "in_progress", "message": message}
-                if action in ("start", "restart"):
-                    if container is not None and container.status != "running":
-                        raise ControlConflict()
-                    if container is None:
-                        try:
-                            image = client.images.get(
-                                self.options["container"]["image"]
-                            )
-                        except docker.errors.ImageNotFound as exc:
-                            raise TargetNotFound() from exc
-                        signal = (
-                            image.attrs.get("Config", {}).get("StopSignal") or "SIGTERM"
-                        )
-                        if signal not in ("SIGTERM", "SIGINT", "15", "2"):
-                            raise ControlConflict()
-                        written = True
-                        container = client.containers.create(
-                            image.id, **self._create_options()
-                        )
-                        try:
-                            container.start()
-                        except docker.errors.NotFound as exc:
-                            raise ControlConflict("容器不存在，启动失败") from exc
-            log.info("GTNH %s 命令执行完成：%s", action, self.container_name)
+                if noop_message is None:
+                    image = self._image(client)
+                    written = True
+                    self._create_and_start(client, image.id)
+            log.info("GTNH start 命令执行完成: %s", self.container_name)
             return {"status": "succeeded"}
-        except Exception as exc:
-            error = exc if isinstance(exc, ControlError) else EngineUnavailable()
-            if written and isinstance(error, (EngineUnavailable, ControlTimeout)):
-                error = ControlUncertain()
-            # 日志只记录安全的业务错误，不输出 SDK 原始异常或容器环境。
-            log.error(
-                "GTNH %s 失败：%s，%s：%s",
-                action,
-                self.container_name,
-                type(error).__name__,
-                str(error) or type(error).__doc__,
-            )
-            return {
-                "status": "uncertain"
-                if isinstance(error, ControlUncertain)
-                else "failed",
-                "error": type(error).__name__,
-            }
+        except Exception as ex:
+            return self._operation_failed("start", ex, written)
+
+    def _run_stop(self):
+        written = False
+        try:
+            with self._client(timeout=self.control_timeout) as client:
+                state = self._state(client)
+                written = state.writes_on_cleanup
+                removed = state.cleanup(self.container_name)
+            if not removed:
+                message = "正在移除容器"
+                log.info("GTNH stop: %s，%s", self.container_name, message)
+                return {"status": "in_progress", "message": message}
+            log.info("GTNH stop 命令执行完成: %s", self.container_name)
+            return {"status": "succeeded"}
+        except Exception as ex:
+            return self._operation_failed("stop", ex, written)
+
+    def _run_restart(self):
+        written = False
+        try:
+            with self._client(timeout=self.control_timeout) as client:
+                state = self._state(client)
+                written = state.writes_on_cleanup
+                if not state.cleanup(self.container_name):
+                    message = "正在移除容器，重启未执行"
+                    log.info("GTNH restart: %s，%s", self.container_name, message)
+                    return {"status": "in_progress", "message": message}
+                image = self._image(client)
+                written = True
+                self._create_and_start(client, image.id)
+            log.info("GTNH restart 命令执行完成: %s", self.container_name)
+            return {"status": "succeeded"}
+        except Exception as ex:
+            return self._operation_failed("restart", ex, written)
+
+    def _create_and_start(self, client, image_id: str):
+        container = client.containers.create(image_id, **self._create_options())
+        try:
+            container.start()
+        except docker.errors.NotFound as ex:
+            raise ControlConflict("容器不存在，启动失败") from ex
+
+    def _operation_failed(self, action: str, ex, is_control_api: bool):
+        error = ex if isinstance(ex, ControlError) else EngineUnavailable()
+        if is_control_api and isinstance(error, (EngineUnavailable, ControlTimeout)):
+            error = ControlUncertain()
+        # 日志只记录安全的业务错误，不输出 SDK 原始异常或容器环境。
+        log.error(
+            "GTNH %s 失败: %s，%s: %s",
+            action,
+            self.container_name,
+            type(error).__name__,
+            str(error) or type(error).__doc__,
+        )
+        return {
+            "status": "uncertain" if isinstance(error, ControlUncertain) else "failed",
+            "error": type(error).__name__,
+        }
+
+    def _image(self, client):
+        try:
+            image = client.images.get(self.driver_config["container"]["image"])
+        except docker.errors.ImageNotFound as ex:
+            raise TargetNotFound() from ex
+        signal = image.attrs.get("Config", {}).get("StopSignal") or "SIGTERM"
+        if signal not in _SAFE_STOP_SIGNALS:
+            raise ControlConflict()
+        return image
 
     def _create_options(self):
-        options = self.options["container"]
+        options = self.driver_config["container"]
         result = {
             "name": self.container_name,
             "command": options["command"],
@@ -365,35 +518,3 @@ class DockerGTNHControl(GTNHControl):
         if options["entrypoint"] is not None and options["command"] is None:
             result["command"] = []
         return result
-
-    @staticmethod
-    def _check_stop(container):
-        # 已停止的容器只需删除，不以退出原因或停止配置阻止清理。
-        if container.status in ("created", "exited"):
-            return
-        signal = container.attrs["Config"].get("StopSignal") or "SIGTERM"
-        if (
-            container.status not in ("running", "restarting")
-            or signal not in ("SIGTERM", "SIGINT", "15", "2")
-            or container.attrs["HostConfig"].get("AutoRemove")
-        ):
-            raise ControlConflict()
-
-    def _stop(self, container) -> bool:
-        """返回是否已移除；False 表示其他请求正在移除。"""
-        try:
-            if container.status in ("running", "restarting"):
-                # 沿用容器/Engine 的停止宽限期，避免覆盖为无限等待。
-                container.stop()
-            try:
-                container.remove(v=False, force=False)
-            except docker.errors.APIError as exc:
-                # 只识别同一容器的并发删除；其他 409 仍是操作冲突。
-                if exc.status_code == HTTPStatus.CONFLICT and exc.explanation == (
-                    f"removal of container {container.id} is already in progress"
-                ):
-                    return False
-                raise
-        except docker.errors.NotFound:
-            log.info("GTNH stop：%s，容器不存在", self.container_name)
-        return True

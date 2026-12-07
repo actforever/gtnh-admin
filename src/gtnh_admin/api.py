@@ -88,8 +88,7 @@ def info():
     return response.ok(_control().info())
 
 
-def _submit(action):
-    result = getattr(_control(), action)()
+def _operation_response(result):
     http = HTTPStatus.ACCEPTED if result["in_progress"] else HTTPStatus.OK
     return response.ok(result, message=result["message"]), http
 
@@ -101,7 +100,7 @@ def start():
 
     正在移除时直接提示；需要创建运行时提交后台任务。
     """
-    return _submit("start")
+    return _operation_response(_control().start())
 
 
 @bp.route("/gtnh/control/stop", methods=["POST"], parameters=TRACE_PARAMETERS)
@@ -111,11 +110,11 @@ def stop():
 
     正在移除时直接提示；其他情况提交停止并移除任务，保留挂载目录与卷。
     """
-    return _submit("stop")
+    return _operation_response(_control().stop())
 
 
 @bp.route("/gtnh/control/restart", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED)
 def restart():
     """提交停止、移除后重新创建运行的任务；任一步失败即中止。"""
-    return _submit("restart")
+    return _operation_response(_control().restart())
