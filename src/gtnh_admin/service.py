@@ -25,19 +25,19 @@ class ControlError(Exception):
 
 
 class EngineUnavailable(ControlError):
-    """Docker Engine 不可用"""
+    """服务控制器不可用"""
 
 
 class TargetNotFound(ControlError):
-    """镜像不存在"""
+    """服务目标不存在"""
 
 
 class ControlConflict(ControlError):
-    """容器名称或状态冲突"""
+    """服务名称或状态冲突"""
 
 
 class ControlTimeout(ControlError):
-    """Docker Engine 请求超时"""
+    """服务控制请求超时"""
 
 
 class ControlUncertain(ControlError):
@@ -46,14 +46,14 @@ class ControlUncertain(ControlError):
 
 _SAFE_STOP_SIGNALS = ("SIGTERM", "SIGINT", "15", "2")
 _STATE_MESSAGES = {
-    "absent": "容器不存在",
-    "created": "容器已创建",
-    "running": "容器正在运行",
-    "paused": "容器已暂停",
-    "restarting": "容器正在重启",
-    "removing": "正在移除容器",
-    "exited": "容器已停止",
-    "dead": "容器状态异常",
+    "absent": "服务不存在",
+    "created": "服务已创建",
+    "running": "服务正在运行",
+    "paused": "服务已暂停",
+    "restarting": "服务正在重启",
+    "removing": "正在移除服务",
+    "exited": "服务已停止",
+    "dead": "服务状态异常",
 }
 
 
@@ -62,7 +62,7 @@ def _remove_container(container, container_name: str) -> bool:
     try:
         container.remove(v=False, force=False)
     except docker.errors.NotFound:
-        log.info("GTNH stop: %s，容器不存在", container_name)
+        log.info("GTNH stop: %s，服务不存在", container_name)
     except docker.errors.APIError as ex:
         # 只识别同一容器的并发删除；其他 409 仍是操作冲突。
         if ex.status_code == HTTPStatus.CONFLICT and ex.explanation == (
@@ -79,7 +79,7 @@ def _stop_and_remove(container, container_name: str) -> bool:
         # 沿用容器/Engine 的停止宽限期，避免覆盖为无限等待。
         container.stop()
     except docker.errors.NotFound:
-        log.info("GTNH stop: %s，容器不存在", container_name)
+        log.info("GTNH stop: %s，服务不存在", container_name)
         return True
     return _remove_container(container, container_name)
 
@@ -95,7 +95,7 @@ class ContainerState:
     def __init__(self, container=None):
         self.container = container
         self.name = container.status if container else "absent"
-        self.message = _STATE_MESSAGES.get(self.name, "容器状态未知")
+        self.message = _STATE_MESSAGES.get(self.name, "服务状态未知")
 
     def start(self) -> str | None:
         raise ControlConflict(f"{self.message}，无法启动")
@@ -134,7 +134,7 @@ class RunningState(ActiveState):
     running = True
 
     def start(self) -> str | None:
-        return "容器已启动"
+        return "服务已启动"
 
 
 class StoppedState(ContainerState):
@@ -396,7 +396,7 @@ class DockerGTNHControl(GTNHControl):
                 state = self._state(client)
                 noop_message = state.start()
                 if state.in_progress:
-                    message = "正在移除容器，启动未执行"
+                    message = "正在移除服务，启动未执行"
                     log.info("GTNH start: %s，%s", self.container_name, message)
                     return {"status": "in_progress", "message": message}
                 if noop_message is None:
@@ -416,7 +416,7 @@ class DockerGTNHControl(GTNHControl):
                 written = state.writes_on_cleanup
                 removed = state.cleanup(self.container_name)
             if not removed:
-                message = "正在移除容器"
+                message = "正在移除服务"
                 log.info("GTNH stop: %s，%s", self.container_name, message)
                 return {"status": "in_progress", "message": message}
             log.info("GTNH stop 命令执行完成: %s", self.container_name)
@@ -431,7 +431,7 @@ class DockerGTNHControl(GTNHControl):
                 state = self._state(client)
                 written = state.writes_on_cleanup
                 if not state.cleanup(self.container_name):
-                    message = "正在移除容器，重启未执行"
+                    message = "正在移除服务，重启未执行"
                     log.info("GTNH restart: %s，%s", self.container_name, message)
                     return {"status": "in_progress", "message": message}
                 image = self._image(client)
@@ -447,7 +447,7 @@ class DockerGTNHControl(GTNHControl):
         try:
             container.start()
         except docker.errors.NotFound as ex:
-            raise ControlConflict("容器不存在，启动失败") from ex
+            raise ControlConflict("服务不存在，启动失败") from ex
 
     def _operation_failed(self, action: str, ex, is_control_api: bool):
         error = ex if isinstance(ex, ControlError) else EngineUnavailable()

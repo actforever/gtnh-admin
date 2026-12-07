@@ -95,13 +95,13 @@ Co-authored-by: Codex <codex@openai.com>
 - DockerGTNHControl 构造时显式传入 engine_timeout、control_timeout；应用工厂分别从 engine.timeout、gtnh.control.timeout 读取。查询与后台任务使用各自的 timeout，不使用 write 布尔开关选择超时。
 - DockerGTNHControl 的 start/stop/restart 各自包含预检查、后台任务和返回逻辑，不通过 action 字符串统一分派；只复用连接、镜像校验、底层命令和错误处理。
 - start 创建并运行；stop 命令成功返回后执行删除；restart 停止、删除后重建。保持挂载数据与卷，删除使用 force=False、v=False，不删除卷。
-- GTNH 的 message 简洁描述当前状态、提交动作或直接错误，不附带流程及排查说明；保留“未确认”“未执行”等必要区别。提交提示统一为“已提交启动/停止/移除/重启操作”，详细语义写入文档。
-- start/stop/restart 先同步调用 status，响应 data.state 是预检查状态。已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false 与明确提示。removing 返回 202、accepted=false、in_progress=true、“正在移除容器”，启动/重启需移除完成后重新提交。仍存在的已退出容器需由 stop 清理。
+- GTNH 的 message 简洁描述当前状态、提交动作或直接错误，对外统一以“服务”表述，不暴露“容器”“Docker”“镜像”等底层实现细节；保留“未确认”“未执行”等必要区别。提交提示统一为“已提交启动/停止/移除/重启操作”，详细语义写入文档。
+- start/stop/restart 先同步调用 status，响应 data.state 是预检查状态。已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false 与明确提示。removing 返回 202、accepted=false、in_progress=true、“正在移除服务”，启动/重启需移除完成后重新提交。仍存在的已退出容器需由 stop 清理。
 - 需要执行时派发 gevent greenlet，返回 202、accepted=true、in_progress=true 与提交的具体动作。各请求独立执行，不设置操作锁或任务去重；in_progress 表示本次已提交任务或 Docker 正在移除。写接口不返回 operation 快照。
 - 后台执行前再次检查准确名称与当前状态，随后固定容器 ID 操作。并发请求由 Engine 处理冲突，后端不串行化多步操作，不承诺 start/stop/restart 组合原子性。
-- status 只读 Engine，返回 state/message/running/container_id/checked_at，不等待启停任务；网络受 engine.timeout 限制。running 不代表游戏就绪，absent 表示未创建/已删除，removing 提示“正在移除容器”。只读当次 Engine 状态；不把后台结果缓存为 status，也不回写已发出的响应。
+- status 只读 Engine，返回 state/message/running/container_id/checked_at，不等待启停任务；网络受 engine.timeout 限制。running 不代表游戏就绪，absent 表示未创建/已删除，removing 提示“正在移除服务”。只读当次 Engine 状态；不把后台结果缓存为 status，也不回写已发出的响应。
 - info 返回控制器健康与精简 Engine 信息，不泄露环境、凭据或证书；URL 只允许 Unix socket 或 HTTPS 双向 TLS。
-- 支持停止 restarting 容器；stop 不传 timeout，沿用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒），到期由 Engine 发送 SIGKILL；禁止覆盖为无限等待。gtnh.control.timeout 仅限制后台任务总时长，客户端超时不取消 Engine 操作。created/exited 直接删除，不按退出码、OOM 或停止配置拦截；运行前仍校验停止信号和 AutoRemove，stop 成功返回后直接 remove。start/stop/remove 后不再额外查询或确认状态，不返回后台结果快照；实际状态由用户调用 status 查询。停止/删除的 404 视为已不存在，以 INFO 提示；只识别删除同一容器时的 removal already in progress 409，提示“正在移除容器”，不报成功完成、不继续本次重启创建。其他 409 为 ControlConflict，其他命令异常或超时中止后续步骤。失败记录安全日志，不自动重试；下一次显式调用重新检查 Docker 实况，不受旧文件阻止。
+- 支持停止 restarting 容器；stop 不传 timeout，沿用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒），到期由 Engine 发送 SIGKILL；禁止覆盖为无限等待。gtnh.control.timeout 仅限制后台任务总时长，客户端超时不取消 Engine 操作。created/exited 直接删除，不按退出码、OOM 或停止配置拦截；运行前仍校验停止信号和 AutoRemove，stop 成功返回后直接 remove。start/stop/remove 后不再额外查询或确认状态，不返回后台结果快照；实际状态由用户调用 status 查询。停止/删除的 404 视为已不存在，以 INFO 提示；只识别删除同一容器时的 removal already in progress 409，提示“正在移除服务”，不报成功完成、不继续本次重启创建。其他 409 为 ControlConflict，其他命令异常或超时中止后续步骤。失败记录安全日志，不自动重试；下一次显式调用重新检查 Docker 实况，不受旧文件阻止。
 - worker 退出不自动恢复任务；后续请求重新判断状态。名称生成锁随进程退出释放，文件可保留。升级须重启所有 worker，旧文件残留无需清理。
 - 本地用真实 SDK 加模拟 HTTP 验证停止、删除、失败和并发；覆盖重复请求独立提交、旧操作锁忽略、容器名跨进程复用与配置优先级。真实 Linux/Gunicorn/Engine/GTNH 验收由用户完成，见 docs/deployment.md。
 

@@ -8,7 +8,7 @@ from common.http.schemas import ApiResponseSchema
 class ServerStateSchema(Schema):
     state = fields.String(
         required=True,
-        metadata={"description": "Docker 当前状态（含 removing），不存在为 absent"},
+        metadata={"description": "服务当前状态（含 removing），不存在为 absent"},
     )
     message = fields.String(required=True, metadata={"description": "当前状态说明"})
     running = fields.Boolean(
@@ -28,11 +28,11 @@ class SubmissionSchema(Schema):
     )
     in_progress = fields.Boolean(
         required=True,
-        metadata={"description": "本次已提交后台任务，或 Docker 当前正在移除容器"},
+        metadata={"description": "本次已提交后台任务，或服务当前正在移除"},
     )
     state = fields.String(
         required=True,
-        metadata={"description": "提交前检查到的 Docker 状态，不是任务结果"},
+        metadata={"description": "提交前检查到的服务状态，不是任务结果"},
     )
     message = fields.String(required=True)
 

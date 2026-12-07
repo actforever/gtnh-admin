@@ -96,7 +96,7 @@ def _operation_response(result):
 @bp.route("/gtnh/control/start", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
 def start():
-    """同步检查服务状态，已运行时直接提示“容器已启动”。
+    """同步检查服务状态，已运行时直接提示“服务已启动”。
 
     正在移除时直接提示；需要创建运行时提交后台任务。
     """
@@ -106,9 +106,9 @@ def start():
 @bp.route("/gtnh/control/stop", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
 def stop():
-    """同步检查服务状态，容器不存在时直接提示“容器不存在”。
+    """同步检查服务状态，服务不存在时直接提示“服务不存在”。
 
-    正在移除时直接提示；其他情况提交停止并移除任务，保留挂载目录与卷。
+    正在移除时直接提示；其他情况提交停止并移除任务，保留持久化数据。
     """
     return _operation_response(_control().stop())
 
