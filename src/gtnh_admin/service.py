@@ -57,12 +57,12 @@ _STATE_MESSAGES = {
 }
 
 
-def _remove_container(container, container_name: str) -> bool:
+def _remove_container(container) -> bool:
     """移除已停止容器；返回 False 表示其他请求正在移除。"""
     try:
         container.remove(v=False, force=False)
     except docker.errors.NotFound:
-        log.info("GTNH stop: %s，服务不存在", container_name)
+        log.info("服务不存在，忽略移除命令")
     except docker.errors.APIError as ex:
         # 只识别同一容器的并发删除；其他 409 仍是操作冲突。
         if ex.status_code == HTTPStatus.CONFLICT and ex.explanation == (
@@ -73,15 +73,15 @@ def _remove_container(container, container_name: str) -> bool:
     return True
 
 
-def _stop_and_remove(container, container_name: str) -> bool:
+def _stop_and_remove(container) -> bool:
     """停止活动中的容器并移除；返回 False 表示其他请求正在移除。"""
     try:
         # 沿用容器/Engine 的停止宽限期，避免覆盖为无限等待。
         container.stop()
     except docker.errors.NotFound:
-        log.info("GTNH stop: %s，服务不存在", container_name)
+        log.info("服务不存在，忽略停止命令")
         return True
-    return _remove_container(container, container_name)
+    return _remove_container(container)
 
 
 class ContainerState:
@@ -103,7 +103,7 @@ class ContainerState:
     def stop(self) -> str | None:
         return self.stop_message
 
-    def cleanup(self, container_name: str) -> bool:
+    def cleanup(self) -> bool:
         raise ControlConflict()
 
 
@@ -114,20 +114,20 @@ class AbsentState(ContainerState):
     def stop(self) -> str | None:
         return None
 
-    def cleanup(self, container_name: str) -> bool:
+    def cleanup(self) -> bool:
         return True
 
 
 class ActiveState(ContainerState):
     writes_on_cleanup = True
 
-    def cleanup(self, container_name: str) -> bool:
+    def cleanup(self) -> bool:
         signal = self.container.attrs["Config"].get("StopSignal") or "SIGTERM"
         if signal not in _SAFE_STOP_SIGNALS or self.container.attrs["HostConfig"].get(
             "AutoRemove"
         ):
             raise ControlConflict()
-        return _stop_and_remove(self.container, container_name)
+        return _stop_and_remove(self.container)
 
 
 class RunningState(ActiveState):
@@ -141,8 +141,8 @@ class StoppedState(ContainerState):
     stop_message = "已提交移除操作"
     writes_on_cleanup = True
 
-    def cleanup(self, container_name: str) -> bool:
-        return _remove_container(self.container, container_name)
+    def cleanup(self) -> bool:
+        return _remove_container(self.container)
 
 
 class RemovingState(ContainerState):
@@ -154,7 +154,7 @@ class RemovingState(ContainerState):
     def stop(self) -> str | None:
         return None
 
-    def cleanup(self, container_name: str) -> bool:
+    def cleanup(self) -> bool:
         return False
 
 
@@ -379,17 +379,19 @@ class DockerGTNHControl(GTNHControl):
                 state = self._state(client)
                 noop_message = state.start()
                 if state.in_progress:
-                    message = "正在移除服务，启动未执行"
-                    log.info("GTNH start: %s，%s", self.container_name, message)
-                    return {"status": "in_progress", "message": message}
+                    log.info("服务正在移除，忽略启动命令")
+                    return {
+                        "status": "in_progress",
+                        "message": "正在移除服务，启动未执行",
+                    }
                 if noop_message is None:
                     image = self._image(client)
                     written = True
                     self._create_and_start(client, image.id)
-            log.info("GTNH start 命令执行完成: %s", self.container_name)
+            log.info("启动命令执行完成")
             return {"status": "succeeded"}
         except Exception as ex:
-            return self._operation_failed("start", ex, written)
+            return self._operation_failed("启动", ex, written)
 
     def _run_stop(self):
         written = False
@@ -397,15 +399,14 @@ class DockerGTNHControl(GTNHControl):
             with self._client(timeout=self.control_timeout) as client:
                 state = self._state(client)
                 written = state.writes_on_cleanup
-                removed = state.cleanup(self.container_name)
+                removed = state.cleanup()
             if not removed:
-                message = "正在移除服务"
-                log.info("GTNH stop: %s，%s", self.container_name, message)
-                return {"status": "in_progress", "message": message}
-            log.info("GTNH stop 命令执行完成: %s", self.container_name)
+                log.info("服务正在移除，忽略停止命令")
+                return {"status": "in_progress", "message": "正在移除服务"}
+            log.info("停止命令执行完成")
             return {"status": "succeeded"}
         except Exception as ex:
-            return self._operation_failed("stop", ex, written)
+            return self._operation_failed("停止", ex, written)
 
     def _run_restart(self):
         written = False
@@ -413,17 +414,19 @@ class DockerGTNHControl(GTNHControl):
             with self._client(timeout=self.control_timeout) as client:
                 state = self._state(client)
                 written = state.writes_on_cleanup
-                if not state.cleanup(self.container_name):
-                    message = "正在移除服务，重启未执行"
-                    log.info("GTNH restart: %s，%s", self.container_name, message)
-                    return {"status": "in_progress", "message": message}
+                if not state.cleanup():
+                    log.info("服务正在移除，忽略重启命令")
+                    return {
+                        "status": "in_progress",
+                        "message": "正在移除服务，重启未执行",
+                    }
                 image = self._image(client)
                 written = True
                 self._create_and_start(client, image.id)
-            log.info("GTNH restart 命令执行完成: %s", self.container_name)
+            log.info("重启命令执行完成")
             return {"status": "succeeded"}
         except Exception as ex:
-            return self._operation_failed("restart", ex, written)
+            return self._operation_failed("重启", ex, written)
 
     def _create_and_start(self, client, image_id: str):
         container = client.containers.create(image_id, **self._create_options())
@@ -438,9 +441,8 @@ class DockerGTNHControl(GTNHControl):
             error = ControlUncertain()
         # 日志只记录安全的业务错误，不输出 SDK 原始异常或容器环境。
         log.error(
-            "GTNH %s 失败: %s，%s: %s",
+            "%s命令执行失败: %s: %s",
             action,
-            self.container_name,
             type(error).__name__,
             str(error) or type(error).__doc__,
         )

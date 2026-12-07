@@ -1239,7 +1239,7 @@ def test_background_detects_removing_after_submission(engine, action, caplog):
     existing(engine, "removing")
     engine.control.task.join(timeout=2)
     assert engine.control.task.value["status"] == "in_progress"
-    assert "正在移除服务" in caplog.text and "ControlUncertain" not in caplog.text
+    assert "服务正在移除，忽略" in caplog.text and "ControlUncertain" not in caplog.text
     assert writes(engine) == []
 
 
@@ -1352,7 +1352,7 @@ def test_three_stops_handle_concurrent_removal_without_uncertain_errors(
         "in_progress",
         "succeeded",
     ]
-    assert "正在移除服务" in caplog.text and "ControlUncertain" not in caplog.text
+    assert "服务正在移除，忽略" in caplog.text and "ControlUncertain" not in caplog.text
     assert engine.client.get(BASE + "/status").json["data"]["state"] == "absent"
 
 
