@@ -7,7 +7,7 @@
 ```python
 from utils.log import log
 
-log.info("服务器状态：%s", "running")
+log.info("服务器状态: %s", "running")
 log.info({"event": "status_checked", "status": "running"})
 
 try:
@@ -21,7 +21,7 @@ except RuntimeError:
 日志格式示例：
 
 ```text
-[2026-11-26T08:00:00Z]|INFO|trace_id:请求标识|业务文件路径|line:行号|函数名|服务器状态：running
+[2026-11-26T08:00:00Z]|INFO|trace_id:请求标识|业务文件路径|line:行号|函数名|服务器状态: running
 ```
 
 时间使用 UTC。请求内日志的 `trace_id` 与 `X-Trace-ID` 响应头一致，JSON 响应正文不含此字段；请求外日志显示 `-`。有效的上游追踪头会被复用。
