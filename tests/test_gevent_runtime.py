@@ -96,8 +96,8 @@ def rcon_handler(connection, address):
             sender = gevent.spawn(trickle_reply, connection, reply)
         assert connection.recv(1) == b"", "Unexpected extra RCON command"
         connection_closed.set(True)
-    except Exception as exc:
-        connection_closed.set_exception(exc)
+    except Exception as ex:
+        connection_closed.set_exception(ex)
     finally:
         if sender is not None:
             sender.kill(block=True)

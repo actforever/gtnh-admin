@@ -79,17 +79,17 @@ def create_app() -> Flask:
         return response
 
     @app.errorhandler(HTTPException)
-    def handle_http_error(exc):
+    def handle_http_error(ex):
         # 保留 405 的 Allow 等原始头，仅替换错误正文。
-        response = exc.get_response()
-        status = exc.code or 500
-        details = getattr(exc, "data", {}) or {}
+        response = ex.get_response()
+        status = ex.code or 500
+        details = getattr(ex, "data", {}) or {}
         validation_errors = details.get("errors", details.get("messages"))
         data = {"errors": validation_errors} if validation_errors else None
         if status >= 500:
             message, data = "服务器内部错误", None
         else:
-            message = details.get("message", exc.description)
+            message = details.get("message", ex.description)
         response.set_data(app.json.dumps(error(status, message, data)))
         response.content_type = "application/json"
         return response

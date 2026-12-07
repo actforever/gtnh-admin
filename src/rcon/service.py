@@ -76,14 +76,14 @@ def _connection(settings: dict):
             if not client.login(settings["password"]):
                 raise RconAuthenticationError("RCON 认证失败")
             yield client
-    except TimeoutError as exc:
-        raise RconTimeoutError("RCON 操作超时") from exc
-    except ClientAuthenticationError as exc:
-        raise RconAuthenticationError("RCON 认证失败") from exc
-    except (OSError, ProtocolError, RCONCommunicationError) as exc:
-        raise RconConnectionError("无法连接 Minecraft 服务端或连接已中断") from exc
-    except (RCONError, UnicodeError, struct.error) as exc:
-        raise RconResponseError("RCON 服务端返回了无效数据") from exc
+    except TimeoutError as ex:
+        raise RconTimeoutError("RCON 操作超时") from ex
+    except ClientAuthenticationError as ex:
+        raise RconAuthenticationError("RCON 认证失败") from ex
+    except (OSError, ProtocolError, RCONCommunicationError) as ex:
+        raise RconConnectionError("无法连接 Minecraft 服务端或连接已中断") from ex
+    except (RCONError, UnicodeError, struct.error) as ex:
+        raise RconResponseError("RCON 服务端返回了无效数据") from ex
 
 
 def _normalized_text(response: str) -> str:
@@ -165,17 +165,17 @@ def _change_whitelist(settings: dict, player_name: str, *, add: bool) -> dict:
         with _connection(settings) as client:
             command_started = True
             response = client.command(f"whitelist {action} {player_name}")
-    except RconServiceError as exc:
+    except RconServiceError as ex:
         if command_started:
             raise RconWriteUncertainError(
                 "白名单修改结果未知，请先查询名单确认"
-            ) from exc
+            ) from ex
         raise
 
     try:
         text = _normalized_text(response).removesuffix(".")
-    except RconResponseError as exc:
-        raise RconWriteUncertainError("白名单修改结果未知，请先查询名单确认") from exc
+    except RconResponseError as ex:
+        raise RconWriteUncertainError("白名单修改结果未知，请先查询名单确认") from ex
 
     verb, preposition = ("Added", "to") if add else ("Removed", "from")
     success = re.fullmatch(

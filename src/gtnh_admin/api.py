@@ -32,9 +32,9 @@ _ERRORS = {
 
 
 @bp.errorhandler(service.ControlError)
-def handle_control_error(exc):
-    code, status = _ERRORS[type(exc)]
-    return response.fail(str(exc) or type(exc).__doc__, code=code, http=status)
+def handle_control_error(ex):
+    code, status = _ERRORS[type(ex)]
+    return response.fail(str(ex) or type(ex).__doc__, code=code, http=status)
 
 
 @bp.before_request

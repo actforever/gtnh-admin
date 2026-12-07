@@ -74,8 +74,8 @@ _ERROR_RESPONSES = {
 
 
 @bp.errorhandler(rcon_service.RconServiceError)
-def handle_rcon_error(exc):
-    code, status, message = _ERROR_RESPONSES[type(exc)]
+def handle_rcon_error(ex):
+    code, status, message = _ERROR_RESPONSES[type(ex)]
     return fail(message, code=code, http=status)
 
 

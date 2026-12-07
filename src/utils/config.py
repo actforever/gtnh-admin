@@ -42,8 +42,8 @@ class _Command(fields.Field):
         if isinstance(value, str):
             try:
                 shlex.split(value)
-            except ValueError as exc:
-                raise ValidationError("命令引号未闭合") from exc
+            except ValueError as ex:
+                raise ValidationError("命令引号未闭合") from ex
             return value
         if isinstance(value, list) and all(isinstance(item, str) for item in value):
             return value
@@ -65,8 +65,8 @@ def port_bindings(values):
         if address:
             try:
                 ipaddress.IPv4Address(address)
-            except ValueError as exc:
-                raise ValidationError("ports 的 IPv4 地址无效") from exc
+            except ValueError as ex:
+                raise ValidationError("ports 的 IPv4 地址无效") from ex
         if not all(1 <= int(port) <= 65535 for port in (published, target)):
             raise ValidationError("ports 端口范围为 1 至 65535")
         key = f"{int(target)}/{protocol or 'tcp'}"
@@ -139,8 +139,8 @@ def _working_dir(value):
 def _ip_address(value):
     try:
         ipaddress.ip_address(value)
-    except ValueError as exc:
-        raise ValidationError("须为 IPv4 或 IPv6 地址") from exc
+    except ValueError as ex:
+        raise ValidationError("须为 IPv4 或 IPv6 地址") from ex
 
 
 def _extra_host(value):
@@ -346,8 +346,8 @@ def _override(settings, fields_, prefix, *, integers=(), structured=(), booleans
                 value = int(value, 10)
             elif field in structured:
                 value = json.loads(value)
-        except (ValueError, TypeError) as exc:
-            raise ConfigError(f"{name} 格式无效") from exc
+        except (ValueError, TypeError) as ex:
+            raise ConfigError(f"{name} 格式无效") from ex
         settings[field] = value
 
 
@@ -421,8 +421,8 @@ def load_config():
     """环境变量 > 文件；关闭模块跳过业务校验，修改配置需重启应用。"""
     try:
         data = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, yaml.YAMLError) as exc:
-        raise ConfigError(f"无法读取或解析配置文件：{CONFIG_PATH}") from exc
+    except (OSError, UnicodeError, yaml.YAMLError) as ex:
+        raise ConfigError(f"无法读取或解析配置文件：{CONFIG_PATH}") from ex
     if not isinstance(data, dict):
         raise ConfigError("config.yaml 顶层必须为映射")
     disabled = {}
@@ -451,5 +451,5 @@ def load_config():
         if "gtnh" in data:
             data["gtnh"]["control"] = _load_control(data["gtnh"].get("control", {}))
         return _ConfigSchema(exclude=tuple(disabled)).load(data) | disabled
-    except ValidationError as exc:
-        raise ConfigError(f"合并后的应用配置无效：{exc.messages}") from exc
+    except ValidationError as ex:
+        raise ConfigError(f"合并后的应用配置无效：{ex.messages}") from ex
