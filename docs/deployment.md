@@ -44,7 +44,7 @@ gtnh.enabled、rcon.enabled、health_check.enabled 独立控制模块，对应 G
 3. POST /api/v1/rcon/whitelist/add?player_name=RconTestPlayer，查询确认后，再 POST remove 并查询确认。
 4. GET/HEAD 访问写路径应为 405 且无副作用。结果未知（1007/502）先查名单，不能自动重试。
 
-旧 /api/v1/gtnh/rcon/* 和 RCON status 已移除，名字允许 1–16 位英文字母、数字或下划线。当前未实现存档 /save、文件备份、性能监控。
+旧 /api/v1/gtnh/rcon/* 和 RCON status 已移除，名字允许 1–16 位英文字母、数字或下划线。POST /api/v1/rcon/backup/start 仅触发手动备份。当前未实现存档 /save 和性能监控。
 
 ## Gunicorn/gevent 并发验收
 
@@ -77,7 +77,7 @@ Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API �
 
 远程使用 GTNH_CONTROL_DRIVER_CONFIG_ENGINE_URL=https://主机:2376 和 GTNH_CONTROL_DRIVER_CONFIG_ENGINE_CERT_DIR=/run/docker-certs，目录只读挂载 ca.pem、cert.pem、key.pem，确保 UID 10001 可读。验证证书主机名，参见 [Docker Engine 访问保护](https://docs.docker.com/engine/security/protect-access/)。
 
-要求 API >= 1.41；应用启动只初始化本地目录，info 请求才检查引擎健康。参数是 [Compose 风格](https://docs.docker.com/reference/compose-file/services/) 的受限子集，host 网络须 ports: []；完整规则见 [配置说明](configuration.md)。
+要求 API >= 1.41；应用启动只初始化本地工作区，info 请求才检查引擎健康。参数是 [Compose 风格](https://docs.docker.com/reference/compose-file/services/) 的受限子集，host 网络须 ports: []；完整规则见 [配置说明](configuration.md)。
 
 ## 操作与故障处理
 
@@ -91,7 +91,7 @@ Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API �
 
 接口不接受参数或正文。start/stop/restart 先同步检查状态，data.state 为预检查的 Docker 状态。已运行的 start 返回“服务已启动”；不存在的 stop 返回“服务不存在”：HTTP 200、code=0、accepted=false、in_progress=false。已退出但仍存在的容器由 stop 异步删除。
 
-新任务返回 202、accepted=true、in_progress=true，并说明“已提交启动操作”或“已提交停止操作”等具体动作。Docker 已是 removing 时不创建任务，返回 202、accepted=false、in_progress=true、“正在移除服务”；start/restart 不自动续接，移除完成后需重新提交。各请求根据实况独立判断，不使用操作锁或任务记录。预检查失败直接返回错误。
+新任务返回 202、accepted=true、in_progress=true，并说明“已提交启动操作”或“已提交停止操作”等具体动作。Docker 已是 removing 时不创建任务，返回 202、accepted=false、in_progress=true、“正在移除服务”；start/restart 不自动续接，移除完成后需重新提交。各启停请求独立判断，启动与重启受存档维护保护。预检查失败直接返回错误。
 
 status 的 data 包含 state/running/checked_at，状态说明位于顶层 message（removing 提示“正在移除服务”，absent 提示“服务不存在”）；写接口的 data 仅包含 accepted/in_progress/state；info 仅返回 healthy 与 elapsed_ms。不缓存后台任务状态；停止等待时 Docker 仍可能返回 running，删除很快时轮询可能直接读到 absent，均以当次 inspect 为准。
 
@@ -99,11 +99,29 @@ status/info 同步读 Engine，不创建查询任务、不等启停任务，仍�
 
 [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 不指定 timeout，使用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒）；先发送停止信号，到期仍未退出则由 Engine 发送 SIGKILL。后端在 stop 成功返回后执行删除，不追加状态确认查询，也不再用 -1 覆盖为无限等待。gtnh.control.timeout 是后台任务总时限，超时不会撤销 Engine 操作，也不触发自动重试。镜像入口应正确转发停止信号并在宽限期内保存退出，否则 Engine 终止进程可能导致未保存的数据丢失。
 
-后台错误写入服务日志，包含动作和安全业务错误；不再保存任务文件。start/stop/remove 后不追加状态确认查询，完成日志只表示命令执行完成，实际运行状态由用户调用 status 查询。ControlConflict 表示名称、信号或状态冲突；TargetNotFound 表示镜像未准备；ControlUncertain 表示写入后结果未知。created/exited 直接删除，退出码、OOM 和停止配置不阻止清理。运行中仍校验停止信号和 AutoRemove；停止/删除的 404 表示目标已不存在，按已清理处理；删除的特定 409（同一 ID 的 removal already in progress）以 INFO 提示“正在移除服务”，不再误报 ControlUncertain，也不继续本次重启的创建步骤。其他 409 仍为 ControlConflict，其他命令报错或超时后不执行后续步骤；不强制删除，由 Engine 判断是否可删除。容器已退出不代表世界已正确保存。
+后台错误写入服务日志，包含动作和安全业务错误。启动请求未确认时会保留保护标记。start/stop/remove 后不追加状态确认查询，完成日志只表示命令执行完成，实际运行状态由用户调用 status 查询。ControlConflict 表示名称、信号或状态冲突；TargetNotFound 表示镜像未准备；ControlUncertain 表示写入后结果未知。created/exited 直接删除，退出码、OOM 和停止配置不阻止清理。运行中仍校验停止信号和 AutoRemove；停止/删除的 404 表示目标已不存在，按已清理处理；删除的特定 409（同一 ID 的 removal already in progress）以 INFO 提示“正在移除服务”，不再误报 ControlUncertain，也不继续本次重启的创建步骤。其他 409 仍为 ControlConflict，其他命令报错或超时后不执行后续步骤；不强制删除，由 Engine 判断是否可删除。容器已退出不代表世界已正确保存。
 
 worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断。旧 operation.lock、operation.json、owner、owner.lock 不再使用，即使残留也不会阻止操作。升级须重启全部 worker，持久化 container_name 保留自动生成的目标名称。
 
 启停请求不串行化，Engine 处理冲突；多步 start/stop/restart 不保证组合原子性。接受请求不代表执行成功，失败见日志。
+
+## 备份部署与故障处理
+
+**让 redstinger 在同一个挂载内看到游戏目录和恢复工作区。** 例如沿用上面的 `/srv/redstinger/runtime` 到 `/app/runtime` 挂载，宿主机目录可按下表组织。已有部署如需迁移，先停服并保留独立备份。
+
+| 宿主机目录 | redstinger 中可见路径 | 用途 |
+| --- | --- | --- |
+| /srv/redstinger/runtime/server | /app/runtime/server | 游戏根目录，包含 World、visualprospecting、backups |
+| /srv/redstinger/runtime/gtnh | /app/runtime/gtnh | data.db、维护锁和 backup/ 工作区 |
+
+设置 `GTNH_BACKUP_SERVER_DIR=/app/runtime/server`。游戏服务的 volumes 将 `/srv/redstinger/runtime/server` 挂至其实际工作目录，例如 `/server`。游戏只需访问 server 子目录。后端和游戏用户均需能读写新旧存档，检查 UID、共享组和默认 ACL。恢复不会从 ZIP 继承文件属主。后端内将两处分别 bind mount 即便设备号相同也可能报 EXDEV，程序会中止并尝试回退。远程 Engine 连接本身不授予文件访问能力。
+
+- 多个 worker 必须共享同一 runtime 和配置。需验证 SQLite 事务、文件锁和重命名语义。网络共享盘需单独验收。备份期间避免外部脚本替换文件，恢复期间禁用其他启动入口。维护锁只能约束共用它的进程。
+- GTNH 2.8.4 使用 ServerUtilities 2.2.2。核对模组配置的备份路径、额外探矿文件和 `only_backup_claimed_chunks=false`。仅备份认领区块时，ZIP 校验通过也不能保证世界完整。先用非生产 ZIP 检查内部确有 World/level.dat 和 visualprospecting/ 下的文件，其他目录不恢复。
+- 首次验收在隔离服触发备份，等列表返回 ready，再通过控制器停服并等待 absent。恢复后检查两个目录、实际进服和写入权限。再停服撤销，验证原进度恢复且试运行期间的新进度仍保存在 rollback/ 下。对独立副本验证删除和轮换，切勿用唯一备份做删除测试。
+- 恢复和撤销均不自动开服。旧撤销点被替代后、撤销时移出的进度以及意外中断的暂存数据不会自动删除，需监测容量并在确认无用后离线归档。不要删除当前 rollback_id 对应的目录或运行中的任务目录。
+- `start-*.pending` 表示某次启动未确认。先停止相关 worker，核实控制端没有待完成的启动请求、服务确已移除且无其他写入者，再人工移走对应标记。不要仅凭一次 absent 判断未确认请求已结束。
+- preparing 或 extracting 中断后，下一次持独占锁核对时任务标记 failed。切换中断或自动回退未完成时为 `recovery_required`，禁止启动、重启和再次切换。停止所有 worker，保留 data.db 及其日志文件、游戏目录和整个 backup/ 的副本，再离线核对 `restore_operations` 表中该任务的 id、source_id、step。前两步依次移出 World 与 visualprospecting 至 rollback/<任务 ID>，后两步从 staging/<任务 ID> 或撤销来源 rollback/<source_id> 移入同名目录。进程可能在重命名和记账之间退出，以实际内容为准。先把新数据另存，成对还原原存档并验证一致性。确认安全后仅将该任务的 state 更新为 failed、step 归零并记录处理原因，再重启所有 worker。无法确认时保持停服，勿直接删除数据库或覆盖目录。
 
 ## 隔离验收
 

@@ -2,6 +2,7 @@
 
 import os
 import re
+import sqlite3
 from abc import ABC, abstractmethod
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -16,6 +17,8 @@ import portalocker
 from gevent import Timeout
 from requests.exceptions import RequestException
 
+from gtnh_admin.model import unsafe_restore
+from gtnh_admin.service.maintenance import maintenance_lock
 from utils.config import CONTAINER_NAME_PATTERN, port_bindings
 from utils.log import log
 
@@ -354,7 +357,7 @@ class DockerGTNHControl(GTNHControl):
         noop_message = state.start()
         if noop_message is not None:
             return self._submission(state, message=noop_message)
-        self.task = gevent.spawn(self._run_start)
+        self._submit_with_start_lock(self._run_start)
         return self._submission(state, accepted=True, message="已提交启动操作")
 
     def stop(self):
@@ -369,8 +372,29 @@ class DockerGTNHControl(GTNHControl):
         state = self._state()
         if state.in_progress:
             return self._submission(state)
-        self.task = gevent.spawn(self._run_restart)
+        self._submit_with_start_lock(self._run_restart)
         return self._submission(state, accepted=True, message="已提交重启操作")
+
+    def _submit_with_start_lock(self, run):
+        lock = maintenance_lock(self.workspace, shared=True)
+
+        def guarded():
+            try:
+                return run()
+            finally:
+                lock.release()
+
+        try:
+            lock.acquire()
+            if unsafe_restore(self.workspace):
+                raise ControlConflict("存档切换未确认，禁止启动服务")
+            self.task = gevent.spawn(guarded)
+        except (portalocker.LockException, sqlite3.Error, OSError) as ex:
+            lock.release()
+            raise ControlConflict("存档维护中或状态无法确认，禁止启动服务") from ex
+        except BaseException:
+            lock.release()
+            raise
 
     def _run_start(self):
         written = False
@@ -430,10 +454,19 @@ class DockerGTNHControl(GTNHControl):
 
     def _create_and_start(self, client, image_id: str):
         container = client.containers.create(image_id, **self._create_options())
+        # 请求已发出后即使 worker 退出，服务仍有可能启动。仅阻止存档切换。
+        pending = self.workspace / f"start-{uuid4().hex}.pending"
+        pending.touch(exist_ok=False)
         try:
             container.start()
-        except docker.errors.NotFound as ex:
-            raise ControlConflict("服务不存在，启动失败") from ex
+        except docker.errors.APIError as ex:
+            if ex.status_code < 500:
+                pending.unlink()
+            if isinstance(ex, docker.errors.NotFound):
+                raise ControlConflict("服务不存在，启动失败") from ex
+            raise
+        else:
+            pending.unlink()
 
     def _operation_failed(self, action: str, ex, is_control_api: bool):
         error = ex if isinstance(ex, ControlError) else EngineUnavailable()

@@ -51,6 +51,14 @@ class RconInfoResponseSchema(ApiResponseSchema):
     data = fields.Nested(RconInfoSchema, required=True)
 
 
+class BackupStartSchema(Schema):
+    accepted = fields.Boolean(required=True, metadata={"description": "是否新提交备份"})
+
+
+class BackupStartResponseSchema(ApiResponseSchema):
+    data = fields.Nested(BackupStartSchema, required=True)
+
+
 class WhitelistSchema(Schema):
     count = fields.Integer(required=True, validate=validate.Range(min=0))
     players = fields.List(

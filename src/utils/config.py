@@ -290,8 +290,18 @@ class _ControlSchema(Schema):
     )
 
 
+def _server_dir(value):
+    if value and ("\x00" in value or not Path(value).is_absolute()):
+        raise ValidationError("server_dir 须为本机绝对路径或空字符串")
+
+
+class _BackupSchema(Schema):
+    server_dir = fields.String(load_default="", validate=_server_dir)
+
+
 class _GtnhSchema(_EnabledSchema):
     control = fields.Dict(required=True)
+    backup = fields.Nested(_BackupSchema, required=True)
 
 
 class _RconSchema(_EnabledSchema):
@@ -449,6 +459,8 @@ def load_config():
     docs["enabled"] = _load_enabled(docs, "app.docs", "APP_DOCS_ENABLED")
     try:
         if "gtnh" in data:
+            backup = _mapping(data["gtnh"], "backup", "gtnh.backup")
+            _override(backup, ("server_dir",), "GTNH_BACKUP")
             data["gtnh"]["control"] = _load_control(data["gtnh"].get("control", {}))
         return _ConfigSchema(exclude=tuple(disabled)).load(data) | disabled
     except ValidationError as ex:

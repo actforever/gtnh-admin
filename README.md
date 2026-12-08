@@ -15,7 +15,7 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 | `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 | 基础设施，无开关 |
 | `clients` | 第三方 API 客户端封装 | 预留模块 | 基础设施，无开关 |
 
-健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。独立 RCON 模块按请求连接配置的服务端；容器启停跟随 GTNH 模块开关。存档、备份和性能监控尚未实现。
+健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。独立 RCON 模块按请求连接配置的服务端；GTNH 模块负责服务启停、查询和删除备份、恢复及撤销。
 
 设置 `GTNH_ENABLED=false`、`RCON_ENABLED=false` 或 `HEALTH_CHECK_ENABLED=false` 可关闭对应业务模块，环境变量优先于文件。关闭后应用不导入、初始化或注册该模块，接口返回 404，也不出现在 OpenAPI 中；该模块的业务配置和业务环境变量不参与校验。三个模块都关闭时应用仍可启动，文档由独立的 `app.docs.enabled` 控制。开关格式与校验边界见 [配置说明](docs/configuration.md)。
 
@@ -40,10 +40,12 @@ redstinger/
 │   ├── gtnh_admin/
 │   │   ├── api/
 │   │   │   ├── control_api.py    # 生命周期动作接口
-│   │   │   └── backup_api.py     # 资源文件备份与恢复接口（待实现）
+│   │   │   └── backup_api.py     # 备份管理接口
 │   │   ├── service/
 │   │   │   ├── control_service.py # GTNHControl 与 Docker 驱动
-│   │   │   └── backup_service.py  # 资源文件备份与恢复逻辑（待实现）
+│   │   │   ├── backup_service.py  # 备份索引、恢复与撤销
+│   │   │   ├── backup_files.py    # ZIP 检查和解压
+│   │   │   └── maintenance.py     # 跨进程维护锁
 │   │   ├── schemas.py
 │   │   └── model.py
 │   ├── rcon/
@@ -199,11 +201,11 @@ gtnh.enabled 控制模块初始化和全部控制接口；gtnh.control.driver �
 | stop 时运行中 | 202 | 已提交停止操作 |
 | stop 时已退出 | 202 | 已提交移除操作 |
 
-需要执行时 accepted=true、in_progress=true。各请求独立提交，不设置操作锁、不读取任务记录。后台只对同一容器的删除 409 `removal of container … is already in progress` 提示“正在移除服务”；停止/删除的 404 提示“服务不存在”，按已清理处理。其他 409 仍为冲突，网络异常和超时仍报错。重启遇到正在移除会中止本次后续创建，不会自动等待或重试。
+需要执行时 accepted=true、in_progress=true。各启停请求独立提交，启动和重启受存档维护保护。后台只对同一容器的删除 409 `removal of container … is already in progress` 提示“正在移除服务”；停止/删除的 404 提示“服务不存在”，按已清理处理。其他 409 仍为冲突，网络异常和超时仍报错。重启遇到正在移除会中止本次后续创建，不会自动等待或重试。
 
 status 的 data 包含 state、running、checked_at，状态说明放在顶层 message（removing 为“正在移除服务”，absent 为“服务不存在”）；写接口的 data 仅含 accepted、in_progress、state，操作说明同样放顶层 message；info 的 data 仅含 healthy、elapsed_ms，不暴露底层容器或驱动细节。不缓存异步任务结果，不追加状态确认查询；后台稍后收到的响应不会改写已经返回的 HTTP 内容。停止等待期间 Docker 仍可能报告 running，移除很快时轮询也可能直接看到 absent。running 不等于游戏就绪，另查 RCON 或游戏连接。
 
-runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，多个 worker 共用。启停不加锁；旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
+runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，多个 worker 共用。启动和重启共享 maintenance.lock，恢复和撤销独占。旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
 
 stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出则由 Engine 终止进程，stop 成功返回后执行删除，保留挂载目录和卷。后端任务超时不会取消 Engine 已收到的请求，也不自动重试。世界与配置仍须通过 volumes 持久化，镜像入口应能处理停止信号并及时保存，详见 [部署说明](docs/deployment.md)。
 
@@ -219,10 +221,11 @@ stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出
 | GET /api/v1/rcon/whitelist/list | 同上 |
 | POST /api/v1/rcon/whitelist/add?player_name=Steve | 添加白名单玩家 |
 | POST /api/v1/rcon/whitelist/remove?player_name=Steve | 移除白名单玩家 |
+| POST /api/v1/rcon/backup/start | 固定执行 `backup start`，无需参数 |
 
 移除白名单采用幂等语义：玩家已不在名单或已被移除均返回 HTTP 200、业务码 0、whitelisted=false，message 为“玩家不在白名单中或已被移除”。data.response 保留服务端原始回复；权限不足、网络失败与未知回复仍返回错误，不自动重试。
 
-写操作仍通过 player_name 查询参数传名，改用 POST；GET/HEAD 返回 405，不执行命令。名字支持 1–16 位英文字母、数字、下划线。所有响应 no-store，不接受任意目标、凭据或命令。
+白名单写操作仍通过 player_name 查询参数传名，改用 POST；GET/HEAD 返回 405，不执行命令。名字支持 1–16 位英文字母、数字、下划线。所有响应 no-store，不接受任意目标、凭据或命令。
 
 密码为空时接口仍注册，调用返回 1001/503；rcon.enabled=false 才移除接口。info 的 elapsed_ms 是连接、认证及关闭总耗时，不是游戏性能指标。白名单列表不代表白名单限制是否开启。
 
@@ -233,10 +236,34 @@ stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出
 | 1003 | 502 | 连接失败或中断 |
 | 1004 | 504 | 整次读取/连接操作超时 |
 | 1005 | 502 | 查询回复格式无效 |
-| 1006 | 502 | 明确拒绝白名单修改 |
-| 1007 | 502 | 写入结果未知，先查名单，不自动重试 |
+| 1006 | 502 | 明确拒绝写命令 |
+| 1007 | 502 | 写入结果未知，先查白名单或备份列表，不自动重试 |
 | 1008 | 422 | Service 玩家名无效 |
 
 HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace ID 仅在 X-Trace-ID 头中。HTTP 当前公开，后续统一鉴权。
 
-旧 /api/v1/gtnh/rcon/*、RCON status、/api/v1/gtnh/{start,stop,status,restart} 已移除。旧 gtnh.rcon_*、GTNH_RCON_* 与扁平 control 配置须按 [迁移说明](docs/configuration.md#旧配置迁移) 更新。存档 /save、备份和性能监控暂未实现。
+旧 /api/v1/gtnh/rcon/*、RCON status、/api/v1/gtnh/{start,stop,status,restart} 已移除。旧 gtnh.rcon_*、GTNH_RCON_* 与扁平 control 配置须按 [迁移说明](docs/configuration.md#旧配置迁移) 更新。存档 /save 和性能监控暂未实现。
+
+
+## GTNH 备份与恢复
+
+GTNH 2.8.4 通过 ServerUtilities 创建备份。先设置 `gtnh.backup.server_dir` 或 `GTNH_BACKUP_SERVER_DIR`，指向后端可见的游戏根目录。留空时文件接口返回 1201/503，RCON 与控制接口照常工作。所有接口暂未鉴权，请只开放给可信管理员。
+
+| 方法与路径 | 用法 |
+| --- | --- |
+| POST /api/v1/rcon/backup/start | 返回 202。新提交为 accepted=true，已有任务为 false，完成情况查列表 |
+| GET /api/v1/gtnh/backup/list | 同步 backups/，返回 count、backups。按文件修改时间倒序，每项有 id、filename、created_at（UTC 修改时间）、size（字节）、status |
+| POST /api/v1/gtnh/backup/delete?backup_id=UUID | 永久删除指定的 ready ZIP，成功返回 200 |
+| POST /api/v1/gtnh/backup/restore?backup_id=UUID | 恢复 ready 备份，返回 202 和 operation_id |
+| POST /api/v1/gtnh/backup/rollback | 撤销最近一次成功恢复，保留撤销前进度，返回 202 和 operation_id |
+| GET /api/v1/gtnh/backup/status | 返回最新任务和当前 rollback_id。可用 operation_id 查询指定任务 |
+
+文件名供前端展示，删除和恢复只接受列表中的 UUID。等待 pending 变为 ready 后重新取最新 ID。invalid 表示 ZIP 无效或不符合恢复要求。模组自动轮换后，消失的文件会从列表移除。创建备份时请等 ZIP 就绪后再停服。
+
+1. 调用 `POST /api/v1/gtnh/control/stop`，轮询控制接口 `status` 直到 `state=absent`。
+2. 调用恢复或撤销接口。已有撤销点时，再次恢复需附加 `previous_restore_id=<当前 rollback_id>` 确认替代。旧数据保留在磁盘，接口仅支持撤销最近一次恢复。
+3. 轮询备份 `status?operation_id=...`。成功状态分别为 `succeeded` 和 `rolled_back`。核对后手动启动服务。遇到 `failed` 查看 error，`recovery_required` 须先[人工核对目录](docs/deployment.md#备份部署与故障处理)。
+
+SQLite 使用 `runtime/gtnh/data.db`。恢复仅切换 `World/`、`visualprospecting/`，暂存和撤销数据位于 `runtime/gtnh/backup/`。**游戏目录与工作区必须支持跨目录重命名**，分开挂载可能导致恢复失败。详见[部署说明](docs/deployment.md#备份部署与故障处理)。
+
+业务码 1202/404 表示备份或任务不存在，1203/409 表示状态冲突，1204/503 表示存储不可用。控制器异常沿用 110x 业务码。

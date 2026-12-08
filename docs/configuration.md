@@ -39,9 +39,19 @@ YAML 开关只接受布尔值；开关环境变量只接受大小写不敏感的
 
 超时也用于 socket。接收部分回复不重置总时限；写命令发送后的超时或断线返回结果未知，不能自动重试。
 
+## GTNH 备份
+
+| 配置 | 环境变量 | 默认值 / 说明 |
+| --- | --- | --- |
+| gtnh.backup.server_dir | GTNH_BACKUP_SERVER_DIR | 空字符串，配置后须为后端本机绝对目录，如 /app/runtime/server |
+
+目录下应有 `backups/`、`World/` 和 `visualprospecting/`。留空时文件接口返回 1201/503，已有控制配置无需迁移。开关仍为 gtnh.enabled，关闭时跳过备份配置校验。RCON 创建备份只依赖 rcon.enabled 及其连接配置。
+
+启用文件管理时，GTNH 在 runtime/gtnh/data.db 初始化 SQLite，工作目录固定为 runtime/gtnh/backup。需确保存档与工作目录可以相互重命名。不要将工作目录放入备份或世界目录。安装示例及中断处理见[部署说明](deployment.md#备份部署与故障处理)。
+
 ## 生命周期驱动
 
-gtnh.enabled 是 GTNH 模块唯一开关：启用时校验驱动配置、初始化 runtime/gtnh 并注册全部控制接口；关闭时跳过驱动校验、导入和初始化。应用启动只创建本地目录，Engine 不可达不阻止启动。
+gtnh.enabled 是 GTNH 模块唯一开关：启用时校验驱动配置、初始化 runtime/gtnh 并注册全部控制接口；关闭时跳过驱动校验、导入和初始化。应用启动只初始化本地工作区，Engine 不可达不阻止启动。
 
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
@@ -137,4 +147,4 @@ restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/
 | LOG_LEVEL | INFO | DEBUG、INFO、WARNING、ERROR、CRITICAL，大小写不敏感 |
 | LOG_DIR | 空 | 留空仅控制台，非空增加 default.log 和 error.log；目录须可写 |
 
-日志目录相对路径按进程工作目录解析，支持 ~。Docker 推荐使用绝对可写目录和持久挂载，见 [日志说明](logging.md)。.env.example 列出支持的变量；应用不自动加载 .env。当前没有数据库或 Redis 配置。
+日志目录相对路径按进程工作目录解析，支持 ~。Docker 推荐使用绝对可写目录和持久挂载，见 [日志说明](logging.md)。.env.example 列出支持的变量；应用不自动加载 .env。GTNH 使用内置 SQLite，无需单独配置数据库或 Redis。

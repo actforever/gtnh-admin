@@ -21,6 +21,7 @@ from common.http.api_response import (
 from common.http.schemas import TRACE_ID_HEADERS, TRACE_PARAMETERS, ApiResponseSchema
 from rcon import service as rcon_service
 from rcon.schemas import (
+    BackupStartResponseSchema,
     OnlinePlayersResponseSchema,
     PlayerNameQuerySchema,
     RconInfoResponseSchema,
@@ -58,12 +59,12 @@ _ERROR_RESPONSES = {
     rcon_service.RconCommandRejectedError: (
         CODE_RCON_COMMAND_REJECTED,
         HTTPStatus.BAD_GATEWAY,
-        "服务端拒绝白名单修改",
+        None,
     ),
     rcon_service.RconWriteUncertainError: (
         CODE_RCON_WRITE_UNCERTAIN,
         HTTPStatus.BAD_GATEWAY,
-        "白名单修改结果未知，请先查询名单确认，不要直接重试",
+        None,
     ),
     rcon_service.RconInvalidPlayerError: (
         CODE_RCON_INVALID_PLAYER,
@@ -76,7 +77,7 @@ _ERROR_RESPONSES = {
 @bp.errorhandler(rcon_service.RconServiceError)
 def handle_rcon_error(ex):
     code, status, message = _ERROR_RESPONSES[type(ex)]
-    return fail(message, code=code, http=status)
+    return fail(message or str(ex), code=code, http=status)
 
 
 @bp.after_app_request
@@ -87,11 +88,11 @@ def disable_rcon_cache(response):
     return response
 
 
-def _rcon_response(schema):
+def _rcon_response(schema, http=HTTPStatus.OK):
     """为 RCON 端点共享响应、追踪头和业务错误文档。"""
 
     def decorate(view):
-        view = bp.response(HTTPStatus.OK, schema, headers=TRACE_ID_HEADERS)(view)
+        view = bp.response(http, schema, headers=TRACE_ID_HEADERS)(view)
         for status, description in (
             (HTTPStatus.SERVICE_UNAVAILABLE, "未配置 RCON（业务码 1001）"),
             (
@@ -110,6 +111,20 @@ def _rcon_response(schema):
         return view
 
     return decorate
+
+
+@bp.route("/rcon/backup/start", methods=["POST"], parameters=TRACE_PARAMETERS)
+@_rcon_response(BackupStartResponseSchema, HTTPStatus.ACCEPTED)
+@bp.alt_response(
+    HTTPStatus.BAD_REQUEST, schema=ApiResponseSchema, headers=TRACE_ID_HEADERS
+)
+def backup_start():
+    """请求手动备份，已有任务时 accepted=false。完成情况请查询备份列表。"""
+    if request.args or request.stream.read(1):
+        return fail("接口不接受参数或请求体")
+    data = rcon_service.start_backup(current_app.config["RCON"])
+    message = "已提交备份操作" if data["accepted"] else "正在备份"
+    return ok(data, message=message), HTTPStatus.ACCEPTED
 
 
 @bp.route("/rcon/list", methods=["GET"], parameters=TRACE_PARAMETERS)

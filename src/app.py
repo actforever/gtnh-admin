@@ -64,7 +64,9 @@ def create_app() -> Flask:
         api.register_blueprint(rcon_bp, url_prefix="/api/v1")
     if config["gtnh"]["enabled"]:
         app.config["GTNH"] = config["gtnh"]
+        from gtnh_admin.api.backup_api import bp as backup_bp
         from gtnh_admin.api.control_api import bp as control_bp
+        from gtnh_admin.service.backup_service import GTNHBackupService
         from gtnh_admin.service.control_service import DockerGTNHControl
 
         control = config["gtnh"]["control"]
@@ -74,7 +76,13 @@ def create_app() -> Flask:
             engine_timeout=control["driver"]["config"]["engine"]["timeout"],
             control_timeout=control["timeout"],
         )
+        app.extensions["gtnh_backup"] = GTNHBackupService(
+            app.extensions["gtnh_control"],
+            config["gtnh"]["backup"]["server_dir"],
+            runtime / "gtnh",
+        )
         api.register_blueprint(control_bp, url_prefix="/api/v1")
+        api.register_blueprint(backup_bp, url_prefix="/api/v1")
 
     @app.after_request
     def add_trace_header(response):

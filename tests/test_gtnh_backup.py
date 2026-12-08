@@ -1,0 +1,460 @@
+"""真实临时 ZIP、SQLite 和目录切换，控制器只使用模拟状态。"""
+
+import errno
+import os
+import stat
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+import pytest
+import yaml
+
+from app import create_app
+from gtnh_admin import model, schemas
+from gtnh_admin.service import backup_files as files
+from gtnh_admin.service import backup_service as service
+from gtnh_admin.service import control_service as control
+from utils import runtime
+from utils.config import ConfigError, load_config
+
+BASE = "/api/v1/gtnh/backup"
+NAME = "2026-11-26-12-03-59.zip"
+
+
+def archive(path, world=b"new", extra=None, prospecting=True):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("World/level.dat", world)
+        if prospecting:
+            z.writestr("visualprospecting/server/data", world)
+        z.writestr("config/ignored", b"ignore")
+        if extra is not None:
+            z.writestr(extra, b"extra")
+
+
+def check_world(server, expected):
+    assert (server / "World/level.dat").read_bytes() == expected
+    assert (server / "visualprospecting/server/data").read_bytes() == expected
+
+
+@pytest.fixture
+def site(monkeypatch, tmp_path):
+    server = tmp_path / "server"
+    folder = server / "backups"
+    folder.mkdir(parents=True)
+    (server / "World").mkdir()
+    (server / "visualprospecting/server").mkdir(parents=True)
+    (server / "World/level.dat").write_bytes(b"old")
+    (server / "World/obsolete").touch()
+    (server / "visualprospecting/server/data").write_bytes(b"old")
+    path = folder / NAME
+    archive(path)
+    monkeypatch.setenv("GTNH_BACKUP_SERVER_DIR", str(server))
+    monkeypatch.setenv("RCON_ENABLED", "false")
+    app = create_app()
+    app.testing = True
+    backup = app.extensions["gtnh_backup"]
+    monkeypatch.setattr(backup.control, "status", lambda: {"state": "absent"})
+    client = app.test_client()
+    item = client.get(BASE + "/list").json["data"]["backups"][0]
+    assert item["status"] == "ready"
+    result = SimpleNamespace(
+        server=server,
+        folder=folder,
+        path=path,
+        client=client,
+        service=backup,
+        workspace=backup.workspace,
+        id=item["id"],
+    )
+    yield result
+    if backup.task:
+        backup.task.get(timeout=5)
+
+
+def submit(site, action="restore", **query):
+    if action == "restore":
+        query.setdefault("backup_id", site.id)
+    return site.client.post(BASE + "/" + action, query_string=query)
+
+
+def finish(site, action="restore", **query):
+    response = submit(site, action, **query)
+    assert response.status_code == 202, response.json
+    assert schemas.RestoreResponseSchema().validate(response.json) == {}
+    op = response.json["data"]["operation_id"]
+    site.service.task.get(timeout=5)
+    status = site.client.get(BASE + "/status", query_string={"operation_id": op})
+    assert status.status_code == 200
+    assert schemas.BackupStatusResponseSchema().validate(status.json) == {}
+    return status.json["data"]
+
+
+def test_configuration_defaults_overrides_and_switch(
+    config_file, monkeypatch, tmp_path
+):
+    cfg = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    del cfg["gtnh"]["backup"]
+    config_file.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    assert load_config()["gtnh"]["backup"]["server_dir"] == ""
+    client = create_app().test_client()
+    assert client.get(BASE + "/list").json["code"] == 1201
+    assert not (runtime.RUNTIME_PATH / "gtnh/data.db").exists()
+    cfg["gtnh"]["backup"] = {"server_dir": "../relative"}
+    config_file.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    with pytest.raises(ConfigError, match="server_dir"):
+        load_config()
+    monkeypatch.setenv("GTNH_BACKUP_SERVER_DIR", str(tmp_path))
+    assert load_config()["gtnh"]["backup"]["server_dir"] == str(tmp_path)
+    monkeypatch.setenv("GTNH_BACKUP_SERVER_DIR", "relative")
+    with pytest.raises(ConfigError):
+        load_config()
+    monkeypatch.setenv("GTNH_ENABLED", "false")
+    client = create_app().test_client()
+    assert client.get(BASE + "/list").status_code == 404
+    spec = client.get("/api/v1/openapi.json").json["paths"]
+    assert not any(p.startswith(BASE) for p in spec)
+    assert "202" in spec["/api/v1/rcon/backup/start"]["post"]["responses"]
+
+
+def test_list_and_delete_with_persistent_ids(site):
+    assert (site.workspace / "data.db").is_file()
+    assert not (site.server / ".redstinger").exists()
+    (site.folder / "ignored.txt").touch()
+    (site.folder / "fake.zip").mkdir()
+    other = site.folder / "2026-12-02-23-57-20.zip"
+    archive(other)
+    os.utime(other, (time.time() + 10,) * 2)
+    client = create_app().test_client()
+    result = client.get(BASE + "/list", headers={"X-Trace-ID": "backup-check"})
+    assert result.headers["X-Trace-ID"] == "backup-check"
+    assert result.headers["Cache-Control"] == "no-store"
+    assert schemas.BackupListResponseSchema().validate(result.json) == {}
+    first, second = result.json["data"]["backups"]
+    assert first["filename"] == other.name
+    assert second["filename"] == NAME and second["id"] == site.id
+    assert second["size"] == site.path.stat().st_size
+    assert UUID(site.id).version == 4
+    assert str(site.server) not in result.text
+    assert client.get(BASE + "/status").json["data"]["state"] == "idle"
+    assert submit(site, "delete", backup_id=site.id).status_code == 200
+    assert not site.path.exists() and other.is_file()
+    assert submit(site, "delete", backup_id=site.id).status_code == 404
+    other.unlink()
+    assert client.get(BASE + "/list").json["data"] == {"count": 0, "backups": []}
+
+
+def test_replaced_and_incomplete_archives(site):
+    site.path.write_bytes(b"partial")
+    assert submit(site).status_code == 409
+    assert submit(site, "delete", backup_id=site.id).status_code == 409
+    current = site.service.list_backups()["backups"][0]
+    assert current["status"] == "pending" and current["id"] != site.id
+    assert submit(site, "delete", backup_id=current["id"]).status_code == 409
+    archive(site.path, b"replacement")
+    refreshed = site.service.list_backups()["backups"][0]
+    assert refreshed["status"] == "ready" and refreshed["id"] != site.id
+    assert submit(site, "delete", backup_id=site.id).status_code == 404
+    assert site.path.exists()
+
+
+@pytest.mark.parametrize("action", ["restore", "delete"])
+def test_reject_filename_duplicate_and_poisoned_database(site, action):
+    url = BASE + "/" + action
+    assert site.client.get(url).status_code == 405
+    assert site.client.head(url).status_code == 405
+    assert site.client.post(url + "?backup_id=../bad").status_code == 422
+    assert (
+        site.client.post(url + "?backup_id=" + site.id + "&path=bad").status_code == 422
+    )
+    assert site.client.post(url, data=b"{}").status_code == 400
+    assert (
+        site.client.post(
+            url, query_string={"backup_id": [site.id, site.id]}
+        ).status_code
+        == 400
+    )
+    assert site.client.post(BASE + "/rollback?path=bad").status_code == 400
+    assert site.client.get(BASE + "/list?path=bad").status_code == 400
+    assert (
+        site.client.get(BASE + "/status?operation_id=" + str(uuid4())).status_code
+        == 404
+    )
+    with model.database(site.workspace) as db:
+        db.execute("UPDATE backups SET filename='../outside.zip'")
+    target = site.server / "outside.zip"
+    site.path.rename(target)
+    assert submit(site, action, backup_id=site.id).status_code == 409
+    assert target.exists()
+    check_world(site.server, b"old")
+
+
+def test_no_hardlink_or_missing_directory(site):
+    target = site.server / "outside.zip"
+    target.hardlink_to(site.path)
+    assert submit(site, "delete", backup_id=site.id).status_code == 409
+    assert site.service.list_backups()["count"] == 0
+    site.folder.rename(site.server / "gone")
+    assert site.client.get(BASE + "/list").status_code == 503
+    assert target.exists()
+
+
+def test_restore_then_rollback_preserves_both_worlds(site):
+    assert submit(site, "rollback").status_code == 409
+    result = finish(site)
+    assert result["state"] == "succeeded" and result["step"] == 4
+    op = result["operation_id"]
+    assert result["rollback_id"] == op
+    check_world(site.server, b"new")
+    assert not (site.server / "World/obsolete").exists()
+    assert not (site.server / "config").exists()
+    assert site.path.exists()
+    assert submit(site).status_code == 409
+    rollback = site.workspace / "backup/rollback"
+    check_world(rollback / op, b"old")
+    assert not (site.server / ".redstinger").exists()
+    assert (
+        create_app().test_client().get(BASE + "/status").json["data"]["rollback_id"]
+        == op
+    )
+    (site.server / "World/progress").touch()
+    site.path.unlink()
+    undone = finish(site, "rollback")
+    assert undone["state"] == "rolled_back" and undone["rollback_id"] is None
+    check_world(site.server, b"old")
+    assert (site.server / "World/obsolete").is_file()
+    check_world(rollback / undone["operation_id"], b"new")
+    assert (rollback / undone["operation_id"] / "World/progress").is_file()
+    assert submit(site, "rollback").status_code == 409
+
+
+def test_explicit_supersession_keeps_previous_files(site):
+    first = finish(site)["rollback_id"]
+    assert submit(site, previous_restore_id=str(uuid4())).status_code == 409
+    second = finish(site, previous_restore_id=first)
+    assert second["rollback_id"] != first and second["state"] == "succeeded"
+    check_world(site.workspace / "backup/rollback" / first, b"old")
+
+
+@pytest.mark.parametrize(
+    "state", ["running", "paused", "removing", "exited", "created", "unknown"]
+)
+def test_require_absent(site, monkeypatch, state):
+    monkeypatch.setattr(site.service.control, "status", lambda: {"state": state})
+    assert submit(site).status_code == 409
+    check_world(site.server, b"old")
+
+
+def test_controller_unavailable_and_pending_start(site, monkeypatch):
+    def unavailable():
+        raise control.EngineUnavailable()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(site.service.control, "status", unavailable)
+        assert submit(site).status_code == 502
+    (site.workspace / "start-test.pending").touch()
+    assert submit(site).status_code == 409
+    check_world(site.server, b"old")
+
+
+def test_service_restarted_during_extraction(site, monkeypatch):
+    states = iter(["absent", "running"])
+    monkeypatch.setattr(site.service.control, "status", lambda: {"state": next(states)})
+    assert finish(site)["state"] == "failed"
+    check_world(site.server, b"old")
+
+
+@pytest.mark.parametrize("failure", [1, 2, 3, 4])
+@pytest.mark.parametrize("action", ["restore", "rollback"])
+def test_rename_failure_reverses_all_moves(site, monkeypatch, failure, action):
+    if action == "rollback":
+        finish(site)
+    original = service._move
+    count = 0
+
+    def move(src, dst):
+        nonlocal count
+        count += 1
+        if count == failure:
+            raise OSError(errno.EXDEV, "private")
+        original(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_move", move)
+        result = finish(site, action)
+    assert result["state"] == "failed" and "private" not in result["error"]
+    check_world(site.server, b"new" if action == "rollback" else b"old")
+    assert finish(site, action)["state"] in ("succeeded", "rolled_back")
+
+
+def test_failed_compensation_blocks_launch_and_further_writes(site, monkeypatch):
+    original = service._move
+
+    def move(src, dst):
+        if src == site.server / "World":
+            return original(src, dst)
+        raise PermissionError()
+
+    monkeypatch.setattr(service, "_move", move)
+    result = finish(site)
+    assert result["state"] == "recovery_required"
+    assert result["step"] == 1
+    assert submit(site).status_code == 409
+    monkeypatch.setattr(
+        control.DockerGTNHControl, "_state", lambda self: control.AbsentState()
+    )
+    client = create_app().test_client()
+    for action in ("start", "restart"):
+        assert client.post("/api/v1/gtnh/control/" + action).status_code == 409
+    assert (
+        site.service.root / "rollback" / result["operation_id"] / "World/level.dat"
+    ).read_bytes() == b"old"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "../escape",
+        "World/../../escape",
+        "/abs",
+        "C:/bad",
+        "World\\bad",
+        "link",
+        "missing",
+    ],
+)
+def test_bad_archive_cannot_be_restored(site, bad):
+    if bad == "link":
+        bad = zipfile.ZipInfo("World/link")
+        bad.external_attr = (stat.S_IFLNK | 0o777) << 16
+    archive(site.path, extra=bad, prospecting=bad != "missing")
+    if bad == "World\\bad":
+        # Windows 的 zipfile 写入时会自动把反斜杠规范成正斜杠。
+        site.path.write_bytes(
+            site.path.read_bytes().replace(b"World/bad", b"World\\bad")
+        )
+    os.utime(site.path, (time.time() - 60,) * 2)
+    item = site.service.list_backups()["backups"][0]
+    assert item["status"] == "invalid"
+    assert submit(site, backup_id=item["id"]).status_code == 409
+    check_world(site.server, b"old")
+
+
+def test_crc_failure_and_disk_full(site, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(files.shutil, "disk_usage", lambda p: SimpleNamespace(free=0))
+        assert finish(site)["state"] == "failed"
+    site.path.write_bytes(site.path.read_bytes().replace(b"new", b"bad", 1))
+    site.id = site.service.list_backups()["backups"][0]["id"]
+    assert finish(site)["state"] == "failed"
+    check_world(site.server, b"old")
+    assert not list((site.service.root / "staging").iterdir())
+
+
+def test_active_restore_excludes_start_and_delete_across_apps(site, monkeypatch):
+    monkeypatch.setattr(
+        control.DockerGTNHControl, "_state", lambda self: control.AbsentState()
+    )
+    assert submit(site).status_code == 202
+    other = create_app().test_client()
+    assert other.get(BASE + "/status").json["data"]["state"] == "preparing"
+    for action in ("start", "restart"):
+        assert other.post("/api/v1/gtnh/control/" + action).status_code == 409
+    assert submit(site, "delete", backup_id=site.id).status_code == 409
+    assert submit(site).status_code == 409
+    assert other.get(BASE + "/list").status_code == 200
+    site.service.task.get(timeout=5)
+    assert site.service.status()["state"] == "succeeded"
+
+
+def test_worker_exit_during_switch_blocks_start(site, monkeypatch):
+    code = """
+from gevent import monkey
+monkey.patch_all()
+import os, sys
+from pathlib import Path
+from gtnh_admin.service import backup_service as service
+class Stopped:
+    def status(self):
+        return {"state": "absent"}
+backup = service.GTNHBackupService(Stopped(), sys.argv[1], Path(sys.argv[2]))
+original = service._move
+def crash(src, dst):
+    original(src, dst)
+    os._exit(23)
+service._move = crash
+backup.restore(sys.argv[3])
+backup.task.get(timeout=5)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(site.server), str(site.workspace), site.id],
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+        },
+        timeout=15,
+        capture_output=True,
+    )
+    assert result.returncode == 23, result.stderr
+    monkeypatch.setattr(
+        control.DockerGTNHControl, "_state", lambda self: control.AbsentState()
+    )
+    other = create_app().test_client()
+    assert other.get(BASE + "/status").json["data"]["state"] == "recovery_required"
+    assert other.post("/api/v1/gtnh/control/start").status_code == 409
+    assert not (site.server / "World").exists()
+    assert len(list((site.service.root / "rollback").glob("*/World/level.dat"))) == 1
+
+
+def test_real_rename_cross_mount_error_and_read_only_delete(site, monkeypatch):
+    def denied(*args):
+        raise PermissionError("private storage error")
+
+    def cross_mount(*args):
+        raise OSError(errno.EXDEV, "private mount name")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", denied)
+        response = submit(site, "delete", backup_id=site.id)
+        assert response.status_code == 503 and "private" not in response.text
+    assert site.path.is_file()
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", cross_mount)
+        result = finish(site)
+    assert result["state"] == "failed" and "同一挂载" in result["error"]
+    check_world(site.server, b"old")
+
+
+def test_threadpool_is_used_for_zip_io(site, monkeypatch):
+    from threading import get_native_id
+
+    main = get_native_id()
+    calls = []
+    original = service.extract
+
+    def checked(*args):
+        calls.append(get_native_id())
+        original(*args)
+
+    monkeypatch.setattr(service, "extract", checked)
+    assert finish(site)["state"] == "succeeded"
+    assert len(calls) == 1 and calls[0] != main
+    assert not list((site.service.root / "staging").iterdir())
+
+
+def test_pre_switch_interruption_does_not_block_server(site):
+    op = str(uuid4())
+    with model.database(site.workspace) as db:
+        db.execute(
+            """INSERT INTO restore_operations (id, server_dir, backup_id, state)
+               VALUES (?, ?, ?, 'extracting')""",
+            (op, str(site.server), site.id),
+        )
+    assert site.service.status(op)["state"] == "failed"
+    assert not model.unsafe_restore(site.workspace)
+    check_world(site.server, b"old")
+    assert finish(site)["state"] == "succeeded"

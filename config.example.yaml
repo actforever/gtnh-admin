@@ -25,6 +25,10 @@ rcon:
 gtnh:
   # GTNH_ENABLED：统一开启 GTNH 模块及控制接口。
   enabled: true
+  backup:
+    # GTNH_BACKUP_SERVER_DIR：后端可见的 GTNH 根目录绝对路径，留空仅停用文件操作。
+    # 恢复需要与 runtime/gtnh/backup 共享同一可重命名的挂载。
+    server_dir: ""
   control:
     # GTNH_CONTROL_TIMEOUT：后台启停操作的总秒数。
     timeout: 120

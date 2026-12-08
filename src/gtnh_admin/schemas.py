@@ -1,4 +1,4 @@
-"""GTNH 控制接口的 OpenAPI 响应结构。"""
+"""GTNH 控制与备份接口的请求和响应结构。"""
 
 from marshmallow import Schema, fields
 
@@ -45,3 +45,81 @@ class ControlInfoSchema(Schema):
 
 class ControlInfoResponseSchema(ApiResponseSchema):
     data = fields.Nested(ControlInfoSchema, required=True)
+
+
+class BackupQuerySchema(Schema):
+    backup_id = fields.UUID(required=True)
+
+
+class RestoreQuerySchema(BackupQuerySchema):
+    previous_restore_id = fields.UUID(
+        metadata={
+            "description": "已有撤销点时，传入 status 返回的 rollback_id 确认替代"
+        }
+    )
+
+
+class OperationQuerySchema(Schema):
+    operation_id = fields.UUID(metadata={"description": "省略时返回最近一次任务"})
+
+
+class BackupSchema(Schema):
+    id = fields.UUID(required=True)
+    filename = fields.String(required=True, metadata={"description": "仅供展示"})
+    size = fields.Integer(required=True, metadata={"description": "压缩包字节数"})
+    created_at = fields.DateTime(
+        required=True, metadata={"description": "文件修改时间（UTC）"}
+    )
+    status = fields.String(
+        required=True, metadata={"enum": ["pending", "ready", "invalid"]}
+    )
+
+
+class BackupListSchema(Schema):
+    count = fields.Integer(required=True)
+    backups = fields.List(fields.Nested(BackupSchema), required=True)
+
+
+class BackupListResponseSchema(ApiResponseSchema):
+    data = fields.Nested(BackupListSchema, required=True)
+
+
+class RestoreSubmissionSchema(Schema):
+    operation_id = fields.UUID(required=True)
+    accepted = fields.Boolean(required=True)
+    in_progress = fields.Boolean(required=True)
+
+
+class RestoreResponseSchema(ApiResponseSchema):
+    data = fields.Nested(RestoreSubmissionSchema, required=True)
+
+
+class BackupStatusSchema(Schema):
+    operation_id = fields.UUID(required=True, allow_none=True)
+    backup_id = fields.UUID(required=True, allow_none=True)
+    state = fields.String(
+        required=True,
+        metadata={
+            "enum": [
+                "idle",
+                "preparing",
+                "extracting",
+                "switching",
+                "succeeded",
+                "rolling_back",
+                "rolled_back",
+                "failed",
+                "recovery_required",
+            ]
+        },
+    )
+    action = fields.String(required=True, allow_none=True)
+    step = fields.Integer(
+        required=True, metadata={"description": "已切换的目录步数，0 至 4"}
+    )
+    error = fields.String(required=True, allow_none=True)
+    rollback_id = fields.UUID(required=True, allow_none=True)
+
+
+class BackupStatusResponseSchema(ApiResponseSchema):
+    data = fields.Nested(BackupStatusSchema, required=True)

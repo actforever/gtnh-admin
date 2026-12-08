@@ -1,6 +1,6 @@
 # 架构
 
-src/app.py 提供 Flask 应用工厂。Python 3.13 / uv，Flask-Smorest 与 Marshmallow 生成 OpenAPI。每个模块使用 api.py、service.py、model.py、schemas.py；暂无数据库实体。common 提供统一 HTTP 响应与缓存占位，utils 提供配置、运行目录、trace 与日志。
+src/app.py 提供 Flask 应用工厂。Python 3.13 / uv，Flask-Smorest 与 Marshmallow 生成 OpenAPI。每个模块使用 api.py、service.py、model.py、schemas.py；GTNH 使用标准库 sqlite3 管理备份和恢复任务。common 提供统一 HTTP 响应与缓存占位，utils 提供配置、运行目录、trace 与日志。
 
 应用工厂先加载并校验配置、创建根 runtime，再分别检查 health_check.enabled、rcon.enabled、gtnh.enabled。关闭模块不导入、初始化或注册路由/hooks/OpenAPI，也不校验业务字段。GTNH 控制器及接口统一跟随 gtnh.enabled；其本地工作区为 runtime/gtnh，无更深的 gtnh_control 子目录。模块之间没有启用依赖。
 
@@ -16,7 +16,7 @@ X-Trace-ID 只出现在请求/响应头和请求日志中，合法上游值原�
 
 ## 独立 RCON
 
-rcon/api.py 调用 rcon/service.py，使用独立 rcon 配置。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，写操作通过 player_name 查询参数传名。原 /api/v1/gtnh/rcon/* 和 RCON status 均移除。
+rcon/api.py 调用 rcon/service.py，使用独立 rcon 配置。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，白名单写操作通过 player_name 查询参数传名。POST backup/start 固定发送 backup start，识别手动提交和已有备份两种回复。原 /api/v1/gtnh/rcon/* 和 RCON status 均移除。
 
 info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 host/port）；elapsed_ms 是连接、认证及关闭总耗时，不是 ICMP ping 或游戏 tick 延迟。认证和网络失败沿用各自业务错误，不伪装成功。
 
@@ -24,15 +24,15 @@ info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 ho
 
 移除白名单以“目标成员不存在”为成功状态。已成功移除、旧版带目标名的 Could not remove ... from the whitelist、新版 Player is not whitelisted 均返回 200/0、whitelisted=false，并提示“玩家不在白名单中或已被移除”；保留原始回复，不增加查询或重试。目标名称不匹配或未知回复仍拒绝宣称成功，添加接口行为不变。
 
-rcon.timeout 限制整次连接、认证、命令操作；socket 超时使用同值。读取超时为 1004/504，写命令发出后的超时、断线或未知回复为 1007/502，须查名单后再决定，不自动重试。所有响应 no-store；GET/HEAD 访问写路径返回 405，无副作用。
+rcon.timeout 限制整次连接、认证、命令操作；socket 超时使用同值。读取超时为 1004/504，写命令发出后的超时、断线或未知回复为 1007/502，须查名单或备份列表后再决定，不自动重试。所有响应 no-store；GET/HEAD 访问写路径返回 405，无副作用。
 
 ## GTNH 生命周期
 
-gtnh_admin 将 api 与 service 拆为同名子包，当前包含生命周期控制（control_api.py/control_service.py）与资源文件备份恢复占位（backup_api.py/backup_service.py）；GTNHControl 提供 start、stop、restart、status、info。DockerGTNHControl 的 start/stop/restart 分别编排自己的预检查、后台任务和返回值，API 直接调用对应方法；连接、镜像校验、底层停止删除和错误处理共用。应用工厂构造控制器时显式传入 engine_timeout 和 control_timeout，查询使用前者，后台启停使用后者；_client 接收明确的 timeout，不再根据 write 选择。每个后台任务使用独立 SDK 会话和一次总超时，restart 的停止与重建在同一个任务内完成。Docker 启动配置通过受限字段白名单校验；cpus/restart 转为 SDK 参数，其他常用字段按配置传递，labels 不附加归属标签。
+gtnh_admin 将 api 与 service 拆为同名子包，当前包含生命周期控制（control_api.py/control_service.py）与资源文件备份恢复（backup_api.py/backup_service.py）；GTNHControl 提供 start、stop、restart、status、info。DockerGTNHControl 的 start/stop/restart 分别编排自己的预检查、后台任务和返回值，API 直接调用对应方法；连接、镜像校验、底层停止删除和错误处理共用。应用工厂构造控制器时显式传入 engine_timeout 和 control_timeout，查询使用前者，后台启停使用后者；_client 接收明确的 timeout，不再根据 write 选择。每个后台任务使用独立 SDK 会话和一次总超时，restart 的停止与重建在同一个任务内完成。Docker 启动配置通过受限字段白名单校验；cpus/restart 转为 SDK 参数，其他常用字段按配置传递，labels 不附加归属标签。
 
 容器按准确名称识别。有效配置 container_name 优先，否则读取 runtime/gtnh/container_name；首次生成 UUID 名称，在 container_name.lock 内通过临时文件、fsync、原子替换持久化，保证多个 worker 共用同一名称。名称锁只用于首次生成，已有文件直接读取；无效文件不自动重置。配置名称不覆盖备用名称文件，取消配置后可复用原生成名称。
 
-POST start/stop/restart 同步查实况，data.state 表示此次预检查状态。已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false 与明确提示。removing 返回 202、accepted=false、in_progress=true、“正在移除服务”；启动/重启需等移除完成后重新提交。其他需要执行的请求派发独立 gevent greenlet，返回 202、accepted=true、in_progress=true 和本次具体动作。不设置操作锁或任务去重。
+POST start/stop/restart 同步查实况，data.state 表示此次预检查状态。已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false 与明确提示。removing 返回 202、accepted=false、in_progress=true、“正在移除服务”；启动/重启需等移除完成后重新提交。其他需要执行的请求派发独立 gevent greenlet，返回 202、accepted=true、in_progress=true 和本次具体动作。各启停请求不互斥、不去重，启动与重启遵循下文的维护锁。
 
 各请求使用独立 SDK 会话，再次查询名称与状态，随后固定容器 ID 操作。Engine 处理并发冲突，后端不串行化这些操作，也不把多步调用视为事务。start 创建并运行；stop 停止并删除；restart 在一个后台任务中停止删除后重建。已存在但未运行的容器需先 stop 清理。
 
@@ -41,6 +41,14 @@ stop 对 running/restarting 不传 timeout，遵循容器 StopTimeout 或 Engine
 不维护 operation.lock、operation.json、owner 或 owner.lock；旧文件不读取、不修改。后台不再对 start/stop/remove 追加 inspect 或 reload，也不生成结果状态快照；只记录命令执行结果，服务状态由用户调用 status 查询。任务结果仅存于当前 greenlet，进程退出不恢复执行；后续请求重新读实况，不受历史任务影响。所有 worker 使用相同配置与 runtime，以复用持久化容器名。
 
 GET status 是有界的只读 Engine inspect，顶层 message 返回状态说明，data 仅含 state/running/checked_at（不暴露 container_id，不重复 message），不等待启停任务。没有容器返回 absent 与“服务不存在”，removing 提示“正在移除服务”。状态只来自当次 Engine 查询，后台 409 不缓存、不回写已发出的 HTTP 响应；Docker 停止等待时仍可能报告 running。running 不代表游戏就绪。GET info 仅返回 healthy 与 elapsed_ms，异常说明放顶层 message，不输出底层驱动、URL、宿主机、环境、凭据或证书内容。
+
+## 备份文件与撤销
+
+应用工厂把 GTNHControl 实例注入 GTNHBackupService。RCON 只触发模组创建备份。文件服务独立扫描 backups/，无需连接游戏。列表与删除通过 backup-index.lock 串行更新索引，文件身份由设备、文件编号、时间和大小确定。文件变化或重新出现时发新 UUID。每次 SQLite 事务使用独立连接，扫描和解压交给 gevent 线程池，事务不跨网络调用或解压。
+
+模组直接写入 ZIP，首次扫描及文件变化时检查中央目录、内部路径和所需文件，检查前后比较元数据。无法读取的包在修改后 30 秒内标记 pending，超过后为 invalid。恢复时重新验证文件身份，逐项解压选中的两个目录并校验 CRC。只接受普通文件和目录，拒绝链接、路径穿越、加密、重复目标和危险文件名。解压总量上限 256 GiB，并预留 64 MiB 空间。
+
+启动和重启在派发前获取 maintenance.lock 共享锁，任务结束后释放。删除也需共享锁。恢复和撤销独占该锁，提交前与目录切换前通过 control.status() 确认 absent。ZIP 解压至运行目录后，先移出两份旧目录，再移入两份新目录。每步记录进度，失败反序还原。撤销使用上次移出的目录，当前进度移到新的任务目录。数据库记录和目录重命名无法组成单个事务，进程异常退出后的处理见[部署说明](deployment.md#备份部署与故障处理)。
 
 ## 配置与日志
 

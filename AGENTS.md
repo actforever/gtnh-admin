@@ -4,7 +4,7 @@
 
 - redstinger 是独立 HTTP 后端，采用 Python 3.13、uv、Flask、Flask-Smorest、Marshmallow，使用 Gunicorn/gevent 的 greenlet 协作处理阻塞网络 I/O，不引入 asyncio。
 - 新功能按需增加到 `src/` 下的独立模块。MCP 和 AstrBot 协议适配属于其他项目。
-- 已实现健康检查、共享响应工具及独立 `rcon` 模块的 RCON 连接检测、在线玩家查询、白名单查询和增删；通用 `clients`、Redis 缓存仍为占位，GTNH 已支持可选的 Docker 生命周期控制。存档、备份和性能监控尚未实现。
+- 已实现健康检查、共享响应工具及独立 `rcon` 模块的 RCON 连接检测、在线玩家查询、白名单查询和增删；通用 `clients`、Redis 缓存仍为占位，GTNH 已支持 Docker 生命周期控制、备份管理和可撤销的存档恢复。手动 /save 和性能监控尚未实现。
 - 不引入未使用的数据库、Redis 依赖或业务抽象。架构、命令、配置改变时同步更新 README、本文及相关文档。
 
 ## 模块与 MVC
@@ -79,13 +79,22 @@ Co-authored-by: Codex <codex@openai.com>
 - RCON 密码为空时返回 1001/503，不阻止 HTTP 启动；停用 rcon 才移除路由及依赖导入。认证失败为上游错误，不是 HTTP 调用者鉴权。
 - 名单解析保留旧/新英文格式，拒绝未知文本、人数不符及重复/非法名字；旧 whitelist 标题 seen 不作上限，不推断白名单限制是否开启。
 - whitelist/remove 将目标玩家的旧版 Could not remove ... from the whitelist 和新版 Player is not whitelisted 视为幂等成功，返回 200/0、whitelisted=false 与明确提示；只匹配已知完整回复及目标名，不吞掉权限、网络或未知结果错误。
-- 查询超时 1004/504；明确拒绝命令 1006/502；发送写命令后的超时、断线、协议错误或未知回复为 1007/502，先查询名单再决定，不自动重试。Service 名字错误 1008/422。
+- 查询超时 1004/504；明确拒绝命令 1006/502；发送写命令后的超时、断线、协议错误或未知回复为 1007/502，先查询对应名单或备份列表再决定，不自动重试。Service 名字错误 1008/422。
 - 原 /api/v1/gtnh/rcon/* 和 RCON status 已移除。RCON 无 HTTP 头，不能向 RCON 服务端透传 X-Trace-ID。
+
+## GTNH 备份
+
+- POST /api/v1/rcon/backup/start 仅受 rcon.enabled 控制，无参数，固定执行 backup start。202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
+- /api/v1/gtnh/backup 的 GET list/status、POST delete/restore/rollback 仅随 gtnh.enabled。gtnh.backup.server_dir（GTNH_BACKUP_SERVER_DIR）为后端可见的绝对路径，留空时文件接口返回 1201/503。维持 RCON 与 GTNH 独立。
+- 以 backups/ 文件为准，SQLite 放 runtime/gtnh/data.db。filename 仅展示，写操作只认 UUID，重新校验文件身份，拒绝链接、穿越、写入中或无效的 ZIP。扫描和解压交给 gevent 线程池。
+- 恢复及撤销通过 GTNHControl.status() 两次确认 absent。禁止自动启停、原地覆盖、跨挂载复制删除。只切换 World/ 与 visualprospecting/。runtime/gtnh/backup/{staging,rollback}/<任务 UUID> 保留解压与撤销数据，须与存档共用可重命名的挂载。替代上次撤销点须传 previous_restore_id，不自动清理旧进度。
+- maintenance.lock 由启动和重启从派发前共享持有到任务结束，恢复与撤销独占。启动结果未确认时 start-*.pending 阻止恢复。SQLite 记录目录切换进度，失败逆序还原，切换中断或补偿失败须阻止启动并人工核对。不得仅凭进度数字删除或覆盖任何存档。
+- 修改备份行为须使用临时目录和 ZIP 验证失败、并发、进程退出、恢复与撤销，真实挂载和 GTNH 由用户验收。
 
 ## 文档与 GTNH 生命周期
 
 - app.docs.enabled / APP_DOCS_ENABLED 同时控制 /docs 和 /api/v1/openapi.json；业务 Blueprint 统一 /api/v1，健康检查 /api/v1/health。
-- gtnh_admin 使用 `api/`、`service/` 子包，当前包含生命周期控制（`control_api.py`、`control_service.py`）与资源文件备份恢复占位（`backup_api.py`、`backup_service.py`）。初始化和全部控制接口仅跟随 gtnh.enabled；启动只初始化本地工作区，不连接 Engine。
+- gtnh_admin 使用 `api/`、`service/` 子包，当前包含生命周期控制（`control_api.py`、`control_service.py`）与资源文件备份恢复（`backup_api.py`、`backup_service.py`）。初始化和全部控制接口仅跟随 gtnh.enabled；启动只初始化本地工作区，不连接 Engine。
 - runtime/ 启动时创建并被 Git 忽略；GTNH 使用 runtime/gtnh/。Docker 中 /app/runtime 为 UID 10001 可写目录，所有 worker 共享目录与配置。
 - 路径 /api/v1/gtnh/control/*：GET status/info，POST start/stop/restart；不接受外部参数，不提供任意目标接口。
 - driver 为对象，type=docker，config.engine/container 声明引擎与受限 Compose 风格参数。只使用 Engine 已有镜像，不拉取；未知配置项拒绝。
@@ -97,7 +106,7 @@ Co-authored-by: Codex <codex@openai.com>
 - start 创建并运行；stop 命令成功返回后执行删除；restart 停止、删除后重建。保持挂载数据与卷，删除使用 force=False、v=False，不删除卷。
 - GTNH 的 message 简洁描述当前状态、提交动作或直接错误，对外统一以“服务”表述，不暴露“容器”“Docker”“镜像”等底层实现细节；保留“未确认”“未执行”等必要区别。提交提示统一为“已提交启动/停止/移除/重启操作”，详细语义写入文档。
 - start/stop/restart 先同步调用 status，响应 data.state 是预检查状态。已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false 与明确提示。removing 返回 202、accepted=false、in_progress=true、“正在移除服务”，启动/重启需移除完成后重新提交。仍存在的已退出容器需由 stop 清理。
-- 需要执行时派发 gevent greenlet，返回 202、accepted=true、in_progress=true 与提交的具体动作。各请求独立执行，不设置操作锁或任务去重；in_progress 表示本次已提交任务或 Docker 正在移除。写接口不返回 operation 快照。
+- 需要执行时派发 gevent greenlet，返回 202、accepted=true、in_progress=true 与提交的具体动作。各启停请求不相互串行或去重，启动和重启须与存档切换互斥。in_progress 表示本次已提交任务或 Docker 正在移除。写接口不返回 operation 快照。
 - 后台执行前再次检查准确名称与当前状态，随后固定容器 ID 操作。并发请求由 Engine 处理冲突，后端不串行化多步操作，不承诺 start/stop/restart 组合原子性。
 - status 只读 Engine，顶层 message 描述服务状态，data 仅返回 state/running/checked_at（不暴露 container_id，不重复 message），不等待启停任务；网络受 engine.timeout 限制。running 不代表游戏就绪，absent 表示未创建/已删除，removing 提示“正在移除服务”。只读当次 Engine 状态；不把后台结果缓存为 status，也不回写已发出的响应。
 - info 仅返回控制器 healthy 与 elapsed_ms，异常说明放顶层 message，不暴露 url、驱动类型、Engine/宿主机信息、凭据或证书；URL 配置仍只允许 Unix socket 或 HTTPS 双向 TLS。

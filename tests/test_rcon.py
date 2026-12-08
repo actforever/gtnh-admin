@@ -695,3 +695,46 @@ def test_rcon_info_matches_schema_and_hides_target_details(
         "/api/v1/gtnh/rcon/list",
     ):
         assert configured_client.get(path).status_code == 404
+
+
+BACKUP_URL = "/api/v1/rcon/backup/start"
+
+
+@pytest.mark.parametrize(
+    ("reply", "status", "code", "accepted"),
+    [
+        ("§aRcon launched a manual backup!§r", 202, 0, True),
+        ("Backup in progress!", 202, 0, False),
+        ("You do not have permission to use this command", 502, 1006, None),
+        ("Unknown command. Try /help for a list of commands.", 502, 1006, None),
+        ("Rcon launched a manual backup! unexpected", 502, 1007, None),
+        ("", 502, 1007, None),
+        (None, 502, 1007, None),
+    ],
+)
+def test_backup_start(configured_client, fake_rcon, reply, status, code, accepted):
+    fake_rcon.response = reply
+    if reply is None:
+        fake_rcon.failure = ("command", TimeoutError())
+    result = configured_client.post(BACKUP_URL)
+    assert result.status_code == status
+    assert result.json["code"] == code
+    assert result.json["data"] == ({"accepted": accepted} if code == 0 else None)
+    assert "白名单" not in result.json["message"]
+    assert result.headers["Cache-Control"] == "no-store"
+    assert len(fake_rcon.instances) == 1
+    assert fake_rcon.instances[0].commands == ["backup start"]
+    assert fake_rcon.instances[0].closed
+
+
+def test_backup_start_rejects_external_commands(configured_client, fake_rcon):
+    for method in ("GET", "HEAD"):
+        assert configured_client.open(BACKUP_URL, method=method).status_code == 405
+    assert configured_client.post(BACKUP_URL + "?name=evil").status_code == 400
+    assert (
+        configured_client.post(BACKUP_URL, json={"command": "stop"}).status_code == 400
+    )
+    assert not fake_rcon.instances
+    fake_rcon.failure = ("login", TimeoutError())
+    result = configured_client.post(BACKUP_URL)
+    assert result.status_code == 504 and not fake_rcon.instances[0].commands

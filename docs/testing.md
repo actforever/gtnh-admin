@@ -23,3 +23,8 @@ uv run ruff format --check .
 - 部署配置：Gunicorn gevent/2 worker/64 连接/preload_app=False，健康探针跟随监听配置；Werkzeug 入口在不同工作目录下读取相同应用配置，保持 gevent patch 且不启用调试器/重载。镜像提供非 root 可写 runtime，不把本地 runtime 打包。
 
 本地测试没有连接真实 Engine、RCON/GTNH，没有构建镜像，也没有运行 Linux Gunicorn 或真实证书握手。真实世界保存、卷挂载、worker 退出、Engine 并发冲突与名称生成锁效果由用户在隔离 Linux/NAS 环境验收，见 [部署说明](deployment.md)；不使用生产服作为首次测试。
+
+
+## GTNH 备份
+
+使用 `uv run pytest tests/test_gtnh_backup.py tests/test_gtnh_control.py tests/test_rcon.py` 验证。测试在临时配置和真实临时目录中创建 SQLite、ZIP 和存档，控制器使用模拟状态或真实 SDK 的模拟 HTTP 传输。覆盖手动备份回复、索引与轮换、路径校验、UUID 删除、CRC 和空间不足、停服复查、每一次移动失败及补偿、撤销后新进度保留、跨应用互斥和子进程切换中退出。真实 Linux 挂载、权限、文件锁和游戏存档一致性按[部署说明](deployment.md#备份部署与故障处理)验收。

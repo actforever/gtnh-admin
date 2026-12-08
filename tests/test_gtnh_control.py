@@ -1475,3 +1475,25 @@ def test_background_start_handles_concurrent_running_and_exited_states(engine):
         "error": "ControlConflict",
     }
     assert writes(engine) == []
+
+
+@pytest.mark.parametrize("action", ["start", "restart"])
+def test_queued_start_holds_shared_maintenance_lock(engine, action):
+    from gtnh_admin.service.maintenance import maintenance_lock
+
+    assert engine.client.post(BASE + "/" + action).status_code == 202
+    with pytest.raises(portalocker.exceptions.AlreadyLocked):
+        with maintenance_lock(engine.control.workspace):
+            pytest.fail("已提交的启动任务应阻止恢复")
+    with maintenance_lock(engine.control.workspace, shared=True):
+        engine.control.task.get(timeout=2)
+    with maintenance_lock(engine.control.workspace):
+        assert engine.client.post(BASE + "/start").status_code == 200
+        assert engine.client.post(BASE + "/restart").status_code == 409
+    assert not list(engine.control.workspace.glob("start-*.pending"))
+
+
+def test_unconfirmed_start_leaves_restore_guard(engine):
+    engine.fail = "/containers/" + "1" * 64 + "/start"
+    assert finish(engine, "start")["status"] == "uncertain"
+    assert len(list(engine.control.workspace.glob("start-*.pending"))) == 1

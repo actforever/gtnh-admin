@@ -47,7 +47,7 @@ class RconResponseError(RconServiceError):
 
 
 class RconCommandRejectedError(RconServiceError):
-    """服务端明确拒绝白名单修改。"""
+    """服务端明确拒绝写命令。"""
 
 
 class RconWriteUncertainError(RconServiceError):
@@ -149,6 +149,38 @@ def get_whitelist(settings: dict) -> dict:
     return {"count": count, "players": _parse_names(match["players"], count)}
 
 
+def _write(settings: dict, command: str, uncertain: str) -> tuple[str, str]:
+    command_started = False
+    try:
+        with _connection(settings) as client:
+            command_started = True
+            response = client.command(command)
+        return response, _normalized_text(response)
+    except RconServiceError as ex:
+        if command_started:
+            raise RconWriteUncertainError(uncertain) from ex
+        raise
+
+
+_REJECTIONS = {
+    "You do not have permission to use this command",
+    "Unknown command. Try /help for a list of commands",
+}
+
+
+def start_backup(settings: dict) -> dict:
+    """只确认模组接受了命令，文件完成情况由备份列表反映。"""
+    uncertain = "备份结果未知，请先查询备份列表，不要直接重试"
+    _, text = _write(settings, "backup start", uncertain)
+    if text == "Rcon launched a manual backup!":
+        return {"accepted": True}
+    if text == "Backup in progress!":
+        return {"accepted": False}
+    if text.removesuffix(".") in _REJECTIONS:
+        raise RconCommandRejectedError("服务端拒绝备份命令")
+    raise RconWriteUncertainError(uncertain)
+
+
 def _change_whitelist(settings: dict, player_name: str, *, add: bool) -> dict:
     if (
         not isinstance(player_name, str)
@@ -156,22 +188,9 @@ def _change_whitelist(settings: dict, player_name: str, *, add: bool) -> dict:
     ):
         raise RconInvalidPlayerError("玩家名须为 1 至 16 位英文字母、数字或下划线")
     action = "add" if add else "remove"
-    command_started = False
-    try:
-        with _connection(settings) as client:
-            command_started = True
-            response = client.command(f"whitelist {action} {player_name}")
-    except RconServiceError as ex:
-        if command_started:
-            raise RconWriteUncertainError(
-                "白名单修改结果未知，请先查询名单确认"
-            ) from ex
-        raise
-
-    try:
-        text = _normalized_text(response).removesuffix(".")
-    except RconResponseError as ex:
-        raise RconWriteUncertainError("白名单修改结果未知，请先查询名单确认") from ex
+    uncertain = "白名单修改结果未知，请先查询名单确认，不要直接重试"
+    response, text = _write(settings, f"whitelist {action} {player_name}", uncertain)
+    text = text.removesuffix(".")
 
     verb, preposition = ("Added", "to") if add else ("Removed", "from")
     success = re.fullmatch(
@@ -199,14 +218,17 @@ def _change_whitelist(settings: dict, player_name: str, *, add: bool) -> dict:
             "whitelisted": False,
             "response": response,
         }
-    if rejected_target or text in {
-        "You do not have permission to use this command",
-        "Unknown command. Try /help for a list of commands",
-        "Player is already whitelisted",
-        "Player is not whitelisted",
-    }:
+    if (
+        rejected_target
+        or text in _REJECTIONS
+        or text
+        in {
+            "Player is already whitelisted",
+            "Player is not whitelisted",
+        }
+    ):
         raise RconCommandRejectedError("服务端拒绝白名单修改")
-    raise RconWriteUncertainError("无法识别修改回复，请先查询白名单确认结果")
+    raise RconWriteUncertainError(uncertain)
 
 
 def add_whitelist_player(settings: dict, player_name: str) -> dict:

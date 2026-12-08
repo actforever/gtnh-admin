@@ -32,6 +32,9 @@ request_path = (
     "/api/v1/rcon/whitelist/add?player_name=Steve"
     if mode == "write_timeout" else "/api/v1/rcon/list"
 )
+if mode == "backup":
+    expected_command = "backup start"
+    request_path = "/api/v1/rcon/backup/start"
 command_received = Event()
 release_reply = Event()
 connection_closed = AsyncResult()
@@ -81,11 +84,11 @@ def rcon_handler(connection, address):
         assert packet_type == 2 and text == expected_command
         commands.append(text)
         command_received.set()
-        if mode == "success":
+        if mode in ("success", "backup"):
             assert release_reply.wait(timeout=5), "HTTP health request never completed"
-            connection.sendall(
-                packet(request_id, 0, "There are 1/20 players online: Steve")
-            )
+            reply = ("Rcon launched a manual backup!" if mode == "backup"
+                     else "There are 1/20 players online: Steve")
+            connection.sendall(packet(request_id, 0, reply))
         else:
             reply_text = (
                 "Added" + " " * 200 + "Steve to the whitelist"
@@ -143,7 +146,8 @@ else:
 def http_get(path, trace_id):
     connection = HTTPConnection("127.0.0.1", http_server.server_port, timeout=6)
     try:
-        method = "POST" if "/whitelist/add?" in path else "GET"
+        write = "/whitelist/add?" in path or "/backup/start" in path
+        method = "POST" if write else "GET"
         connection.request(method, path, headers={"X-Trace-ID": trace_id})
         response = connection.getresponse()
         return (
@@ -167,7 +171,10 @@ try:
     release_reply.set()
     status, body, trace_id = pending.get(timeout=7)
     assert trace_id == "rcon-" + mode
-    if mode == "success":
+    if mode == "backup":
+        assert status == 202 and body["code"] == 0
+        assert body["data"] == {"accepted": True}
+    elif mode == "success":
         assert status == 200 and body["code"] == 0
         assert body["data"] == {
             "online_count": 1, "max_players": 20, "players": ["Steve"]
@@ -199,7 +206,8 @@ finally:
 
 
 @pytest.mark.parametrize(
-    ("mode", "status"), [("success", 200), ("timeout", 504), ("write_timeout", 502)]
+    ("mode", "status"),
+    [("success", 200), ("backup", 202), ("timeout", 504), ("write_timeout", 502)],
 )
 @pytest.mark.parametrize("server_kind", ["gevent", "werkzeug"])
 def test_gevent_serves_health_during_rcon_and_closes_connection(
