@@ -85,7 +85,7 @@ Co-authored-by: Codex <codex@openai.com>
 ## 文档与 GTNH 生命周期
 
 - app.docs.enabled / APP_DOCS_ENABLED 同时控制 /docs 和 /api/v1/openapi.json；业务 Blueprint 统一 /api/v1，健康检查 /api/v1/health。
-- gtnh_admin 使用扁平 api.py、service.py。初始化和全部控制接口仅跟随 gtnh.enabled；启动只初始化本地工作区，不连接 Engine。
+- gtnh_admin 使用 `api/`、`service/` 子包，当前包含生命周期控制（`control_api.py`、`control_service.py`）与资源文件备份恢复占位（`backup_api.py`、`backup_service.py`）。初始化和全部控制接口仅跟随 gtnh.enabled；启动只初始化本地工作区，不连接 Engine。
 - runtime/ 启动时创建并被 Git 忽略；GTNH 使用 runtime/gtnh/。Docker 中 /app/runtime 为 UID 10001 可写目录，所有 worker 共享目录与配置。
 - 路径 /api/v1/gtnh/control/*：GET status/info，POST start/stop/restart；不接受外部参数，不提供任意目标接口。
 - driver 为对象，type=docker，config.engine/container 声明引擎与受限 Compose 风格参数。只使用 Engine 已有镜像，不拉取；未知配置项拒绝。

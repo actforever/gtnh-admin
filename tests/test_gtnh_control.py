@@ -20,7 +20,7 @@ from gevent.event import Event
 from requests import Response
 
 from app import create_app
-from gtnh_admin import service
+from gtnh_admin.service import control_service as service
 from utils import runtime
 from utils.config import ConfigError, load_config
 
@@ -1100,7 +1100,7 @@ def test_generated_name_is_shared_across_processes(engine):
     code = """
 import json, sys
 from pathlib import Path
-from gtnh_admin.service import DockerGTNHControl
+from gtnh_admin.service.control_service import DockerGTNHControl
 settings = json.loads(sys.argv[1])
 control = DockerGTNHControl(
     settings,

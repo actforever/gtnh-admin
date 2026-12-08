@@ -7,12 +7,12 @@ from flask_smorest import Blueprint
 
 from common.http import api_response as response
 from common.http.schemas import TRACE_ID_HEADERS, TRACE_PARAMETERS, ApiResponseSchema
-from gtnh_admin import service
 from gtnh_admin.schemas import (
     ControlInfoResponseSchema,
     ControlOperationResponseSchema,
     ControlResponseSchema,
 )
+from gtnh_admin.service import control_service as service
 
 bp = Blueprint("gtnh_control", __name__, description="GTNH 服务生命周期")
 

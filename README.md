@@ -38,8 +38,12 @@ redstinger/
 │   │   ├── service.py            # Service：业务逻辑与业务异常
 │   │   └── model.py              # Model：数据库实体；当前无实体
 │   ├── gtnh_admin/
-│   │   ├── api.py                # 生命周期动作接口
-│   │   ├── service.py            # GTNHControl 与 Docker 驱动
+│   │   ├── api/
+│   │   │   ├── control_api.py    # 生命周期动作接口
+│   │   │   └── backup_api.py     # 资源文件备份与恢复接口（待实现）
+│   │   ├── service/
+│   │   │   ├── control_service.py # GTNHControl 与 Docker 驱动
+│   │   │   └── backup_service.py  # 资源文件备份与恢复逻辑（待实现）
 │   │   ├── schemas.py
 │   │   └── model.py
 │   ├── rcon/

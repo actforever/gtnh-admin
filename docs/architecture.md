@@ -28,7 +28,7 @@ rcon.timeout 限制整次连接、认证、命令操作；socket 超时使用同
 
 ## GTNH 生命周期
 
-gtnh_admin 的 api.py/service.py 为扁平结构；GTNHControl 提供 start、stop、restart、status、info。DockerGTNHControl 的 start/stop/restart 分别编排自己的预检查、后台任务和返回值，API 直接调用对应方法；连接、镜像校验、底层停止删除和错误处理共用。应用工厂构造控制器时显式传入 engine_timeout 和 control_timeout，查询使用前者，后台启停使用后者；_client 接收明确的 timeout，不再根据 write 选择。每个后台任务使用独立 SDK 会话和一次总超时，restart 的停止与重建在同一个任务内完成。Docker 启动配置通过受限字段白名单校验；cpus/restart 转为 SDK 参数，其他常用字段按配置传递，labels 不附加归属标签。
+gtnh_admin 将 api 与 service 拆为同名子包，当前包含生命周期控制（control_api.py/control_service.py）与资源文件备份恢复占位（backup_api.py/backup_service.py）；GTNHControl 提供 start、stop、restart、status、info。DockerGTNHControl 的 start/stop/restart 分别编排自己的预检查、后台任务和返回值，API 直接调用对应方法；连接、镜像校验、底层停止删除和错误处理共用。应用工厂构造控制器时显式传入 engine_timeout 和 control_timeout，查询使用前者，后台启停使用后者；_client 接收明确的 timeout，不再根据 write 选择。每个后台任务使用独立 SDK 会话和一次总超时，restart 的停止与重建在同一个任务内完成。Docker 启动配置通过受限字段白名单校验；cpus/restart 转为 SDK 参数，其他常用字段按配置传递，labels 不附加归属标签。
 
 容器按准确名称识别。有效配置 container_name 优先，否则读取 runtime/gtnh/container_name；首次生成 UUID 名称，在 container_name.lock 内通过临时文件、fsync、原子替换持久化，保证多个 worker 共用同一名称。名称锁只用于首次生成，已有文件直接读取；无效文件不自动重置。配置名称不覆盖备用名称文件，取消配置后可复用原生成名称。
 

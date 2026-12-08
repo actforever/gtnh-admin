@@ -64,8 +64,8 @@ def create_app() -> Flask:
         api.register_blueprint(rcon_bp, url_prefix="/api/v1")
     if config["gtnh"]["enabled"]:
         app.config["GTNH"] = config["gtnh"]
-        from gtnh_admin.api import bp as control_bp
-        from gtnh_admin.service import DockerGTNHControl
+        from gtnh_admin.api.control_api import bp as control_bp
+        from gtnh_admin.service.control_service import DockerGTNHControl
 
         control = config["gtnh"]["control"]
         app.extensions["gtnh_control"] = DockerGTNHControl(
