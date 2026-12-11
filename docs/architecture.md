@@ -16,7 +16,7 @@ X-Trace-ID 只出现在请求/响应头和请求日志中，合法上游值原�
 
 ## GTNH RCON
 
-gtnh_admin/api/rcon_api.py 调用 gtnh_admin/service/rcon_service.py，配置位于 gtnh.rcon。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/gtnh/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，白名单写操作通过 player_name 查询参数传名。POST backup/start 固定发送 ServerUtilities 的 backup start，识别手动提交和已有备份两种回复。
+gtnh_admin/api/rcon_api.py 调用 gtnh_admin/service/rcon_service.py，配置位于 gtnh.rcon。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/gtnh/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，白名单写操作通过 player_name 查询参数传名。POST backup/start 固定发送 ServerUtilities 的 backup start，识别手动提交和已有备份两种回复。RCON 是 control 和 backup 的基础依赖，启用 gtnh.enabled 时密码必须配置。
 
 info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 host/port）；elapsed_ms 是连接、认证及关闭总耗时，不是 ICMP ping 或游戏 tick 延迟。认证和网络失败沿用各自业务错误，不伪装成功。
 
@@ -40,15 +40,15 @@ stop 对 running/restarting 不传 timeout，遵循容器 StopTimeout 或 Engine
 
 不维护 operation.lock、operation.json、owner 或 owner.lock；旧文件不读取、不修改。后台不再对 start/stop/remove 追加 inspect 或 reload，也不生成结果状态快照；只记录命令执行结果，服务状态由用户调用 status 查询。任务结果仅存于当前 greenlet，进程退出不恢复执行；后续请求重新读实况，不受历史任务影响。所有 worker 使用相同配置与 runtime，以复用持久化容器名。
 
-GET status 是有界的只读 Engine inspect，顶层 message 返回状态说明，data 仅含 state/running/checked_at（不暴露 container_id，不重复 message），不等待启停任务。没有容器返回 absent 与“服务不存在”，removing 提示“正在移除服务”。状态只来自当次 Engine 查询，后台 409 不缓存、不回写已发出的 HTTP 响应；Docker 停止等待时仍可能报告 running。running 不代表游戏就绪。GET info 仅返回 healthy 与 elapsed_ms，异常说明放顶层 message，不输出底层驱动、URL、宿主机、环境、凭据或证书内容。
+GET status 是有界的只读检查，data 含 state/running/ready/checked_at（不暴露 container_id）。Docker 负责生命周期实况，running 时 rcon_service 执行一次只读 list 确认应用可用。没有容器返回 absent，removing 提示“正在移除服务”，RCON 失败时保留 Docker 状态并返回 ready=false。后台 409 不缓存、不回写已发出的 HTTP 响应；Docker 停止等待时仍可能报告 running。GET info 仅返回 healthy 与 elapsed_ms，异常说明放顶层 message，不输出底层驱动、URL、宿主机、环境、凭据或证书内容。
 
 ## 备份文件与撤销
 
-应用工厂把 GTNHControl 实例注入 GTNHBackupService。RCON 只触发模组创建备份。文件服务独立扫描 backups/，无需连接游戏。列表与删除通过 backup-index.lock 串行更新索引，文件身份由设备、文件编号、时间和大小确定。文件变化或重新出现时发新 UUID。每次 SQLite 事务使用独立连接，扫描和解压交给 gevent 线程池，事务不跨网络调用或解压。
+应用工厂把 GTNHControl 实例注入 GTNHBackupService。备份依赖 control 与 RCON，control 依赖 RCON 做应用可用性检查。手动备份在 control 独占维护窗口内确认 ready 后发送 RCON 命令。文件服务独立扫描 backups/，无需连接游戏。列表与删除通过 backup-index.lock 串行更新索引，文件身份由设备、文件编号、时间和大小确定。文件变化或重新出现时发新 UUID。每次 SQLite 事务使用独立连接，扫描和解压交给 gevent 线程池，事务不跨网络调用或解压。
 
 模组直接写入 ZIP，首次扫描及文件变化时检查中央目录、内部路径和所需文件，检查前后比较元数据。无法读取的包在修改后 30 秒内标记 pending，超过后为 invalid。恢复时重新验证文件身份，逐项解压选中的两个目录并校验 CRC。只接受普通文件和目录，拒绝链接、路径穿越、加密、重复目标和危险文件名。解压总量上限 256 GiB，并预留 64 MiB 空间。
 
-启动和重启在派发前获取 maintenance.lock 共享锁，任务结束后释放。删除也需共享锁。恢复和撤销独占该锁，提交前与目录切换前通过 control.status() 确认 absent。ZIP 解压至运行目录后，先移出两份旧目录，再移入两份新目录。每步记录进度，失败反序还原。回滚将指定操作前的存档复制到 staging，当前进度成为新任务的回滚点。成功状态和超额点过期标记在同一 SQLite 事务中提交，再校验并清理过期目录。数据库记录和目录重命名无法组成单个事务，进程异常退出后的处理见[部署说明](deployment.md#备份部署与故障处理)。
+启动、停止和重启在派发前获取 maintenance.lock 共享锁，任务结束后释放。删除也需共享锁。恢复和撤销独占该锁，提交前与目录切换前通过 control.status() 确认 absent。手动备份触发在独占窗口内完成就绪检查与命令提交，避免与生命周期动作和存档切换并发。ZIP 解压至运行目录后，先移出两份旧目录，再移入两份新目录。每步记录进度，失败反序还原。回滚将指定操作前的存档复制到 staging，当前进度成为新任务的回滚点。成功状态和超额点过期标记在同一 SQLite 事务中提交，再校验并清理过期目录。数据库记录和目录重命名无法组成单个事务，进程异常退出后的处理见[部署说明](deployment.md#备份部署与故障处理)。
 
 ## 配置与日志
 

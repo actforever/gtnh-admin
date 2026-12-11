@@ -18,7 +18,7 @@ gtnh:
     host: 127.0.0.1
     # GTNH_RCON_PORT：RCON 端口。
     port: 25575
-    # GTNH_RCON_PASSWORD：RCON 密码，留空禁用连接。
+    # GTNH_RCON_PASSWORD：RCON 密码，必填；留空会导致应用启动失败。
     password: ""
     # GTNH_RCON_TIMEOUT：连接、认证及命令操作的总秒数。
     timeout: 5

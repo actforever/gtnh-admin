@@ -145,5 +145,5 @@ def test_disabled_documentation_keeps_api_routes_available(monkeypatch):
         assert ApiResponseSchema().validate(response.get_json()) == {}
     assert client.get("/api/v1/health").status_code == 200
     players = client.get("/api/v1/gtnh/rcon/list")
-    assert players.status_code == 503
-    assert players.get_json()["code"] == 1001
+    assert players.status_code in {502, 504}
+    assert players.get_json()["code"] in {1003, 1004}

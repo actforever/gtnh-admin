@@ -18,6 +18,7 @@ from gevent import Timeout
 from requests.exceptions import RequestException
 
 from gtnh_admin.model import unsafe_restore
+from gtnh_admin.service import rcon_service
 from gtnh_admin.service.maintenance import maintenance_lock
 from utils.config import CONTAINER_NAME_PATTERN, port_bindings
 from utils.log import log
@@ -206,12 +207,14 @@ class DockerGTNHControl(GTNHControl):
         settings,
         workspace: Path,
         *,
+        rcon_settings: dict,
         engine_timeout: float,
         control_timeout: float,
     ):
         self.settings = settings
         self.engine_timeout = engine_timeout
         self.control_timeout = control_timeout
+        self.rcon_settings = rcon_settings
         self.driver_config = settings["driver"]["config"]
         self.workspace = workspace
         workspace.mkdir(parents=True, exist_ok=True)
@@ -330,11 +333,21 @@ class DockerGTNHControl(GTNHControl):
 
     def status(self):
         state = self._state()
+        ready = False
+        message = state.message
+        if state.running:
+            try:
+                rcon_service.probe_server(self.rcon_settings)
+                ready = True
+                message = "服务运行且 RCON 可用"
+            except rcon_service.RconServiceError as ex:
+                message = f"服务进程正在运行，但{ex}"
         return {
             "state": state.name,
             "running": state.running,
+            "ready": ready,
             "checked_at": _now(),
-            "message": state.message,
+            "message": message,
         }
 
     def info(self):
@@ -357,7 +370,7 @@ class DockerGTNHControl(GTNHControl):
         noop_message = state.start()
         if noop_message is not None:
             return self._submission(state, message=noop_message)
-        self._submit_with_start_lock(self._run_start)
+        self._submit_with_maintenance_lock(self._run_start)
         return self._submission(state, accepted=True, message="已提交启动操作")
 
     def stop(self):
@@ -365,17 +378,17 @@ class DockerGTNHControl(GTNHControl):
         submit_message = state.stop()
         if submit_message is None:
             return self._submission(state)
-        self.task = gevent.spawn(self._run_stop)
+        self._submit_with_maintenance_lock(self._run_stop, check_restore=False)
         return self._submission(state, accepted=True, message=submit_message)
 
     def restart(self):
         state = self._state()
         if state.in_progress:
             return self._submission(state)
-        self._submit_with_start_lock(self._run_restart)
+        self._submit_with_maintenance_lock(self._run_restart)
         return self._submission(state, accepted=True, message="已提交重启操作")
 
-    def _submit_with_start_lock(self, run):
+    def _submit_with_maintenance_lock(self, run, *, check_restore=True):
         lock = maintenance_lock(self.workspace, shared=True)
 
         def guarded():
@@ -386,7 +399,7 @@ class DockerGTNHControl(GTNHControl):
 
         try:
             lock.acquire()
-            if unsafe_restore(self.workspace):
+            if check_restore and unsafe_restore(self.workspace):
                 raise ControlConflict("存档切换未确认，禁止启动服务")
             self.task = gevent.spawn(guarded)
         except (portalocker.LockException, sqlite3.Error, OSError) as ex:
@@ -395,6 +408,17 @@ class DockerGTNHControl(GTNHControl):
         except BaseException:
             lock.release()
             raise
+
+    @contextmanager
+    def exclusive_maintenance(self):
+        """独占维护窗口，供必须与服务生命周期协调的短操作使用。"""
+        try:
+            with maintenance_lock(self.workspace):
+                yield
+        except portalocker.exceptions.AlreadyLocked as ex:
+            raise ControlConflict("服务生命周期正在维护，请稍后再试") from ex
+        except (portalocker.LockException, OSError) as ex:
+            raise ControlConflict("服务生命周期状态无法确认") from ex
 
     def _run_start(self):
         written = False

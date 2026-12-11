@@ -92,7 +92,11 @@ class ServerStateSchema(Schema):
         metadata={"description": "服务当前状态（含 removing），不存在为 absent"},
     )
     running = fields.Boolean(
-        required=True, metadata={"description": "运行不代表游戏已就绪"}
+        required=True, metadata={"description": "服务进程是否正在运行"}
+    )
+    ready = fields.Boolean(
+        required=True,
+        metadata={"description": "RCON list 是否证明服务端当前可处理命令"},
     )
     checked_at = fields.DateTime(required=True)
 

@@ -76,7 +76,7 @@ Co-authored-by: Codex <codex@openai.com>
 - GET /api/v1/gtnh/rcon/info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 host/port）；耗时不是游戏性能或 ping。GET list 查询在线玩家，GET whitelist 与 whitelist/list 查询同一名单。
 - POST whitelist/add、whitelist/remove 使用 player_name 查询参数；GET/HEAD 必须返回 405 且不执行写命令。所有 RCON 响应 no-store。名字为 1–16 位英文字母、数字或下划线，HTTP 与 Service 双重校验，拒绝未知写查询参数。
 - 每请求独立 mctools 连接，由 gevent patch 后的 socket 让出等待；只执行固定命令，不接受目标、密码或任意命令参数，不自动重试。gtnh.rcon.timeout 限制整次连接、认证和命令操作，部分数据不重置计时。
-- RCON 密码为空时返回 1001/503，不阻止 HTTP 启动；停用 gtnh.enabled 才移除 RCON 路由及依赖导入。认证失败为上游错误，不是 HTTP 调用者鉴权。
+- RCON 是 control 与 backup 的基础能力。gtnh.enabled 启用时密码必填且非空白，缺失或无效配置使应用启动失败；只有停用 gtnh.enabled 才跳过 RCON 配置、路由及依赖导入。认证失败为上游错误，不是 HTTP 调用者鉴权。
 - 名单解析保留旧/新英文格式，拒绝未知文本、人数不符及重复/非法名字；旧 whitelist 标题 seen 不作上限，不推断白名单限制是否开启。
 - whitelist/remove 将目标玩家的旧版 Could not remove ... from the whitelist 和新版 Player is not whitelisted 视为幂等成功，返回 200/0、whitelisted=false 与明确提示；只匹配已知完整回复及目标名，不吞掉权限、网络或未知结果错误。
 - 查询超时 1004/504；明确拒绝命令 1006/502；发送写命令后的超时、断线、协议错误或未知回复为 1007/502，先查询对应名单或备份列表再决定，不自动重试。Service 名字错误 1008/422。
@@ -84,11 +84,11 @@ Co-authored-by: Codex <codex@openai.com>
 
 ## GTNH 备份
 
-- POST /api/v1/gtnh/rcon/backup/start 随 gtnh.enabled 注册，无参数，固定执行 ServerUtilities 的 backup start。202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
-- /api/v1/gtnh/backup 的 GET list/status/history、POST delete/restore/rollback 随 gtnh.enabled，不要求 RCON 启用。gtnh.backup.server_dir（GTNH_BACKUP_SERVER_DIR）为后端可见的绝对路径，留空时文件接口返回 1201/503。
+- POST /api/v1/gtnh/rcon/backup/start 随 gtnh.enabled 注册，无参数。在 control 独占维护窗口内确认 status.ready 后固定执行 ServerUtilities 的 backup start；202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
+- /api/v1/gtnh/backup 的 GET list/status/history、POST delete/restore/rollback 随 gtnh.enabled。备份模块依赖 control 与 RCON，恢复和回滚必须通过 control.status() 确认 absent。gtnh.backup.server_dir（GTNH_BACKUP_SERVER_DIR）为后端可见的绝对路径，留空时文件接口返回 1201/503。
 - 以 backups/ 文件为准，SQLite 放 runtime/gtnh/data.db。filename 仅展示，写操作只认 UUID，重新校验文件身份，拒绝链接、穿越、写入中或无效的 ZIP。扫描和解压交给 gevent 线程池。
 - 恢复及撤销通过 GTNHControl.status() 两次确认 absent。禁止自动启停、原地覆盖、跨挂载复制删除。只切换 World/ 与 visualprospecting/。runtime/gtnh/backup/{staging,rollback}/<任务 UUID> 保留解压与撤销数据，须与存档共用可重命名的挂载。回滚须传 operation_id，复制该操作前存档至 staging，每次成功恢复/回滚均产生独立回滚点。按 gtnh.backup.max_rollback_points（默认 5）淘汰超额点，保留操作历史。
-- maintenance.lock 由启动和重启从派发前共享持有到任务结束，恢复与撤销独占。启动结果未确认时 start-*.pending 阻止恢复。SQLite 记录目录切换进度，失败逆序还原，切换中断或补偿失败须阻止启动并人工核对。不得仅凭进度数字删除或覆盖任何存档。
+- maintenance.lock 由启动、停止和重启从派发前共享持有到任务结束，恢复与撤销独占。手动备份触发在独占窗口内完成就绪检查与命令提交。启动结果未确认时 start-*.pending 阻止恢复。SQLite 记录目录切换进度，失败逆序还原，切换中断或补偿失败须阻止启动并人工核对。不得仅凭进度数字删除或覆盖任何存档。
 - 修改备份行为须使用临时目录和 ZIP 验证失败、并发、进程退出、恢复与撤销，真实挂载和 GTNH 由用户验收。
 
 ## 文档与 GTNH 生命周期
@@ -108,7 +108,7 @@ Co-authored-by: Codex <codex@openai.com>
 - start/stop/restart 先同步调用 status，响应 data.state 是预检查状态。已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false 与明确提示。removing 返回 202、accepted=false、in_progress=true、“正在移除服务”，启动/重启需移除完成后重新提交。仍存在的已退出容器需由 stop 清理。
 - 需要执行时派发 gevent greenlet，返回 202、accepted=true、in_progress=true 与提交的具体动作。各启停请求不相互串行或去重，启动和重启须与存档切换互斥。in_progress 表示本次已提交任务或 Docker 正在移除。写接口不返回 operation 快照。
 - 后台执行前再次检查准确名称与当前状态，随后固定容器 ID 操作。并发请求由 Engine 处理冲突，后端不串行化多步操作，不承诺 start/stop/restart 组合原子性。
-- status 只读 Engine，顶层 message 描述服务状态，data 仅返回 state/running/checked_at（不暴露 container_id，不重复 message），不等待启停任务；网络受 engine.timeout 限制。running 不代表游戏就绪，absent 表示未创建/已删除，removing 提示“正在移除服务”。只读当次 Engine 状态；不把后台结果缓存为 status，也不回写已发出的响应。
+- status 先只读 Engine，data 返回 state/running/ready/checked_at（不暴露 container_id）。running 时由 rcon_service 执行只读 list，成功后 ready=true；RCON 失败保留生命周期状态并返回 ready=false。Engine 检查受 engine.timeout 限制，RCON 检查受 gtnh.rcon.timeout 限制。absent 表示未创建/已删除，removing 提示“正在移除服务”。不把后台结果缓存为 status，也不回写已发出的响应。
 - info 仅返回控制器 healthy 与 elapsed_ms，异常说明放顶层 message，不暴露 url、驱动类型、Engine/宿主机信息、凭据或证书；URL 配置仍只允许 Unix socket 或 HTTPS 双向 TLS。
 - 支持停止 restarting 容器；stop 不传 timeout，沿用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒），到期由 Engine 发送 SIGKILL；禁止覆盖为无限等待。gtnh.control.timeout 仅限制后台任务总时长，客户端超时不取消 Engine 操作。created/exited 直接删除，不按退出码、OOM 或停止配置拦截；运行前仍校验停止信号和 AutoRemove，stop 成功返回后直接 remove。start/stop/remove 后不再额外查询或确认状态，不返回后台结果快照；实际状态由用户调用 status 查询。停止/删除的 404 视为已不存在，以 INFO 提示；只识别删除同一容器时的 removal already in progress 409，提示“正在移除服务”，不报成功完成、不继续本次重启创建。其他 409 为 ControlConflict，其他命令异常或超时中止后续步骤。失败记录安全日志，不自动重试；下一次显式调用重新检查 Docker 实况，不受旧文件阻止。
 - worker 退出不自动恢复任务；后续请求重新判断状态。名称生成锁随进程退出释放，文件可保留。升级须重启所有 worker，旧文件残留无需清理。

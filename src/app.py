@@ -69,6 +69,7 @@ def create_app() -> Flask:
         app.extensions["gtnh_control"] = DockerGTNHControl(
             control,
             runtime / "gtnh",
+            rcon_settings=config["gtnh"]["rcon"],
             engine_timeout=control["driver"]["config"]["engine"]["timeout"],
             control_timeout=control["timeout"],
         )

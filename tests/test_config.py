@@ -14,7 +14,7 @@ EXPECTED_APP = {**DEFAULT_APP, "docs": {"enabled": True}}
 DEFAULT_RCON = {
     "host": "127.0.0.1",
     "port": 25575,
-    "password": "",
+    "password": "test-rcon-password",
     "timeout": 5,
 }
 PROJECT_CONFIG_PATH = config.CONFIG_PATH
@@ -268,12 +268,13 @@ def test_unknown_environment_names_do_not_enter_config(monkeypatch):
 
 @pytest.mark.parametrize("include_rcon", [False, True])
 @pytest.mark.usefixtures("enabled_gtnh")
-def test_nested_rcon_defaults(config_file, include_rcon):
+def test_rcon_password_is_required(config_file, include_rcon):
     settings = {"app": DEFAULT_APP, "gtnh": {}}
     if include_rcon:
         settings["gtnh"]["rcon"] = {}
     config_file.write_text(json.dumps(settings), encoding="utf-8")
-    assert config.load_config()["gtnh"]["rcon"] == DEFAULT_RCON
+    with pytest.raises(config.ConfigError):
+        config.load_config()
 
 
 @pytest.mark.usefixtures("enabled_gtnh")
@@ -329,7 +330,7 @@ def test_rcon_environment_supplies_missing_section(config_file, monkeypatch):
 
 
 @pytest.mark.usefixtures("enabled_gtnh")
-def test_empty_environment_password_overrides_yaml(config_file, monkeypatch):
+def test_empty_environment_password_is_rejected(config_file, monkeypatch):
     config_file.write_text(
         json.dumps(
             {
@@ -340,7 +341,8 @@ def test_empty_environment_password_overrides_yaml(config_file, monkeypatch):
         encoding="utf-8",
     )
     monkeypatch.setenv("GTNH_RCON_PASSWORD", "")
-    assert config.load_config()["gtnh"]["rcon"] == DEFAULT_RCON
+    with pytest.raises(config.ConfigError):
+        config.load_config()
 
 
 @pytest.mark.parametrize("value", [None, [], "invalid", True])
@@ -372,6 +374,8 @@ def test_rcon_requires_mapping_even_with_environment(config_file, monkeypatch, v
         ("timeout", 0),
         ("timeout", -1),
         ("password", None),
+        ("password", ""),
+        ("password", "   "),
         ("password", 123),
         ("unknown", "unexpected"),
     ],
@@ -391,6 +395,8 @@ def test_invalid_gtnh_yaml_fields_fail(config_file, field, value):
     [
         ("GTNH_RCON_HOST", ""),
         ("GTNH_RCON_HOST", "localhost\n"),
+        ("GTNH_RCON_PASSWORD", ""),
+        ("GTNH_RCON_PASSWORD", "   "),
         ("GTNH_RCON_PORT", ""),
         ("GTNH_RCON_PORT", "invalid"),
         ("GTNH_RCON_PORT", "25575.5"),
@@ -415,7 +421,8 @@ def test_rcon_environment_is_reread_on_each_load(monkeypatch):
     monkeypatch.setenv("GTNH_RCON_PASSWORD", "first-password")
     assert config.load_config()["gtnh"]["rcon"]["password"] == "first-password"
     monkeypatch.setenv("GTNH_RCON_PASSWORD", "")
-    assert config.load_config()["gtnh"]["rcon"]["password"] == ""
+    with pytest.raises(config.ConfigError):
+        config.load_config()
     monkeypatch.delenv("GTNH_RCON_PASSWORD")
     assert config.load_config()["gtnh"]["rcon"]["password"] == DEFAULT_RCON["password"]
 
@@ -502,7 +509,6 @@ def module_switch(section):
     return f"{section.upper()}_ENABLED"
 
 
-@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["health_check"])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_modules_accept_yaml_boolean_switches(config_file, section, enabled):
@@ -516,7 +522,6 @@ def test_modules_accept_yaml_boolean_switches(config_file, section, enabled):
         assert settings == {"enabled": False}
 
 
-@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["health_check"])
 @pytest.mark.parametrize("value", [0, 1, "true", "false", None, [], {}])
 def test_module_switches_reject_non_boolean_yaml(config_file, section, value):
@@ -528,7 +533,6 @@ def test_module_switches_reject_non_boolean_yaml(config_file, section, value):
         config.load_config()
 
 
-@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["health_check"])
 @pytest.mark.parametrize("value", [None, False, [], "invalid"])
 def test_disabled_module_still_requires_mapping(
@@ -540,7 +544,6 @@ def test_disabled_module_still_requires_mapping(
         config.load_config()
 
 
-@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["health_check"])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_module_environment_overrides_yaml_in_both_directions(
@@ -554,7 +557,6 @@ def test_module_environment_overrides_yaml_in_both_directions(
     assert module_settings(section)["enabled"] is enabled
 
 
-@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["health_check"])
 def test_valid_environment_replaces_invalid_yaml_module_switch(
     config_file, monkeypatch, section
@@ -567,7 +569,6 @@ def test_valid_environment_replaces_invalid_yaml_module_switch(
     assert module_settings(section) == {"enabled": False}
 
 
-@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["health_check"])
 @pytest.mark.parametrize("value", ["", "0", "1", "yes", " true", "false "])
 def test_bad_environment_switch_is_rejected_even_when_yaml_disables_module(
@@ -582,7 +583,6 @@ def test_bad_environment_switch_is_rejected_even_when_yaml_disables_module(
         config.load_config()
 
 
-@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["health_check"])
 def test_disabled_module_ignores_unknown_fields_but_enabling_rejects_them(
     config_file, monkeypatch, section

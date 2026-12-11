@@ -314,7 +314,7 @@ class _RconSchema(Schema):
     port = fields.Integer(
         load_default=25575, strict=True, validate=validate.Range(min=1, max=65535)
     )
-    password = fields.String(load_default="")
+    password = fields.String(required=True, validate=_not_blank)
     timeout = fields.Integer(
         load_default=5, strict=True, validate=validate.Range(min=1)
     )

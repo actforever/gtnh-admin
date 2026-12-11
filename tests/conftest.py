@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 import pytest
+import yaml
 
 from app import create_app
 from utils import config, runtime
@@ -14,7 +15,9 @@ def config_file(monkeypatch, tmp_path_factory):
             monkeypatch.delenv(name)
     example = Path(__file__).resolve().parents[1] / "config.example.yaml"
     path = tmp_path_factory.mktemp("config") / "config.yaml"
-    path.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
+    settings = yaml.safe_load(example.read_text(encoding="utf-8"))
+    settings["gtnh"]["rcon"]["password"] = "test-rcon-password"
+    path.write_text(yaml.safe_dump(settings), encoding="utf-8")
     monkeypatch.setattr(config, "CONFIG_PATH", path)
     monkeypatch.setattr(runtime, "RUNTIME_PATH", path.parent / "runtime")
     return path

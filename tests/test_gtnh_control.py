@@ -26,6 +26,12 @@ from utils.config import ConfigError, load_config
 
 BASE = "/api/v1/gtnh/control"
 PREFIX = "GTNH_CONTROL_DRIVER_CONFIG_"
+RCON_SETTINGS = {
+    "host": "127.0.0.1",
+    "port": 25575,
+    "password": "test-rcon-password",
+    "timeout": 5,
+}
 
 
 @pytest.fixture
@@ -156,6 +162,7 @@ def engine(monkeypatch):
     monkeypatch.setattr(docker.APIClient, "send", send)
     monkeypatch.setattr(docker.api.client.config, "load_general_config", lambda: {})
     monkeypatch.setattr(docker.api.client.auth, "load_config", lambda **kwargs: {})
+    monkeypatch.setattr(service.rcon_service, "probe_server", lambda settings: None)
     state.app = create_app()
     state.client = state.app.test_client()
     state.control = state.app.extensions["gtnh_control"]
@@ -241,7 +248,8 @@ def test_stop_then_remove_keeps_mounts_and_volumes(engine):
     ]
     snapshot = engine.client.get(BASE + "/status").json["data"]
     assert snapshot["state"] == "absent" and snapshot["running"] is False
-    assert set(snapshot) == {"state", "running", "checked_at"}
+    assert snapshot["ready"] is False
+    assert set(snapshot) == {"state", "running", "ready", "checked_at"}
 
 
 def test_restart_removes_old_container_before_creating_new_one(engine):
@@ -661,6 +669,7 @@ def test_host_network_rejects_ports_and_environment_supplies_missing_sections(
     monkeypatch.setenv(PREFIX + "CONTAINER_CONTAINER_NAME", "test")
     monkeypatch.setenv(PREFIX + "CONTAINER_NETWORK_MODE", "host")
     monkeypatch.setenv(PREFIX + "CONTAINER_PORTS", '["25565:25565"]')
+    monkeypatch.setenv("GTNH_RCON_PASSWORD", "test-rcon-password")
     with pytest.raises(ConfigError):
         load_config()
     monkeypatch.setenv(PREFIX + "CONTAINER_PORTS", "[]")
@@ -1014,6 +1023,7 @@ def test_missing_container_name_is_persisted_and_reused(engine, value):
     first = service.DockerGTNHControl(
         settings,
         workspace,
+        rcon_settings=engine.control.rcon_settings,
         engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
         control_timeout=settings["timeout"],
     )
@@ -1025,6 +1035,7 @@ def test_missing_container_name_is_persisted_and_reused(engine, value):
         second = service.DockerGTNHControl(
             settings,
             workspace,
+            rcon_settings=engine.control.rcon_settings,
             engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
             control_timeout=settings["timeout"],
         )
@@ -1044,6 +1055,7 @@ def test_configured_name_overrides_persisted_name_without_changing_it(engine):
     generated = service.DockerGTNHControl(
         settings,
         workspace,
+        rcon_settings=engine.control.rcon_settings,
         engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
         control_timeout=settings["timeout"],
     ).container_name
@@ -1051,6 +1063,7 @@ def test_configured_name_overrides_persisted_name_without_changing_it(engine):
     configured = service.DockerGTNHControl(
         settings,
         workspace,
+        rcon_settings=engine.control.rcon_settings,
         engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
         control_timeout=settings["timeout"],
     )
@@ -1061,6 +1074,7 @@ def test_configured_name_overrides_persisted_name_without_changing_it(engine):
         service.DockerGTNHControl(
             settings,
             workspace,
+            rcon_settings=engine.control.rcon_settings,
             engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
             control_timeout=settings["timeout"],
         ).container_name
@@ -1074,6 +1088,7 @@ def test_generated_name_is_used_for_inspection_and_creation(engine):
     control = service.DockerGTNHControl(
         settings,
         engine.control.workspace,
+        rcon_settings=engine.control.rcon_settings,
         engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
         control_timeout=settings["timeout"],
     )
@@ -1099,6 +1114,12 @@ settings = json.loads(sys.argv[1])
 control = DockerGTNHControl(
     settings,
     Path(sys.argv[2]),
+    rcon_settings={
+        "host": "127.0.0.1",
+        "port": 25575,
+        "password": "test-rcon-password",
+        "timeout": 5,
+    },
     engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
     control_timeout=settings["timeout"],
 )
@@ -1140,6 +1161,7 @@ def test_invalid_saved_name_is_rejected_but_explicit_config_takes_priority(
         service.DockerGTNHControl(
             settings,
             workspace,
+            rcon_settings=engine.control.rcon_settings,
             engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
             control_timeout=settings["timeout"],
         ).container_name
@@ -1150,6 +1172,7 @@ def test_invalid_saved_name_is_rejected_but_explicit_config_takes_priority(
         service.DockerGTNHControl(
             settings,
             workspace,
+            rcon_settings=engine.control.rcon_settings,
             engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
             control_timeout=settings["timeout"],
         )
@@ -1202,9 +1225,10 @@ def test_removing_is_reported_without_a_new_task(engine, action):
     existing(engine, "removing")
     response = engine.client.get(BASE + "/status")
     assert response.json["message"] == "正在移除服务"
-    assert set(response.json["data"]) == {"state", "running", "checked_at"}
+    assert set(response.json["data"]) == {"state", "running", "ready", "checked_at"}
     assert response.json["data"]["state"] == "removing"
     assert response.json["data"]["running"] is False
+    assert response.json["data"]["ready"] is False
     assert ControlResponseSchema().validate(response.json) == {}
     result = engine.client.post(BASE + "/" + action)
     assert result.status_code == 202 and result.json["code"] == 0
@@ -1383,6 +1407,7 @@ def test_stop_can_outlast_engine_timeout(engine):
     control = service.DockerGTNHControl(
         engine.control.settings,
         engine.control.workspace,
+        rcon_settings=engine.control.rcon_settings,
         engine_timeout=0.02,
         control_timeout=1,
     )
@@ -1405,7 +1430,7 @@ def test_stop_can_outlast_engine_timeout(engine):
 @pytest.mark.parametrize(
     ("status", "expected_message"),
     [
-        ("running", "服务正在运行"),
+        ("running", "服务运行且 RCON 可用"),
         ("created", "服务已创建"),
         ("exited", "服务已停止"),
         ("paused", "服务已暂停"),
@@ -1421,8 +1446,26 @@ def test_status_messages_describe_service_without_container_jargon(
     response = engine.client.get(BASE + "/status")
     assert response.status_code == 200
     assert response.json["message"] == expected_message
-    assert set(response.json["data"]) == {"state", "running", "checked_at"}
+    assert set(response.json["data"]) == {"state", "running", "ready", "checked_at"}
+    assert response.json["data"]["ready"] is (status == "running")
     assert "容器" not in response.json["message"]
+
+
+def test_status_reports_unavailable_rcon_without_losing_lifecycle_state(
+    engine, monkeypatch
+):
+    existing(engine)
+
+    def unavailable(settings):
+        raise service.rcon_service.RconConnectionError("RCON 不可用")
+
+    monkeypatch.setattr(service.rcon_service, "probe_server", unavailable)
+    response = engine.client.get(BASE + "/status")
+    assert response.status_code == 200
+    assert response.json["data"]["state"] == "running"
+    assert response.json["data"]["running"] is True
+    assert response.json["data"]["ready"] is False
+    assert response.json["message"] == "服务进程正在运行，但RCON 不可用"
 
 
 @pytest.mark.parametrize(
@@ -1437,6 +1480,7 @@ def test_unsupported_states_report_snapshot_and_reject_operations(
     assert status_response["message"] == expected_message
     assert status_response["data"]["state"] == status
     assert status_response["data"]["running"] is False
+    assert status_response["data"]["ready"] is False
 
     start_response = engine.client.post(BASE + "/start")
     assert start_response.status_code == 409
@@ -1485,6 +1529,20 @@ def test_queued_start_holds_shared_maintenance_lock(engine, action):
         assert engine.client.post(BASE + "/start").status_code == 200
         assert engine.client.post(BASE + "/restart").status_code == 409
     assert not list(engine.control.workspace.glob("start-*.pending"))
+
+
+def test_queued_stop_holds_shared_maintenance_lock(engine):
+    from gtnh_admin.service.maintenance import maintenance_lock
+
+    existing(engine)
+    engine.delay = f"/containers/{engine.id}/stop"
+    assert engine.client.post(BASE + "/stop").status_code == 202
+    with pytest.raises(portalocker.exceptions.AlreadyLocked):
+        with maintenance_lock(engine.control.workspace):
+            pytest.fail("已提交的停止任务应阻止恢复")
+    engine.gate.set()
+    with maintenance_lock(engine.control.workspace, shared=True):
+        engine.control.task.get(timeout=2)
 
 
 def test_unconfirmed_start_leaves_restore_guard(engine):

@@ -124,6 +124,11 @@ def get_online_players(settings: dict) -> dict:
     return _parse_players(response)
 
 
+def probe_server(settings: dict) -> None:
+    """执行只读 list，仅用于确认服务端当前能够处理游戏命令。"""
+    get_online_players(settings)
+
+
 def get_rcon_info(settings: dict) -> dict:
     """检测本次连接和认证，结束后关闭连接，不判断服务端进程状态。"""
     start = perf_counter()

@@ -19,6 +19,7 @@ from common.http.api_response import (
     ok,
 )
 from common.http.schemas import TRACE_ID_HEADERS, TRACE_PARAMETERS, ApiResponseSchema
+from gtnh_admin.api.control_api import handle_control_error
 from gtnh_admin.schemas import (
     BackupStartResponseSchema,
     OnlinePlayersResponseSchema,
@@ -28,8 +29,10 @@ from gtnh_admin.schemas import (
     WhitelistResponseSchema,
 )
 from gtnh_admin.service import rcon_service
+from gtnh_admin.service.control_service import ControlConflict, ControlError
 
 bp = Blueprint("gtnh_rcon", __name__, description="GTNH RCON 命令")
+bp.register_error_handler(ControlError, handle_control_error)
 _ERROR_RESPONSES = {
     rcon_service.RconNotConfiguredError: (
         CODE_RCON_NOT_CONFIGURED,
@@ -118,11 +121,19 @@ def _rcon_response(schema, http=HTTPStatus.OK):
 @bp.alt_response(
     HTTPStatus.BAD_REQUEST, schema=ApiResponseSchema, headers=TRACE_ID_HEADERS
 )
+@bp.alt_response(
+    HTTPStatus.CONFLICT, schema=ApiResponseSchema, headers=TRACE_ID_HEADERS
+)
 def backup_start():
     """请求手动备份，已有任务时 accepted=false。完成情况请查询备份列表。"""
     if request.args or request.stream.read(1):
         return fail("接口不接受参数或请求体")
-    data = rcon_service.start_backup(current_app.config["GTNH"]["rcon"])
+    control = current_app.extensions["gtnh_control"]
+    with control.exclusive_maintenance():
+        status = control.status()
+        if not status["ready"]:
+            raise ControlConflict(status["message"])
+        data = rcon_service.start_backup(current_app.config["GTNH"]["rcon"])
     message = "已提交备份操作" if data["accepted"] else "正在备份"
     return ok(data, message=message), HTTPStatus.ACCEPTED
 

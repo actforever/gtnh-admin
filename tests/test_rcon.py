@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +12,7 @@ from mctools.errors import RCONAuthenticationError, RCONMalformedPacketError
 
 from common.http.schemas import ApiResponseSchema
 from gtnh_admin.service import rcon_service
+from gtnh_admin.service.control_service import ControlConflict
 
 PLAYERS_URL = "/api/v1/gtnh/rcon/list"
 
@@ -70,6 +72,10 @@ def fake_rcon(monkeypatch):
 @pytest.fixture
 def configured_client(app, settings):
     app.config["GTNH"]["rcon"] = settings
+    app.extensions["gtnh_control"] = SimpleNamespace(
+        status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},
+        exclusive_maintenance=nullcontext,
+    )
     return app.test_client()
 
 
@@ -106,6 +112,12 @@ def test_list_response_is_structured(settings, fake_rcon, response, players, max
     assert connection.passwords == ["private-rcon-password"]
     assert connection.commands == ["list"]
     assert connection.closed
+
+
+def test_probe_server_executes_read_only_list(settings, fake_rcon):
+    assert rcon_service.probe_server(settings) is None
+    assert fake_rcon.instances[0].commands == ["list"]
+    assert fake_rcon.instances[0].closed
 
 
 @pytest.mark.parametrize(
@@ -736,6 +748,31 @@ def test_backup_start_rejects_external_commands(configured_client, fake_rcon):
         configured_client.post(BACKUP_URL, json={"command": "stop"}).status_code == 400
     )
     assert not fake_rcon.instances
+    configured_client.application.extensions["gtnh_control"].status = lambda: {
+        "ready": False,
+        "message": "服务进程正在运行，但RCON 不可用",
+    }
+    result = configured_client.post(BACKUP_URL)
+    assert result.status_code == 409 and result.json["code"] == 1103
+    assert not fake_rcon.instances
+    configured_client.application.extensions["gtnh_control"].status = lambda: {
+        "ready": True,
+        "message": "服务运行且 RCON 可用",
+    }
     fake_rcon.failure = ("login", TimeoutError())
     result = configured_client.post(BACKUP_URL)
     assert result.status_code == 504 and not fake_rcon.instances[0].commands
+
+
+def test_backup_start_waits_for_lifecycle_maintenance(configured_client, fake_rcon):
+    @contextmanager
+    def locked():
+        raise ControlConflict("服务生命周期正在维护，请稍后再试")
+        yield
+
+    configured_client.application.extensions[
+        "gtnh_control"
+    ].exclusive_maintenance = locked
+    result = configured_client.post(BACKUP_URL)
+    assert result.status_code == 409 and result.json["code"] == 1103
+    assert not fake_rcon.instances

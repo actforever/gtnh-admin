@@ -29,16 +29,16 @@ YAML 开关只接受布尔值；开关环境变量只接受大小写不敏感的
 
 ## GTNH RCON 接口
 
-RCON 属于 GTNH 模块，连接配置位于 gtnh.rcon。接口路径统一位于 /api/v1/gtnh/rcon，随 gtnh.enabled 注册，每次调用独立连接和关闭。
+RCON 是 GTNH 管理的必备能力，连接配置位于 gtnh.rcon。接口路径统一位于 /api/v1/gtnh/rcon，随 gtnh.enabled 注册，每次调用独立连接和关闭。启用 gtnh.enabled 时缺少密码、密码仅为空白或字段无效都会导致应用配置校验失败。
 
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
 | gtnh.rcon.host | GTNH_RCON_HOST | 127.0.0.1，IPv4 地址或能解析为 IPv4 的主机名 |
 | gtnh.rcon.port | GTNH_RCON_PORT | 25575，1–65535 |
-| gtnh.rcon.password | GTNH_RCON_PASSWORD | 空字符串；留空时接口返回 1001 / HTTP 503 |
+| gtnh.rcon.password | GTNH_RCON_PASSWORD | 必填且非空白；缺失或空白会导致应用启动失败 |
 | gtnh.rcon.timeout | GTNH_RCON_TIMEOUT | 5，连接、认证和命令共用的总秒数，正整数 |
 
-超时也用于 socket。接收部分回复不重置总时限；写命令发送后的超时或断线返回结果未知，不能自动重试。
+超时也用于 socket。接收部分回复不重置总时限；写命令发送后的超时或断线返回结果未知，不能自动重试。控制 status 在服务进程存在时执行一次只读 RCON list，用 ready 表示当前应用是否可用。
 
 ## GTNH 备份
 

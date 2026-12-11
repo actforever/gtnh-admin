@@ -16,8 +16,10 @@ monkey.patch_all()
 import json
 import sys
 import struct
+from contextlib import nullcontext
 from http.client import HTTPConnection
 from pathlib import Path
+from types import SimpleNamespace
 
 import gevent
 from gevent.event import AsyncResult, Event
@@ -129,6 +131,11 @@ runtime.RUNTIME_PATH = Path(config_path).parent / "runtime"
 from app import create_app
 
 application = create_app()
+if mode == "backup":
+    application.extensions["gtnh_control"] = SimpleNamespace(
+        status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},
+        exclusive_maintenance=nullcontext,
+    )
 if mode != "success":
     # 公开配置仍是整数；测试用短截止时间减少等待。
     application.config["GTNH"]["rcon"]["timeout"] = 2.0
