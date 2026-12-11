@@ -57,7 +57,7 @@ def site(monkeypatch, tmp_path):
     app = create_app()
     app.testing = True
     backup = app.extensions["gtnh_backup"]
-    monkeypatch.setattr(backup.control, "status", lambda: {"state": "stopped"})
+    monkeypatch.setattr(backup.control, "maintenance_service_state", lambda: "stopped")
     client = app.test_client()
     item = client.get(BASE + "/list").json["data"]["backups"][0]
     assert item["status"] == "ready"
@@ -324,6 +324,82 @@ def test_restore_then_rollback_preserves_both_worlds(site):
     assert (site.server / "World/progress").is_file()
 
 
+def test_online_restore_preserves_running_service(site, monkeypatch):
+    states = iter(["started", "stopped"])
+    calls = []
+    monkeypatch.setattr(
+        site.service.control, "maintenance_service_state", lambda: next(states)
+    )
+    monkeypatch.setattr(
+        site.service.control,
+        "stop_for_maintenance",
+        lambda: calls.append("stop"),
+    )
+    monkeypatch.setattr(
+        site.service.control,
+        "start_for_maintenance",
+        lambda: calls.append("start"),
+    )
+    result = finish(site)
+    assert result["state"] == "succeeded"
+    assert result["restart_after"] is True
+    assert calls == ["stop", "start"]
+    check_world(site.server, b"new")
+
+
+def test_online_rollback_preserves_running_service(site, monkeypatch):
+    first = finish(site)["operation_id"]
+    states = iter(["started", "stopped"])
+    calls = []
+    monkeypatch.setattr(
+        site.service.control, "maintenance_service_state", lambda: next(states)
+    )
+    monkeypatch.setattr(
+        site.service.control,
+        "stop_for_maintenance",
+        lambda: calls.append("stop"),
+    )
+    monkeypatch.setattr(
+        site.service.control,
+        "start_for_maintenance",
+        lambda: calls.append("start"),
+    )
+    result = finish(site, "rollback", operation_id=first)
+    assert result["state"] == "rolled_back"
+    assert result["restart_after"] is True
+    assert calls == ["stop", "start"]
+    check_world(site.server, b"old")
+
+
+@pytest.mark.parametrize("state", ["starting", "stopping", "restarting"])
+def test_restore_rejects_transient_service_state(site, monkeypatch, state):
+    monkeypatch.setattr(
+        site.service.control, "maintenance_service_state", lambda: state
+    )
+    assert submit(site).status_code == 409
+    assert site.service.task is None
+    check_world(site.server, b"old")
+
+
+def test_online_restore_start_failure_keeps_switched_world(site, monkeypatch):
+    states = iter(["started", "stopped"])
+    monkeypatch.setattr(
+        site.service.control, "maintenance_service_state", lambda: next(states)
+    )
+    monkeypatch.setattr(site.service.control, "stop_for_maintenance", lambda: None)
+
+    def fail_start():
+        raise service.ControlConflict("start failed")
+
+    monkeypatch.setattr(site.service.control, "start_for_maintenance", fail_start)
+    result = finish(site)
+    assert result["state"] == "succeeded_start_failed"
+    assert result["restart_after"] is True
+    assert result["can_rollback"] is True
+    assert "服务启动失败" in result["error"]
+    check_world(site.server, b"new")
+
+
 def test_history_retention(site, monkeypatch):
     site.service.max_rollback_points = 2
     first, second = (finish(site)["operation_id"] for _ in range(2))
@@ -383,7 +459,9 @@ def test_legacy_history_and_smaller_limit_on_restart(site, monkeypatch):
     ]
     assert rows[0]["created_at"] is None
     assert not (site.service.root / "rollback" / first).exists()
-    monkeypatch.setattr(restarted.control, "status", lambda: {"state": "stopped"})
+    monkeypatch.setattr(
+        restarted.control, "maintenance_service_state", lambda: "stopped"
+    )
     new = restarted.rollback(second)["operation_id"]
     restarted.task.get(timeout=5)
     assert restarted.status(new)["state"] == "rolled_back"
@@ -431,11 +509,11 @@ def test_partial_copy_leaves_live_world_and_source_intact(site, monkeypatch):
     assert not list((site.service.root / "staging").iterdir())
 
 
-@pytest.mark.parametrize(
-    "state", ["starting", "started", "stopping", "restarting", "unavailable"]
-)
-def test_require_stopped(site, monkeypatch, state):
-    monkeypatch.setattr(site.service.control, "status", lambda: {"state": state})
+@pytest.mark.parametrize("state", ["starting", "stopping", "restarting", "unavailable"])
+def test_require_terminal_service_state(site, monkeypatch, state):
+    monkeypatch.setattr(
+        site.service.control, "maintenance_service_state", lambda: state
+    )
     assert submit(site).status_code == 409
     check_world(site.server, b"old")
 
@@ -445,7 +523,7 @@ def test_controller_unavailable_and_pending_start(site, monkeypatch):
         raise control.EngineUnavailable()
 
     with monkeypatch.context() as patch:
-        patch.setattr(site.service.control, "status", unavailable)
+        patch.setattr(site.service.control, "maintenance_service_state", unavailable)
         assert submit(site).status_code == 502
     (site.workspace / "start-test.pending").touch()
     assert submit(site).status_code == 409
@@ -454,7 +532,9 @@ def test_controller_unavailable_and_pending_start(site, monkeypatch):
 
 def test_service_restarted_during_extraction(site, monkeypatch):
     states = iter(["stopped", "started"])
-    monkeypatch.setattr(site.service.control, "status", lambda: {"state": next(states)})
+    monkeypatch.setattr(
+        site.service.control, "maintenance_service_state", lambda: next(states)
+    )
     assert finish(site)["state"] == "failed"
     check_world(site.server, b"old")
 
@@ -556,6 +636,9 @@ def test_active_restore_excludes_start_and_delete_across_apps(site, monkeypatch)
     assert other.get(BASE + "/status").json["data"]["state"] == "preparing"
     for action in ("start", "restart"):
         assert other.post("/api/v1/gtnh/control/" + action).status_code == 409
+    stopped = other.post("/api/v1/gtnh/control/stop")
+    assert stopped.status_code == 200
+    assert stopped.json["data"]["state"] == "stopped"
     assert submit(site, "delete", backup_id=site.id).status_code == 409
     assert submit(site).status_code == 409
     assert other.get(BASE + "/list").status_code == 200
@@ -571,8 +654,8 @@ import os, sys
 from pathlib import Path
 from gtnh_admin.service import backup_service as service
 class Stopped:
-    def status(self):
-        return {"state": "stopped"}
+    def maintenance_service_state(self):
+        return "stopped"
 backup = service.GTNHBackupService(Stopped(), sys.argv[1], Path(sys.argv[2]), 5)
 original = service._move
 def crash(src, dst):
@@ -650,3 +733,26 @@ def test_pre_switch_interruption_does_not_block_server(site):
     assert not model.unsafe_restore(site.workspace)
     check_world(site.server, b"old")
     assert finish(site)["state"] == "succeeded"
+
+
+def test_interrupted_post_switch_start_is_reported_without_recovery_requirement(
+    site,
+):
+    op = str(uuid4())
+    with model.database(site.workspace) as db:
+        db.execute(
+            """INSERT INTO restore_operations
+               (id, server_dir, backup_id, state, restart_after)
+               VALUES (?, ?, ?, 'starting_service', 1)""",
+            (op, str(site.server), site.id),
+        )
+    model.mark_interrupted(site.workspace)
+    with model.database(site.workspace) as db:
+        row = db.execute(
+            "SELECT state, error, restart_after FROM restore_operations WHERE id=?",
+            (op,),
+        ).fetchone()
+    assert row["state"] == "succeeded_start_failed"
+    assert row["restart_after"] == 1
+    assert "服务启动中断" in row["error"]
+    assert not model.unsafe_restore(site.workspace)

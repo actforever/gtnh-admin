@@ -1,4 +1,4 @@
-"""GTNH 备份文件管理与可撤销的停服恢复。"""
+"""GTNH 备份文件管理与保持服务终态的恢复。"""
 
 import errno
 import os
@@ -210,7 +210,10 @@ class GTNHBackupService:
             rows = db.execute(
                 """SELECT id, snapshot_key FROM restore_operations WHERE server_dir=?
                    AND expired=1 AND snapshot_key IS NOT NULL
-                   AND state IN ('succeeded','rolled_back')""",
+                   AND state IN (
+                     'succeeded', 'rolled_back',
+                     'succeeded_start_failed', 'rolled_back_start_failed'
+                   )""",
                 (str(self.server),),
             ).fetchall()
         for row in rows:
@@ -238,6 +241,7 @@ class GTNHBackupService:
             "error": row["error"] if row else None,
             "source_operation_id": row["source_id"] if row else None,
             "created_at": row["created_at"] if row else None,
+            "restart_after": bool(row["restart_after"]) if row else False,
             "can_rollback": self._snapshot_available(row),
         }
 
@@ -267,14 +271,24 @@ class GTNHBackupService:
                 raise BackupNotFound("恢复任务不存在")
             return self._operation(row)
 
-    def _check_stopped(self):
-        if self.control.status()["state"] != "stopped":
-            raise BackupConflict("请先停止服务并等待服务移除完成")
+    def _check_pending_start(self):
         if any(
             p.name.startswith("start-") and p.suffix == ".pending"
             for p in self.workspace.iterdir()
         ):
             raise BackupConflict("服务启动结果未确认，暂不能切换存档")
+
+    def _service_restart_after(self):
+        self._check_pending_start()
+        state = self.control.maintenance_service_state()
+        if state not in ("started", "stopped"):
+            raise BackupConflict("服务正在启动、停止或重启，暂不能切换存档")
+        return state == "started"
+
+    def _check_stopped(self):
+        self._check_pending_start()
+        if self.control.maintenance_service_state() != "stopped":
+            raise BackupConflict("请先停止服务并等待服务停止完成")
 
     def restore(self, backup_id):
         return self._submit(backup_id, None)
@@ -308,30 +322,38 @@ class GTNHBackupService:
                     backup_id, key = point["backup_id"], point["snapshot_key"]
                 else:
                     backup_file(self.workspace, self.server, backup_id)
-                self._check_stopped()
+                restart_after = self._service_restart_after()
                 operation_id = str(uuid4())
                 with model.database(self.workspace) as db:
                     db.execute(
                         """INSERT INTO restore_operations
-                           (id, server_dir, backup_id, source_id, state, created_at)
-                           VALUES (?, ?, ?, ?, 'preparing', ?)""",
+                           (id, server_dir, backup_id, source_id, state,
+                            created_at, restart_after)
+                           VALUES (?, ?, ?, ?, 'preparing', ?, ?)""",
                         (
                             operation_id,
                             str(self.server),
                             backup_id,
                             source_id,
                             datetime.now(timezone.utc).isoformat(),
+                            int(restart_after),
                         ),
                     )
                 self.task = gevent.spawn(
-                    self._run, lock, operation_id, backup_id, source_id, key
+                    self._run,
+                    lock,
+                    operation_id,
+                    backup_id,
+                    source_id,
+                    key,
+                    restart_after,
                 )
             except BaseException:
                 lock.release()
                 raise
         return {"operation_id": operation_id, "accepted": True, "in_progress": True}
 
-    def _run(self, lock, op, backup_id, source_id, key):
+    def _run(self, lock, op, backup_id, source_id, key, restart_after):
         moved = []
         created_staging = False
         staging = self.root / "staging" / op
@@ -360,6 +382,9 @@ class GTNHBackupService:
             for name in ROOTS:
                 require_directory(staging / name)
             saved.mkdir()
+            if restart_after:
+                model.record_step(self.workspace, op, "stopping_service")
+                self.control.stop_for_maintenance()
             self._check_stopped()
             state = "rolling_back" if source_id else "switching"
             model.record_step(self.workspace, op, state)
@@ -369,11 +394,16 @@ class GTNHBackupService:
                     moved.append((src / name, dst / name))
                     model.record_step(self.workspace, op, state, len(moved))
             with model.database(self.workspace) as db:
+                result_state = (
+                    "starting_service"
+                    if restart_after
+                    else ("rolled_back" if source_id else "succeeded")
+                )
                 result = db.execute(
                     """UPDATE restore_operations SET state=?, step=4, snapshot_key=?
                        WHERE id=?""",
                     (
-                        "rolled_back" if source_id else "succeeded",
+                        result_state,
                         snapshot_key(saved),
                         op,
                     ),
@@ -384,6 +414,34 @@ class GTNHBackupService:
         except Exception as ex:
             self._compensate(op, moved, ex)
         else:
+            if restart_after:
+                try:
+                    self.control.start_for_maintenance()
+                except Exception as ex:
+                    failed_state = (
+                        "rolled_back_start_failed"
+                        if source_id
+                        else "succeeded_start_failed"
+                    )
+                    model.record_step(
+                        self.workspace,
+                        op,
+                        failed_state,
+                        4,
+                        "存档切换完成，但服务启动失败",
+                    )
+                    log.error(
+                        "存档任务 %s 已切换但服务启动失败 %s",
+                        op,
+                        type(ex).__name__,
+                    )
+                else:
+                    model.record_step(
+                        self.workspace,
+                        op,
+                        "rolled_back" if source_id else "succeeded",
+                        4,
+                    )
             log.info("存档切换完成 %s", op)
             with suppress(OSError):
                 staging.rmdir()

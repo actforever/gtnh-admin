@@ -111,7 +111,7 @@ def update_metadata(arguments):
 @bp.arguments(BackupQuerySchema, location="query", unknown=RAISE)
 @_response(RestoreResponseSchema, HTTPStatus.ACCEPTED)
 def restore(arguments):
-    """服务移除后恢复指定备份，完成后保持停服，保留原存档。"""
+    """服务终态下恢复备份，保留请求前的运行或停止状态。"""
     result = _backup().restore(str(arguments["backup_id"]))
     return response.ok(result, message="已提交恢复操作"), HTTPStatus.ACCEPTED
 
@@ -120,7 +120,7 @@ def restore(arguments):
 @bp.arguments(RollbackQuerySchema, location="query", unknown=RAISE)
 @_response(RestoreResponseSchema, HTTPStatus.ACCEPTED)
 def rollback(arguments):
-    """回到指定操作之前的存档，同时保留本次回滚前的进度。"""
+    """服务终态下回到指定操作之前的存档，同时保留回滚前进度。"""
     return response.ok(
         _backup().rollback(str(arguments["operation_id"])), message="已提交回滚操作"
     ), HTTPStatus.ACCEPTED

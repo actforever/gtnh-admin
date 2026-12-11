@@ -32,7 +32,8 @@ def init_database(workspace: Path):
                 source_id TEXT,
                 state TEXT NOT NULL,
                 step INTEGER NOT NULL DEFAULT 0,
-                error TEXT
+                error TEXT,
+                restart_after INTEGER NOT NULL DEFAULT 0
             );
         """)
         db.execute("BEGIN IMMEDIATE")
@@ -50,6 +51,14 @@ def init_database(workspace: Path):
             db.execute("ALTER TABLE backups ADD COLUMN display_name TEXT")
         if "description" not in backup_columns:
             db.execute("ALTER TABLE backups ADD COLUMN description TEXT")
+        operation_columns = {
+            r["name"] for r in db.execute("PRAGMA table_info(restore_operations)")
+        }
+        if "restart_after" not in operation_columns:
+            db.execute(
+                "ALTER TABLE restore_operations ADD COLUMN restart_after "
+                "INTEGER NOT NULL DEFAULT 0"
+            )
 
 
 def unsafe_restore(workspace: Path) -> bool:
@@ -63,6 +72,20 @@ def unsafe_restore(workspace: Path) -> bool:
         return row is not None
 
 
+def active_operation(workspace: Path):
+    if not (workspace / "data.db").exists():
+        return None
+    with database(workspace) as db:
+        return db.execute(
+            """SELECT id, source_id, state FROM restore_operations
+               WHERE state IN (
+                 'preparing', 'extracting', 'stopping_service',
+                 'switching', 'rolling_back', 'starting_service'
+               )
+               ORDER BY rowid DESC LIMIT 1"""
+        ).fetchone()
+
+
 def mark_interrupted(workspace: Path):
     """仅在持有独占锁时调用，其他 worker 的活跃任务不会被误判为中断。"""
     with database(workspace) as db:
@@ -74,6 +97,19 @@ def mark_interrupted(workspace: Path):
             UPDATE restore_operations SET state='recovery_required',
                 error='切换中断，请人工核对存档'
             WHERE state IN ('switching', 'rolling_back')
+        """)
+        db.execute("""
+            UPDATE restore_operations SET state='failed',
+                error='停服中断，存档未切换'
+            WHERE state='stopping_service'
+        """)
+        db.execute("""
+            UPDATE restore_operations SET
+                state=CASE WHEN source_id IS NULL
+                  THEN 'succeeded_start_failed'
+                  ELSE 'rolled_back_start_failed' END,
+                error='存档切换完成，但服务启动中断'
+            WHERE state='starting_service'
         """)
 
 

@@ -17,7 +17,7 @@ import portalocker
 from gevent import Timeout
 from requests.exceptions import RequestException
 
-from gtnh_admin.model import unsafe_restore
+from gtnh_admin.model import active_operation, unsafe_restore
 from gtnh_admin.service import rcon_service
 from gtnh_admin.service.maintenance import maintenance_lock
 from utils.config import CONTAINER_NAME_PATTERN, port_bindings
@@ -196,6 +196,18 @@ class GTNHControl(ABC):
     def restart(self) -> dict:
         """同一个后台任务内先停止并移除，再创建运行。"""
 
+    @abstractmethod
+    def stop_for_maintenance(self) -> None:
+        """在调用方持有存档独占锁时停止并等待服务进入 stopped。"""
+
+    @abstractmethod
+    def start_for_maintenance(self) -> None:
+        """在调用方持有存档独占锁时启动并等待服务进入 started。"""
+
+    @abstractmethod
+    def maintenance_service_state(self) -> str:
+        """忽略存档任务显示阶段，返回 started/stopped 或不可切换阶段。"""
+
 
 class DockerGTNHControl(GTNHControl):
     """
@@ -348,6 +360,21 @@ class DockerGTNHControl(GTNHControl):
         return True
 
     def status(self):
+        active = active_operation(self.workspace)
+        if active:
+            running = False
+            try:
+                running = self._state().running
+            except ControlError:
+                pass
+            rolling_back = active["source_id"] is not None
+            return {
+                "state": "rolling_back" if rolling_back else "restoring",
+                "running": running,
+                "ready": False,
+                "checked_at": _now(),
+                "message": "服务正在回滚" if rolling_back else "服务正在恢复",
+            }
         state = self._state()
         if state.running:
             ready = self._readiness()
@@ -467,6 +494,47 @@ class DockerGTNHControl(GTNHControl):
                 state, accepted=True, message="正在重启服务", state_override="started"
             )
         raise ControlConflict("服务状态异常，无法重启")
+
+    def stop_for_maintenance(self):
+        state = self._state()
+        if state.name in ("absent", "created", "exited"):
+            return
+        if not state.running and state.name != "restarting":
+            raise ControlConflict("服务状态异常，无法停止")
+        result = self._run_stop()
+        if result["status"] != "succeeded":
+            raise ControlConflict("服务停止未完成")
+        state = self._state()
+        if state.name not in ("absent", "created", "exited"):
+            raise ControlConflict("服务停止未完成")
+
+    def start_for_maintenance(self):
+        result = self._run_start()
+        if result["status"] != "succeeded":
+            raise ControlConflict("服务启动未完成")
+        try:
+            with Timeout(self.control_timeout, ControlTimeout()):
+                while True:
+                    state = self._state()
+                    if state.running and self._readiness():
+                        return
+                    if state.name in ("paused", "dead"):
+                        raise ControlConflict("服务状态异常，启动失败")
+                    gevent.sleep(0.5)
+        except Timeout as ex:
+            raise ControlTimeout() from ex
+
+    def maintenance_service_state(self):
+        state = self._state()
+        if state.running:
+            return "started" if self._readiness() else "starting"
+        if state.name == "removing":
+            return "stopping"
+        if state.name == "restarting":
+            return "restarting"
+        if state.name in ("absent", "created", "exited"):
+            return "stopped"
+        return "unavailable"
 
     def _submit_with_maintenance_lock(self, run, *, check_restore=True):
         lock = maintenance_lock(self.workspace, shared=True)

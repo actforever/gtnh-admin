@@ -10,6 +10,7 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote, urlsplit
+from uuid import uuid4
 
 import docker
 import gevent
@@ -20,6 +21,7 @@ from gevent.event import Event
 from requests import Response
 
 from app import create_app
+from gtnh_admin import model
 from gtnh_admin.service import control_service as service
 from utils import runtime
 from utils.config import ConfigError, load_config
@@ -1548,6 +1550,51 @@ def test_status_reports_unavailable_rcon_without_losing_lifecycle_state(
 
 
 @pytest.mark.parametrize(
+    ("source_id", "state", "message"),
+    [
+        (None, "restoring", "服务正在恢复"),
+        (str(uuid4()), "rolling_back", "服务正在回滚"),
+    ],
+)
+def test_status_reports_active_archive_operation(engine, source_id, state, message):
+    existing(engine)
+    model.init_database(engine.control.workspace)
+    with model.database(engine.control.workspace) as db:
+        db.execute(
+            """INSERT INTO restore_operations
+               (id, server_dir, backup_id, source_id, state)
+               VALUES (?, ?, ?, ?, 'switching')""",
+            (str(uuid4()), str(engine.control.workspace), str(uuid4()), source_id),
+        )
+    response = engine.client.get(BASE + "/status")
+    assert response.status_code == 200
+    assert response.json["data"]["state"] == state
+    assert response.json["data"]["running"] is True
+    assert response.json["data"]["ready"] is False
+    assert response.json["message"] == message
+
+
+def test_active_archive_status_does_not_require_engine_access(engine, monkeypatch):
+    model.init_database(engine.control.workspace)
+    with model.database(engine.control.workspace) as db:
+        db.execute(
+            """INSERT INTO restore_operations
+               (id, server_dir, backup_id, state)
+               VALUES (?, ?, ?, 'switching')""",
+            (str(uuid4()), str(engine.control.workspace), str(uuid4())),
+        )
+
+    def unavailable():
+        raise service.EngineUnavailable()
+
+    monkeypatch.setattr(engine.control, "_state", unavailable)
+    response = engine.client.get(BASE + "/status")
+    assert response.status_code == 200
+    assert response.json["data"]["state"] == "restoring"
+    assert response.json["data"]["running"] is False
+
+
+@pytest.mark.parametrize(
     ("status", "expected_message"),
     [("dead", "服务状态异常"), ("custom-unknown", "服务状态异常")],
 )
@@ -1623,6 +1670,19 @@ def test_queued_stop_holds_shared_maintenance_lock(engine):
     engine.gate.set()
     with maintenance_lock(engine.control.workspace, shared=True):
         engine.control.task.get(timeout=2)
+
+
+def test_direct_maintenance_lifecycle_helpers(engine, monkeypatch):
+    running = service.RunningState(SimpleNamespace(status="running"))
+    states = iter([running, service.AbsentState()])
+    monkeypatch.setattr(engine.control, "_state", lambda: next(states))
+    monkeypatch.setattr(engine.control, "_run_stop", lambda: {"status": "succeeded"})
+    engine.control.stop_for_maintenance()
+
+    monkeypatch.setattr(engine.control, "_run_start", lambda: {"status": "succeeded"})
+    monkeypatch.setattr(engine.control, "_state", lambda: running)
+    monkeypatch.setattr(engine.control, "_readiness", lambda: True)
+    engine.control.start_for_maintenance()
 
 
 def test_unconfirmed_start_leaves_restore_guard(engine):

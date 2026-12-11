@@ -104,6 +104,8 @@ class ServerStateSchema(Schema):
                 "stopping",
                 "stopped",
                 "restarting",
+                "restoring",
+                "rolling_back",
                 "unavailable",
             ],
         },
@@ -140,6 +142,8 @@ class SubmissionSchema(Schema):
                 "stopping",
                 "stopped",
                 "restarting",
+                "restoring",
+                "rolling_back",
                 "unavailable",
             ],
         },
@@ -256,6 +260,10 @@ class BackupStatusSchema(Schema):
                 "succeeded",
                 "rolling_back",
                 "rolled_back",
+                "stopping_service",
+                "starting_service",
+                "succeeded_start_failed",
+                "rolled_back_start_failed",
                 "failed",
                 "recovery_required",
             ]
@@ -268,6 +276,7 @@ class BackupStatusSchema(Schema):
     error = fields.String(required=True, allow_none=True)
     source_operation_id = fields.UUID(required=True, allow_none=True)
     created_at = fields.DateTime(required=True, allow_none=True)
+    restart_after = fields.Boolean(required=True)
     can_rollback = fields.Boolean(required=True)
 
 

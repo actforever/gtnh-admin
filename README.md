@@ -202,7 +202,7 @@ gtnh.enabled 控制模块初始化和全部控制接口；gtnh.control.driver �
 
 需要执行时 accepted=true、in_progress=true。各启停请求独立提交，启动、停止和重启受存档维护保护。重启依次停止、清理并再启动服务，失败时中止后续步骤。后台只对同一容器的删除 409 `removal of container … is already in progress` 提示“服务正在停止”；停止/删除的 404 按已停止处理。其他 409 仍为冲突，网络异常和超时仍报错。
 
-status 的 data 包含 state、running、ready、checked_at。state 使用 starting、started、stopping、stopped、restarting、unavailable，对外文案分别为“服务正在启动”“服务已经启动”“服务正在停止”“服务已经停止”“服务正在重启”“服务状态异常”。running 只表示进程存在，ready 表示当前可以处理游戏命令。RCON 探测失败时 status 仍返回生命周期快照，ready=false，不向 control 接口暴露 RCON 错误细节。写接口的 data 仅含 accepted、in_progress、state；info 的 data 仅含 healthy、elapsed_ms。
+status 的 data 包含 state、running、ready、checked_at。state 使用 starting、started、stopping、stopped、restarting、restoring、rolling_back、unavailable，对外文案分别为“服务正在启动”“服务已经启动”“服务正在停止”“服务已经停止”“服务正在重启”“服务正在恢复”“服务正在回滚”“服务状态异常”。running 只表示进程存在，ready 表示当前可以处理游戏命令。RCON 探测失败时 status 仍返回生命周期快照，ready=false，不向 control 接口暴露 RCON 错误细节。写接口的 data 仅含 accepted、in_progress、state；info 的 data 仅含 healthy、elapsed_ms。
 
 runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，多个 worker 共用。启动、停止和重启共享 maintenance.lock，恢复和撤销独占。旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
 
@@ -254,16 +254,20 @@ GTNH 2.8.4 通过 ServerUtilities 创建备份。先设置 `gtnh.backup.server_d
 | GET /api/v1/gtnh/backup/list | 同步 backups/，返回 count、backups。按文件修改时间倒序，每项有 id、filename、display_name、description、created_at、size、status |
 | PATCH /api/v1/gtnh/backup/metadata | JSON 传入 backup_id，以及可选的 display_name、description。仅更新展示元数据，不修改 ZIP 文件名 |
 | POST /api/v1/gtnh/backup/delete?backup_id=UUID | 永久删除指定的 ready ZIP，成功返回 200 |
-| POST /api/v1/gtnh/backup/restore?backup_id=UUID | 恢复 ready 备份，返回 202 和 operation_id |
-| POST /api/v1/gtnh/backup/rollback?operation_id=UUID | 回到指定操作前的存档，同时保存当前进度。返回 202 和新 operation_id |
-| GET /api/v1/gtnh/backup/history | data.operations 按提交顺序倒序列出恢复和回滚，含 created_at、action、state、source_operation_id 和 can_rollback |
-| GET /api/v1/gtnh/backup/status | 返回最新任务。用 operation_id 查询指定任务及其 can_rollback |
+| POST /api/v1/gtnh/backup/restore?backup_id=UUID | 服务 stopped 或 started 时恢复 ready 备份，返回 202 和 operation_id |
+| POST /api/v1/gtnh/backup/rollback?operation_id=UUID | 服务 stopped 或 started 时回到指定操作前的存档，同时保存当前进度，返回 202 和新 operation_id |
+| GET /api/v1/gtnh/backup/history | data.operations 按提交顺序倒序列出恢复和回滚，含 created_at、action、state、source_operation_id、restart_after 和 can_rollback |
+| GET /api/v1/gtnh/backup/status | 返回最新任务。用 operation_id 查询指定任务及其 restart_after、can_rollback |
 
 filename 始终来自 ServerUtilities，只读且不可修改。display_name 默认为 filename，可用 metadata 接口改名；description 用于说明用途。两者绑定 backup_id，ZIP 内容或身份变化并获得新 UUID 后不会继承旧元数据。删除和恢复只接受列表中的 UUID。等待 pending 变为 ready 后重新取最新 ID。invalid 表示 ZIP 无效或不符合恢复要求。模组自动轮换后，消失的文件会从列表移除。创建备份时请等 ZIP 就绪后再停服。
 
 1. 等待备份列表中的目标 ZIP 变为 ready。触发新备份要求 `status.ready=true`。调用 `POST /api/v1/gtnh/control/stop`，轮询控制接口 `status` 直到 `state=stopped`。
 2. 恢复时传入列表中的 backup_id。回滚时从 history 中选取 can_rollback=true 的记录，传入它的 operation_id，可回到那次恢复或回滚**之前**的进度。
-3. 轮询备份 `status?operation_id=...`。成功状态分别为 `succeeded` 和 `rolled_back`。核对后手动启动服务。遇到 `failed` 查看 error，`recovery_required` 须先[人工核对目录](docs/deployment.md#备份部署与故障处理)。
+3. 轮询备份 `status?operation_id=...`。成功状态分别为 `succeeded` 和 `rolled_back`。请求前服务停止时，核对后手动启动；请求前服务运行时，任务会重新启动到 started。遇到 `failed` 查看 error，`recovery_required` 须先[人工核对目录](docs/deployment.md#备份部署与故障处理)。
+
+restore 和 rollback 也接受 `state=started`。服务启动中、停止中、重启中或正在执行另一个存档操作时返回 409。运行中的服务会先完成备份校验和解压，再停止到 stopped、切换存档，最后重新启动到 started。请求前的终态记录在 `restart_after`。整个过程持有独占维护锁，control 写接口返回 409，control status 返回 restoring 或 rolling_back。
+
+如果存档切换成功但重新启动失败，任务状态为 succeeded_start_failed 或 rolled_back_start_failed。此时世界已经切换，服务保持停止，切换前的世界仍作为可回滚点保留。
 
 每个游戏目录默认保留最近 5 个成功操作的回滚点，由 `gtnh.backup.max_rollback_points` 配置。点在保留期内可重复选择。超出上限时清理最旧点的存档目录，历史记录仍可查询。失败任务不占名额。
 
