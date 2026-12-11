@@ -19,10 +19,9 @@ if (-not (Test-Path -LiteralPath config.yaml)) {
 | app.port | APP_PORT | 必填，1–65535 的整数 |
 | app.docs.enabled | APP_DOCS_ENABLED | true；Swagger UI 在 /docs，OpenAPI 在 /api/v1/openapi.json |
 | gtnh.enabled | GTNH_ENABLED | true；GTNH 管理模块 |
-| gtnh.rcon.enabled | GTNH_RCON_ENABLED | true；GTNH 的 RCON 接口，关闭不影响控制与备份接口 |
 | health_check.enabled | HEALTH_CHECK_ENABLED | true；健康检查模块 |
 
-模块关闭时不导入、初始化、注册路由、hooks 或 OpenAPI，结果只保留 enabled: false，跳过业务字段与业务环境变量校验。关闭 gtnh.enabled 会同时跳过 gtnh.rcon、备份和控制配置；仅关闭 gtnh.rcon.enabled 时，GTNH 控制和备份接口照常工作。GTNH 与健康检查都关闭时仍能启动。YAML 语法、根未知字段、app、模块映射结构和开关本身始终校验；启用模块拒绝未知字段。
+模块关闭时不导入、初始化、注册路由、hooks 或 OpenAPI，结果只保留 enabled: false，跳过业务字段与业务环境变量校验。关闭 gtnh.enabled 会同时跳过 gtnh.rcon、备份和控制配置。GTNH 与健康检查都关闭时仍能启动。YAML 语法、根未知字段、app、模块映射结构和开关本身始终校验；启用模块拒绝未知字段。
 
 YAML 开关只接受布尔值；开关环境变量只接受大小写不敏感的 true/false，不接受空值、空白或 1/0。先覆盖环境变量再校验，合法环境值可以替换文件中的错误值。整数环境变量按十进制读取；整数 YAML 字段不接受字符串、布尔值或小数。
 
@@ -30,7 +29,7 @@ YAML 开关只接受布尔值；开关环境变量只接受大小写不敏感的
 
 ## GTNH RCON 接口
 
-RCON 是 GTNH 模块内的可选接口，连接配置位于 gtnh.rcon。接口路径统一位于 /api/v1/gtnh/rcon。
+RCON 属于 GTNH 模块，连接配置位于 gtnh.rcon。接口路径统一位于 /api/v1/gtnh/rcon，随 gtnh.enabled 注册，每次调用独立连接和关闭。
 
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
@@ -48,13 +47,13 @@ RCON 是 GTNH 模块内的可选接口，连接配置位于 gtnh.rcon。接口�
 | gtnh.backup.server_dir | GTNH_BACKUP_SERVER_DIR | 空字符串，配置后须为后端本机绝对目录，如 /app/runtime/server |
 | gtnh.backup.max_rollback_points | GTNH_BACKUP_MAX_ROLLBACK_POINTS | 每个游戏目录保留的操作前存档数，正整数，默认 5。修改后重启所有 worker |
 
-目录下应有 `backups/`、`World/` 和 `visualprospecting/`。留空时文件接口返回 1201/503。GTNH 文件接口随 gtnh.enabled，触发 ServerUtilities 备份的 RCON 接口还要求 gtnh.rcon.enabled。
+目录下应有 `backups/`、`World/` 和 `visualprospecting/`。留空时文件接口返回 1201/503。GTNH 文件接口与触发 ServerUtilities 备份的 RCON 接口均随 gtnh.enabled。
 
 启用文件管理时，GTNH 在 runtime/gtnh/data.db 初始化 SQLite，工作目录固定为 runtime/gtnh/backup。需确保存档与工作目录可以相互重命名。不要将工作目录放入备份或世界目录。安装示例及中断处理见[部署说明](deployment.md#备份部署与故障处理)。
 
 ## 生命周期驱动
 
-gtnh.enabled 是 GTNH 模块总开关：启用时校验驱动配置、初始化 runtime/gtnh 并注册控制与备份接口。RCON 另由 gtnh.rcon.enabled 控制。关闭总开关时跳过全部 GTNH 业务校验、导入和初始化。应用启动只初始化本地工作区，Engine 不可达不阻止启动。
+gtnh.enabled 是 GTNH 模块唯一开关：启用时校验驱动与 RCON 配置、初始化 runtime/gtnh 并注册控制、备份与 RCON 接口。关闭总开关时跳过全部 GTNH 业务校验、导入和初始化。应用启动只初始化本地工作区，Engine 不可达不阻止启动。
 
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
@@ -130,7 +129,7 @@ restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/
 
 ## 旧配置迁移
 
-- 顶层 rcon 映射移到 gtnh.rcon；RCON_ENABLED/HOST/PORT/PASSWORD/TIMEOUT 改为 GTNH_RCON_ENABLED/HOST/PORT/PASSWORD/TIMEOUT。
+- 顶层 rcon 映射移到 gtnh.rcon；RCON_HOST/PORT/PASSWORD/TIMEOUT 改为 GTNH_RCON_HOST/PORT/PASSWORD/TIMEOUT。删除 RCON_ENABLED 或早期 GTNH_RCON_ENABLED，接口统一随 gtnh.enabled。
 - /api/v1/rcon/* 改为 /api/v1/gtnh/rcon/*，旧路径返回 404。
 - 删除 gtnh.control.enabled；GTNH_CONTROL_ENABLED 不再读取，统一使用 gtnh.enabled / GTNH_ENABLED。
 - gtnh.enabled 缺省仍为 true；启用时必须提供驱动的 image，container_name 可选，只运行其他模块时设置 gtnh.enabled: false。

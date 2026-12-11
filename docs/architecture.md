@@ -2,7 +2,7 @@
 
 src/app.py 提供 Flask 应用工厂。Python 3.13 / uv，Flask-Smorest 与 Marshmallow 生成 OpenAPI。每个模块使用 api.py、service.py、model.py、schemas.py；GTNH 使用标准库 sqlite3 管理备份和恢复任务。common 提供统一 HTTP 响应与缓存占位，utils 提供配置、运行目录、trace 与日志。
 
-应用工厂先加载并校验配置、创建根 runtime，再检查 health_check.enabled 和 gtnh.enabled。GTNH 生命周期控制与备份跟随 gtnh.enabled，RCON 接口还跟随嵌套的 gtnh.rcon.enabled。关闭部分不导入、初始化或注册相关路由/hooks/OpenAPI，也不校验其业务字段。GTNH 本地工作区为 runtime/gtnh，无更深的 gtnh_control 子目录。
+应用工厂先加载并校验配置、创建根 runtime，再检查 health_check.enabled 和 gtnh.enabled。GTNH 生命周期控制、备份和 RCON 接口统一跟随 gtnh.enabled。关闭部分不导入、初始化或注册相关路由/hooks/OpenAPI，也不校验其业务字段。GTNH 本地工作区为 runtime/gtnh，无更深的 gtnh_control 子目录。
 
 本地入口先 gevent monkey patch 再导入 Flask 与网络库，使用 gevent.pywsgi.WSGIServer。另有 deploy/run_werkzeug.py 开发入口，同样先 patch，再以 threaded=True 运行 Werkzeug，关闭自动重载与调试器。生产与镜像共用 deploy/run_gunicorn.sh 和 deploy/gunicorn.conf.py，使用 Gunicorn gevent worker（2 个 worker、每个 64 个连接、preload_app=False）。业务函数保留同步写法，网络等待让出 greenlet；不混用 asyncio。
 

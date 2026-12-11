@@ -14,8 +14,6 @@ gtnh:
   # GTNH_ENABLED：统一开启 GTNH 模块及控制接口。
   enabled: true
   rcon:
-    # GTNH_RCON_ENABLED：开启 GTNH 的 RCON 接口。
-    enabled: true
     # GTNH_RCON_HOST：服务端地址。
     host: 127.0.0.1
     # GTNH_RCON_PORT：RCON 端口。

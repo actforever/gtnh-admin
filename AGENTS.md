@@ -10,7 +10,7 @@
 ## 模块与 MVC
 
 - 每个业务模块有独立目录，包含 `api.py`、`service.py`、`model.py`、`schemas.py`。规模增大时可将各层拆成同名包。
-- 每个业务模块使用 `<对应配置节>.enabled`，缺省为 `true`；当前为 `gtnh.enabled`、`health_check.enabled`。GTNH 内的 RCON 子接口使用 `gtnh.rcon.enabled`，对应 `GTNH_RCON_ENABLED`。必须先判断开关，再导入和初始化模块、注册路由/hooks/OpenAPI，不在应用顶层预先导入停用模块。
+- 每个业务模块使用 `<对应配置节>.enabled`，缺省为 `true`；当前为 `gtnh.enabled`、`health_check.enabled`。GTNH 内的 RCON 接口随 `gtnh.enabled` 注册，不设置独立 enabled。必须先判断开关，再导入和初始化模块、注册路由/hooks/OpenAPI，不在应用顶层预先导入停用模块。
 - 停用模块只保留 `{"enabled": false}` 配置，跳过业务字段与业务环境变量校验，包括无效值和未知业务字段；仍校验 YAML 语法、全局 app、根未知字段、模块映射结构及 enabled 本身。先覆盖环境变量再校验 enabled，合法环境值可替换文件中的错误开关值。
 - YAML 开关须为布尔值；对应环境变量只接受大小写不敏感的 `true`/`false`，拒绝空值、额外空白和 `1`/`0`。GTNH 与健康检查都关闭也能启动；`common`、`utils`、`clients` 不设开关，`app.docs.enabled` 保持独立。
 - `api` 是 Controller 层：使用 Flask-Smorest 的 Blueprint 声明端点，调用 Service，集中捕获该次调用实际可能抛出的业务异常，并按异常类型映射到统一响应和合适的 HTTP 状态码。不要吞掉未知异常或返回内部堆栈。
@@ -72,11 +72,11 @@ Co-authored-by: Codex <codex@openai.com>
 
 ## GTNH RCON
 
-- RCON 属于 gtnh_admin，Controller 为 `api/rcon_api.py`，Service 为 `service/rcon_service.py`，Schema 位于 `schemas.py`；配置位于 `gtnh.rcon.*`，变量为 `GTNH_RCON_*`，接口还受 `gtnh.rcon.enabled` 控制。
+- RCON 属于 gtnh_admin，Controller 为 `api/rcon_api.py`，Service 为 `service/rcon_service.py`，Schema 位于 `schemas.py`；连接配置位于 `gtnh.rcon.*`，变量为 `GTNH_RCON_*`，接口随 `gtnh.enabled` 注册。
 - GET /api/v1/gtnh/rcon/info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 host/port）；耗时不是游戏性能或 ping。GET list 查询在线玩家，GET whitelist 与 whitelist/list 查询同一名单。
 - POST whitelist/add、whitelist/remove 使用 player_name 查询参数；GET/HEAD 必须返回 405 且不执行写命令。所有 RCON 响应 no-store。名字为 1–16 位英文字母、数字或下划线，HTTP 与 Service 双重校验，拒绝未知写查询参数。
 - 每请求独立 mctools 连接，由 gevent patch 后的 socket 让出等待；只执行固定命令，不接受目标、密码或任意命令参数，不自动重试。gtnh.rcon.timeout 限制整次连接、认证和命令操作，部分数据不重置计时。
-- RCON 密码为空时返回 1001/503，不阻止 HTTP 启动；停用 gtnh.rcon 才移除 RCON 路由及依赖导入，GTNH 控制与备份接口保持注册。认证失败为上游错误，不是 HTTP 调用者鉴权。
+- RCON 密码为空时返回 1001/503，不阻止 HTTP 启动；停用 gtnh.enabled 才移除 RCON 路由及依赖导入。认证失败为上游错误，不是 HTTP 调用者鉴权。
 - 名单解析保留旧/新英文格式，拒绝未知文本、人数不符及重复/非法名字；旧 whitelist 标题 seen 不作上限，不推断白名单限制是否开启。
 - whitelist/remove 将目标玩家的旧版 Could not remove ... from the whitelist 和新版 Player is not whitelisted 视为幂等成功，返回 200/0、whitelisted=false 与明确提示；只匹配已知完整回复及目标名，不吞掉权限、网络或未知结果错误。
 - 查询超时 1004/504；明确拒绝命令 1006/502；发送写命令后的超时、断线、协议错误或未知回复为 1007/502，先查询对应名单或备份列表再决定，不自动重试。Service 名字错误 1008/422。
@@ -84,7 +84,7 @@ Co-authored-by: Codex <codex@openai.com>
 
 ## GTNH 备份
 
-- POST /api/v1/gtnh/rcon/backup/start 受 gtnh.enabled 与 gtnh.rcon.enabled 控制，无参数，固定执行 ServerUtilities 的 backup start。202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
+- POST /api/v1/gtnh/rcon/backup/start 随 gtnh.enabled 注册，无参数，固定执行 ServerUtilities 的 backup start。202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
 - /api/v1/gtnh/backup 的 GET list/status/history、POST delete/restore/rollback 随 gtnh.enabled，不要求 RCON 启用。gtnh.backup.server_dir（GTNH_BACKUP_SERVER_DIR）为后端可见的绝对路径，留空时文件接口返回 1201/503。
 - 以 backups/ 文件为准，SQLite 放 runtime/gtnh/data.db。filename 仅展示，写操作只认 UUID，重新校验文件身份，拒绝链接、穿越、写入中或无效的 ZIP。扫描和解压交给 gevent 线程池。
 - 恢复及撤销通过 GTNHControl.status() 两次确认 absent。禁止自动启停、原地覆盖、跨挂载复制删除。只切换 World/ 与 visualprospecting/。runtime/gtnh/backup/{staging,rollback}/<任务 UUID> 保留解压与撤销数据，须与存档共用可重命名的挂载。回滚须传 operation_id，复制该操作前存档至 staging，每次成功恢复/回滚均产生独立回滚点。按 gtnh.backup.max_rollback_points（默认 5）淘汰超额点，保留操作历史。
@@ -94,7 +94,7 @@ Co-authored-by: Codex <codex@openai.com>
 ## 文档与 GTNH 生命周期
 
 - app.docs.enabled / APP_DOCS_ENABLED 同时控制 /docs 和 /api/v1/openapi.json；业务 Blueprint 统一 /api/v1，健康检查 /api/v1/health。
-- gtnh_admin 使用 `api/`、`service/` 子包，当前包含生命周期控制（`control_api.py`、`control_service.py`）、资源文件备份恢复（`backup_api.py`、`backup_service.py`）与 RCON（`rcon_api.py`、`rcon_service.py`）。初始化和全部 GTNH 接口跟随 gtnh.enabled，RCON 还跟随 gtnh.rcon.enabled；启动只初始化本地工作区，不连接 Engine。
+- gtnh_admin 使用 `api/`、`service/` 子包，当前包含生命周期控制（`control_api.py`、`control_service.py`）、资源文件备份恢复（`backup_api.py`、`backup_service.py`）与 RCON（`rcon_api.py`、`rcon_service.py`）。初始化和全部 GTNH 接口跟随 gtnh.enabled；启动只初始化本地工作区，不连接 Engine。
 - runtime/ 启动时创建并被 Git 忽略；GTNH 使用 runtime/gtnh/。Docker 中 /app/runtime 为 UID 10001 可写目录，所有 worker 共享目录与配置。
 - 路径 /api/v1/gtnh/control/*：GET status/info，POST start/stop/restart；不接受外部参数，不提供任意目标接口。
 - driver 为对象，type=docker，config.engine/container 声明引擎与受限 Compose 风格参数。只使用 Engine 已有镜像，不拉取；未知配置项拒绝。

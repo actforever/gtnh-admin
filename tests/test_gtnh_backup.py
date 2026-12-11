@@ -54,7 +54,6 @@ def site(monkeypatch, tmp_path):
     path = folder / NAME
     archive(path)
     monkeypatch.setenv("GTNH_BACKUP_SERVER_DIR", str(server))
-    monkeypatch.setenv("GTNH_RCON_ENABLED", "false")
     app = create_app()
     app.testing = True
     backup = app.extensions["gtnh_backup"]

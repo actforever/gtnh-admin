@@ -12,7 +12,6 @@ from utils import config
 DEFAULT_APP = {"name": "redstinger", "host": "127.0.0.1", "port": 8000}
 EXPECTED_APP = {**DEFAULT_APP, "docs": {"enabled": True}}
 DEFAULT_RCON = {
-    "enabled": True,
     "host": "127.0.0.1",
     "port": 25575,
     "password": "",
@@ -492,21 +491,19 @@ def test_docs_environment_supplies_missing_section(config_file, monkeypatch):
 
 
 def module_document(section, value):
-    nested = {"gtnh": {"rcon": value}} if section == "rcon" else {section: value}
-    return json.dumps({"app": DEFAULT_APP, **nested})
+    return json.dumps({"app": DEFAULT_APP, section: value})
 
 
 def module_settings(section):
-    settings = config.load_config()
-    return settings["gtnh"]["rcon"] if section == "rcon" else settings[section]
+    return config.load_config()[section]
 
 
 def module_switch(section):
-    return "GTNH_RCON_ENABLED" if section == "rcon" else "HEALTH_CHECK_ENABLED"
+    return f"{section.upper()}_ENABLED"
 
 
 @pytest.mark.usefixtures("enabled_gtnh")
-@pytest.mark.parametrize("section", ["rcon", "health_check"])
+@pytest.mark.parametrize("section", ["health_check"])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_modules_accept_yaml_boolean_switches(config_file, section, enabled):
     config_file.write_text(
@@ -520,7 +517,7 @@ def test_modules_accept_yaml_boolean_switches(config_file, section, enabled):
 
 
 @pytest.mark.usefixtures("enabled_gtnh")
-@pytest.mark.parametrize("section", ["rcon", "health_check"])
+@pytest.mark.parametrize("section", ["health_check"])
 @pytest.mark.parametrize("value", [0, 1, "true", "false", None, [], {}])
 def test_module_switches_reject_non_boolean_yaml(config_file, section, value):
     config_file.write_text(
@@ -532,7 +529,7 @@ def test_module_switches_reject_non_boolean_yaml(config_file, section, value):
 
 
 @pytest.mark.usefixtures("enabled_gtnh")
-@pytest.mark.parametrize("section", ["rcon", "health_check"])
+@pytest.mark.parametrize("section", ["health_check"])
 @pytest.mark.parametrize("value", [None, False, [], "invalid"])
 def test_disabled_module_still_requires_mapping(
     config_file, monkeypatch, section, value
@@ -544,7 +541,7 @@ def test_disabled_module_still_requires_mapping(
 
 
 @pytest.mark.usefixtures("enabled_gtnh")
-@pytest.mark.parametrize("section", ["rcon", "health_check"])
+@pytest.mark.parametrize("section", ["health_check"])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_module_environment_overrides_yaml_in_both_directions(
     config_file, monkeypatch, section, enabled
@@ -558,7 +555,7 @@ def test_module_environment_overrides_yaml_in_both_directions(
 
 
 @pytest.mark.usefixtures("enabled_gtnh")
-@pytest.mark.parametrize("section", ["rcon", "health_check"])
+@pytest.mark.parametrize("section", ["health_check"])
 def test_valid_environment_replaces_invalid_yaml_module_switch(
     config_file, monkeypatch, section
 ):
@@ -571,7 +568,7 @@ def test_valid_environment_replaces_invalid_yaml_module_switch(
 
 
 @pytest.mark.usefixtures("enabled_gtnh")
-@pytest.mark.parametrize("section", ["rcon", "health_check"])
+@pytest.mark.parametrize("section", ["health_check"])
 @pytest.mark.parametrize("value", ["", "0", "1", "yes", " true", "false "])
 def test_bad_environment_switch_is_rejected_even_when_yaml_disables_module(
     config_file, monkeypatch, section, value
@@ -586,7 +583,7 @@ def test_bad_environment_switch_is_rejected_even_when_yaml_disables_module(
 
 
 @pytest.mark.usefixtures("enabled_gtnh")
-@pytest.mark.parametrize("section", ["rcon", "health_check"])
+@pytest.mark.parametrize("section", ["health_check"])
 def test_disabled_module_ignores_unknown_fields_but_enabling_rejects_them(
     config_file, monkeypatch, section
 ):
@@ -600,60 +597,26 @@ def test_disabled_module_ignores_unknown_fields_but_enabling_rejects_them(
         config.load_config()
 
 
-@pytest.mark.usefixtures("enabled_gtnh")
-def test_disabling_rcon_skips_invalid_business_yaml_and_environment(
-    config_file, monkeypatch
-):
-    config_file.write_text(
-        json.dumps(
-            {
-                "app": DEFAULT_APP,
-                "gtnh": {
-                    "rcon": {
-                        "enabled": True,
-                        "host": None,
-                        "port": "invalid",
-                        "password": [],
-                        "timeout": False,
-                        "unknown": "ignored",
-                    }
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("GTNH_RCON_ENABLED", "false")
-    monkeypatch.setenv("GTNH_RCON_HOST", "")
-    monkeypatch.setenv("GTNH_RCON_PORT", "not an integer")
-    monkeypatch.setenv("GTNH_RCON_TIMEOUT", "not an integer")
-    assert config.load_config()["gtnh"]["rcon"] == {"enabled": False}
-
-
 def test_top_level_rcon_is_no_longer_valid(config_file, monkeypatch):
     config_file.write_text(
         json.dumps({"app": DEFAULT_APP, "rcon": {"enabled": False}}),
         encoding="utf-8",
     )
-    monkeypatch.setenv("RCON_ENABLED", "false")
     with pytest.raises(config.ConfigError):
         config.load_config()
 
 
-@pytest.mark.parametrize("invalid_environment", [False, True])
 @pytest.mark.usefixtures("enabled_gtnh")
-def test_enabling_rcon_restores_business_validation(
-    config_file, monkeypatch, invalid_environment
-):
-    settings = {"enabled": False}
-    if invalid_environment:
-        monkeypatch.setenv("GTNH_RCON_PORT", "not an integer")
-    else:
-        settings["port"] = "invalid"
+def test_nested_rcon_enabled_is_no_longer_valid(config_file):
     config_file.write_text(
-        json.dumps({"app": DEFAULT_APP, "gtnh": {"rcon": settings}}), encoding="utf-8"
+        json.dumps(
+            {
+                "app": DEFAULT_APP,
+                "gtnh": {"rcon": {"enabled": False}},
+            }
+        ),
+        encoding="utf-8",
     )
-    assert config.load_config()["gtnh"]["rcon"] == {"enabled": False}
-    monkeypatch.setenv("GTNH_RCON_ENABLED", "true")
     with pytest.raises(config.ConfigError):
         config.load_config()
 
@@ -662,7 +625,6 @@ def test_enabling_rcon_restores_business_validation(
 def test_disabled_modules_do_not_skip_global_validation(
     config_file, monkeypatch, problem
 ):
-    monkeypatch.setenv("GTNH_RCON_ENABLED", "false")
     monkeypatch.setenv("HEALTH_CHECK_ENABLED", "false")
     settings = {"app": dict(DEFAULT_APP)}
     if problem == "app":

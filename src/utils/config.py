@@ -10,7 +10,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
-from marshmallow import Schema, ValidationError, fields, validate, validates_schema
+from marshmallow import (
+    RAISE,
+    Schema,
+    ValidationError,
+    fields,
+    validate,
+    validates_schema,
+)
 
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "config.yaml"
 
@@ -302,7 +309,7 @@ class _BackupSchema(Schema):
     )
 
 
-class _RconSchema(_EnabledSchema):
+class _RconSchema(Schema):
     host = fields.String(load_default="127.0.0.1", validate=validate.Regexp(r"\A\S+\Z"))
     port = fields.Integer(
         load_default=25575, strict=True, validate=validate.Range(min=1, max=65535)
@@ -316,8 +323,7 @@ class _RconSchema(_EnabledSchema):
 class _GtnhSchema(_EnabledSchema):
     control = fields.Dict(required=True)
     backup = fields.Nested(_BackupSchema, required=True)
-    # 已在 _load_enabled 后按开关校验，停用时只保留 enabled。
-    rcon = fields.Dict(required=True)
+    rcon = fields.Nested(_RconSchema, required=True, unknown=RAISE)
 
 
 class _ConfigSchema(Schema):
@@ -457,17 +463,12 @@ def load_config():
     try:
         if "gtnh" in data:
             rcon = _mapping(data["gtnh"], "rcon", "gtnh.rcon")
-            if _load_enabled(rcon, "gtnh.rcon.enabled", "GTNH_RCON_ENABLED"):
-                rcon["enabled"] = True
-                _override(
-                    rcon,
-                    ("host", "port", "password", "timeout"),
-                    "GTNH_RCON",
-                    integers=("port", "timeout"),
-                )
-                data["gtnh"]["rcon"] = _RconSchema().load(rcon)
-            else:
-                data["gtnh"]["rcon"] = {"enabled": False}
+            _override(
+                rcon,
+                ("host", "port", "password", "timeout"),
+                "GTNH_RCON",
+                integers=("port", "timeout"),
+            )
             backup = _mapping(data["gtnh"], "backup", "gtnh.backup")
             _override(
                 backup,

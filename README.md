@@ -16,7 +16,7 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 
 健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。RCON 是 GTNH 模块内按请求连接游戏服的接口，可用于连接检测、玩家查询、白名单管理及触发 ServerUtilities 备份；GTNH 模块还负责服务启停、查询和删除备份、恢复及撤销。
 
-设置 `GTNH_ENABLED=false` 或 `HEALTH_CHECK_ENABLED=false` 可关闭对应业务模块。GTNH 启用后可用 `GTNH_RCON_ENABLED=false` 单独关闭 RCON，控制与备份接口继续工作。环境变量优先于文件；关闭模块后应用不导入、初始化或注册相关接口，接口返回 404，也不出现在 OpenAPI 中，业务配置不参与校验。GTNH 与健康检查都关闭时应用仍可启动，文档由独立的 `app.docs.enabled` 控制。开关格式与校验边界见 [配置说明](docs/configuration.md)。
+设置 `GTNH_ENABLED=false` 或 `HEALTH_CHECK_ENABLED=false` 可关闭对应业务模块。GTNH 启用时会注册 RCON、控制和备份接口，RCON 仅在调用时建立一次连接。环境变量优先于文件；关闭模块后应用不导入、初始化或注册相关接口，接口返回 404，也不出现在 OpenAPI 中，业务配置不参与校验。GTNH 与健康检查都关闭时应用仍可启动，文档由独立的 `app.docs.enabled` 控制。开关格式与校验边界见 [配置说明](docs/configuration.md)。
 
 ## 目录结构
 
@@ -207,7 +207,7 @@ stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出
 
 ## GTNH RCON
 
-RCON 代码位于 `gtnh_admin`，配置位于 `gtnh.rcon.enabled/host/port/password/timeout`，对应 `GTNH_RCON_ENABLED/HOST/PORT/PASSWORD/TIMEOUT`。关闭 `gtnh.enabled` 会同时移除 RCON、控制和备份接口；单独关闭 `gtnh.rcon.enabled` 只移除 RCON 接口。
+RCON 代码位于 `gtnh_admin`，配置位于 `gtnh.rcon.host/port/password/timeout`，对应 `GTNH_RCON_HOST/PORT/PASSWORD/TIMEOUT`。接口随 `gtnh.enabled` 注册，每次调用独立建立并关闭连接。
 
 | 方法与路径 | 用途 |
 | --- | --- |
@@ -223,7 +223,7 @@ RCON 代码位于 `gtnh_admin`，配置位于 `gtnh.rcon.enabled/host/port/passw
 
 白名单写操作仍通过 player_name 查询参数传名，改用 POST；GET/HEAD 返回 405，不执行命令。名字支持 1–16 位英文字母、数字、下划线。所有响应 no-store，不接受任意目标、凭据或命令。
 
-密码为空时接口仍注册，调用返回 1001/503；`gtnh.rcon.enabled=false` 才移除接口。info 的 elapsed_ms 是连接、认证及关闭总耗时，不是游戏性能指标。白名单列表不代表白名单限制是否开启。
+密码为空时接口仍注册，调用返回 1001/503。info 的 elapsed_ms 是连接、认证及关闭总耗时，不是游戏性能指标。白名单列表不代表白名单限制是否开启。
 
 | 业务码 | HTTP | 含义 |
 | --- | --- | --- |

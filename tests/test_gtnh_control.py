@@ -598,7 +598,7 @@ def test_parameters_are_rejected_and_docs_match_new_routes(engine):
 
 
 def test_runtime_initializes_even_with_modules_disabled(monkeypatch):
-    for name in ("GTNH_ENABLED", "GTNH_RCON_ENABLED", "HEALTH_CHECK_ENABLED"):
+    for name in ("GTNH_ENABLED", "HEALTH_CHECK_ENABLED"):
         monkeypatch.setenv(name, "false")
     app = create_app()
     assert runtime.RUNTIME_PATH.is_dir()
@@ -754,13 +754,6 @@ def test_tls_uses_explicit_certificate_paths_without_exposing_them(
     assert observed[0][1] == str(tmp_path / "ca.pem")
     assert observed[0][2] == (str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
     assert "cert.pem" not in response.text and "key.pem" not in response.text
-
-
-def test_rcon_can_be_disabled_while_control_is_enabled(engine, monkeypatch):
-    monkeypatch.setenv("GTNH_RCON_ENABLED", "false")
-    client = create_app().test_client()
-    assert client.get("/api/v1/gtnh/rcon/info").status_code == 404
-    assert client.get(BASE + "/info").json["data"]["healthy"]
 
 
 @pytest.mark.parametrize(

@@ -35,7 +35,7 @@ Gunicorn 和健康探针都通过同一个加载器读取 `APP_HOST`、`APP_PORT
 
 ## 模块与 RCON
 
-gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENABLED、HEALTH_CHECK_ENABLED；GTNH 内的 RCON 接口另由 gtnh.rcon.enabled / GTNH_RCON_ENABLED 控制。关闭健康模块时部署须加 --no-healthcheck。RCON 密码为空仅使其调用返回 1001/503，不影响 HTTP 启动。
+gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENABLED、HEALTH_CHECK_ENABLED；GTNH 内的 RCON 接口与控制和备份接口一起随 GTNH 注册。关闭健康模块时部署须加 --no-healthcheck。RCON 密码为空仅使其调用返回 1001/503，不影响 HTTP 启动。
 
 配置 GTNH_RCON_HOST、GTNH_RCON_PORT、GTNH_RCON_PASSWORD、GTNH_RCON_TIMEOUT，确认服务端已开启 RCON，在可信内网使用。隔离验收时：
 
