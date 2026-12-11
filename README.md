@@ -8,16 +8,15 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 
 | 模块 | 用途 | 当前能力 | 开关 |
 | --- | --- | --- | --- |
-| `gtnh_admin` | 管理 GTNH 服务端 | 按需启用 Docker 生命周期控制 | `gtnh.enabled`，默认开启 |
-| `rcon` | Minecraft RCON | 连接检测、玩家查询、白名单增删 | `rcon.enabled`，默认开启 |
+| `gtnh_admin` | 管理 GTNH 服务端 | Docker 生命周期控制、备份恢复、RCON 连接检测、玩家与白名单管理 | `gtnh.enabled`，默认开启 |
 | `health_check` | HTTP 健康检查 | `GET /api/v1/health` | `health_check.enabled`，默认开启 |
 | `utils` | 全项目共用工具 | 配置、请求 trace ID 与日志器 | 基础设施，无开关 |
 | `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 | 基础设施，无开关 |
 | `clients` | 第三方 API 客户端封装 | 预留模块 | 基础设施，无开关 |
 
-健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。独立 RCON 模块按请求连接配置的服务端；GTNH 模块负责服务启停、查询和删除备份、恢复及撤销。
+健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。RCON 是 GTNH 模块内按请求连接游戏服的接口，可用于连接检测、玩家查询、白名单管理及触发 ServerUtilities 备份；GTNH 模块还负责服务启停、查询和删除备份、恢复及撤销。
 
-设置 `GTNH_ENABLED=false`、`RCON_ENABLED=false` 或 `HEALTH_CHECK_ENABLED=false` 可关闭对应业务模块，环境变量优先于文件。关闭后应用不导入、初始化或注册该模块，接口返回 404，也不出现在 OpenAPI 中；该模块的业务配置和业务环境变量不参与校验。三个模块都关闭时应用仍可启动，文档由独立的 `app.docs.enabled` 控制。开关格式与校验边界见 [配置说明](docs/configuration.md)。
+设置 `GTNH_ENABLED=false` 或 `HEALTH_CHECK_ENABLED=false` 可关闭对应业务模块。GTNH 启用后可用 `GTNH_RCON_ENABLED=false` 单独关闭 RCON，控制与备份接口继续工作。环境变量优先于文件；关闭模块后应用不导入、初始化或注册相关接口，接口返回 404，也不出现在 OpenAPI 中，业务配置不参与校验。GTNH 与健康检查都关闭时应用仍可启动，文档由独立的 `app.docs.enabled` 控制。开关格式与校验边界见 [配置说明](docs/configuration.md)。
 
 ## 目录结构
 
@@ -40,18 +39,15 @@ redstinger/
 │   ├── gtnh_admin/
 │   │   ├── api/
 │   │   │   ├── control_api.py    # 生命周期动作接口
-│   │   │   └── backup_api.py     # 备份管理接口
+│   │   │   ├── backup_api.py     # 备份管理接口
+│   │   │   └── rcon_api.py       # GTNH RCON 接口
 │   │   ├── service/
 │   │   │   ├── control_service.py # GTNHControl 与 Docker 驱动
 │   │   │   ├── backup_service.py  # 备份索引、恢复与撤销
 │   │   │   ├── backup_files.py    # ZIP 检查和解压
+│   │   │   ├── rcon_service.py    # 固定 RCON 命令与结果解析
 │   │   │   └── maintenance.py     # 跨进程维护锁
-│   │   ├── schemas.py
-│   │   └── model.py
-│   ├── rcon/
-│   │   ├── api.py                # 独立 RCON 接口
-│   │   ├── service.py            # 固定命令与结果解析
-│   │   ├── schemas.py
+│   │   ├── schemas.py             # 控制、备份与 RCON Schema
 │   │   └── model.py
 │   ├── common/
 │   │   ├── http/
@@ -209,25 +205,25 @@ runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name
 
 stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出则由 Engine 终止进程，stop 成功返回后执行删除，保留挂载目录和卷。后端任务超时不会取消 Engine 已收到的请求，也不自动重试。世界与配置仍须通过 volumes 持久化，镜像入口应能处理停止信号并及时保存，详见 [部署说明](docs/deployment.md)。
 
-## 独立 Minecraft RCON
+## GTNH RCON
 
-模块位于 src/rcon，配置为 rcon.enabled、host、port、password、timeout，对应 RCON_ENABLED/HOST/PORT/PASSWORD/TIMEOUT。它独立于 GTNH，可用于兼容当前命令及英文回复格式的其他 Minecraft 服务端。
+RCON 代码位于 `gtnh_admin`，配置位于 `gtnh.rcon.enabled/host/port/password/timeout`，对应 `GTNH_RCON_ENABLED/HOST/PORT/PASSWORD/TIMEOUT`。关闭 `gtnh.enabled` 会同时移除 RCON、控制和备份接口；单独关闭 `gtnh.rcon.enabled` 只移除 RCON 接口。
 
 | 方法与路径 | 用途 |
 | --- | --- |
-| GET /api/v1/rcon/info | 返回 healthy、elapsed_ms（连接与认证耗时） |
-| GET /api/v1/rcon/list | 查询 online_count、max_players、players |
-| GET /api/v1/rcon/whitelist | 查询 count、players |
-| GET /api/v1/rcon/whitelist/list | 同上 |
-| POST /api/v1/rcon/whitelist/add?player_name=Steve | 添加白名单玩家 |
-| POST /api/v1/rcon/whitelist/remove?player_name=Steve | 移除白名单玩家 |
-| POST /api/v1/rcon/backup/start | 固定执行 `backup start`，无需参数 |
+| GET /api/v1/gtnh/rcon/info | 返回 healthy、elapsed_ms（连接与认证耗时） |
+| GET /api/v1/gtnh/rcon/list | 查询 online_count、max_players、players |
+| GET /api/v1/gtnh/rcon/whitelist | 查询 count、players |
+| GET /api/v1/gtnh/rcon/whitelist/list | 同上 |
+| POST /api/v1/gtnh/rcon/whitelist/add?player_name=Steve | 添加白名单玩家 |
+| POST /api/v1/gtnh/rcon/whitelist/remove?player_name=Steve | 移除白名单玩家 |
+| POST /api/v1/gtnh/rcon/backup/start | 固定执行 `backup start`，无需参数 |
 
 移除白名单采用幂等语义：玩家已不在名单或已被移除均返回 HTTP 200、业务码 0、whitelisted=false，message 为“玩家不在白名单中或已被移除”。data.response 保留服务端原始回复；权限不足、网络失败与未知回复仍返回错误，不自动重试。
 
 白名单写操作仍通过 player_name 查询参数传名，改用 POST；GET/HEAD 返回 405，不执行命令。名字支持 1–16 位英文字母、数字、下划线。所有响应 no-store，不接受任意目标、凭据或命令。
 
-密码为空时接口仍注册，调用返回 1001/503；rcon.enabled=false 才移除接口。info 的 elapsed_ms 是连接、认证及关闭总耗时，不是游戏性能指标。白名单列表不代表白名单限制是否开启。
+密码为空时接口仍注册，调用返回 1001/503；`gtnh.rcon.enabled=false` 才移除接口。info 的 elapsed_ms 是连接、认证及关闭总耗时，不是游戏性能指标。白名单列表不代表白名单限制是否开启。
 
 | 业务码 | HTTP | 含义 |
 | --- | --- | --- |
@@ -242,7 +238,7 @@ stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出
 
 HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace ID 仅在 X-Trace-ID 头中。HTTP 当前公开，后续统一鉴权。
 
-旧 /api/v1/gtnh/rcon/*、RCON status、/api/v1/gtnh/{start,stop,status,restart} 已移除。旧 gtnh.rcon_*、GTNH_RCON_* 与扁平 control 配置须按 [迁移说明](docs/configuration.md#旧配置迁移) 更新。存档 /save 和性能监控暂未实现。
+旧 /api/v1/rcon/* 已迁至 /api/v1/gtnh/rcon/* 并返回 404；RCON status、/api/v1/gtnh/{start,stop,status,restart} 已移除。顶层 rcon 配置、RCON_* 环境变量与扁平 control 配置须按 [迁移说明](docs/configuration.md#旧配置迁移) 更新。存档 /save 和性能监控暂未实现。
 
 
 ## GTNH 备份与恢复
@@ -251,7 +247,7 @@ GTNH 2.8.4 通过 ServerUtilities 创建备份。先设置 `gtnh.backup.server_d
 
 | 方法与路径 | 用法 |
 | --- | --- |
-| POST /api/v1/rcon/backup/start | 返回 202。新提交为 accepted=true，已有任务为 false，完成情况查列表 |
+| POST /api/v1/gtnh/rcon/backup/start | 返回 202。新提交为 accepted=true，已有任务为 false，完成情况查列表 |
 | GET /api/v1/gtnh/backup/list | 同步 backups/，返回 count、backups。按文件修改时间倒序，每项有 id、filename、created_at（UTC 修改时间）、size（字节）、status |
 | POST /api/v1/gtnh/backup/delete?backup_id=UUID | 永久删除指定的 ready ZIP，成功返回 200 |
 | POST /api/v1/gtnh/backup/restore?backup_id=UUID | 恢复 ready 备份，返回 202 和 operation_id |

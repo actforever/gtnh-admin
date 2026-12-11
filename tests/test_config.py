@@ -27,6 +27,12 @@ def disable_unrelated_gtnh(monkeypatch, config_file):
     monkeypatch.setenv("GTNH_ENABLED", "false")
 
 
+@pytest.fixture
+def enabled_gtnh(monkeypatch, disable_unrelated_gtnh):
+    monkeypatch.setenv("GTNH_ENABLED", "true")
+    monkeypatch.setenv("GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_IMAGE", "test")
+
+
 def write_config(path, **overrides):
     path.write_text(json.dumps({"app": {**DEFAULT_APP, **overrides}}), encoding="utf-8")
 
@@ -141,7 +147,7 @@ def test_local_entry_patches_before_imports_and_serves_configured_address(
         if name in {
             "flask",
             "flask_smorest",
-            "rcon.api",
+            "gtnh_admin.api.rcon_api",
             "gevent.pywsgi",
         }:
             assert events == ["patch"]
@@ -181,7 +187,6 @@ def test_environment_overrides_each_yaml_field(config_file, monkeypatch):
             "host": "0.0.0.0",
             "port": 9123,
         },
-        "rcon": DEFAULT_RCON,
         "gtnh": {"enabled": False},
         "health_check": {"enabled": True},
     }
@@ -192,7 +197,6 @@ def test_partial_environment_keeps_other_yaml_values(config_file, monkeypatch):
     monkeypatch.setenv("APP_PORT", "9123")
     assert config.load_config() == {
         "app": {**EXPECTED_APP, "name": "yaml app", "host": "127.0.0.2", "port": 9123},
-        "rcon": DEFAULT_RCON,
         "gtnh": {"enabled": False},
         "health_check": {"enabled": True},
     }
@@ -225,7 +229,6 @@ def test_valid_environment_replaces_invalid_yaml_field_values(config_file, monke
         monkeypatch.setenv(f"APP_{name.upper()}", str(value))
     assert config.load_config() == {
         "app": EXPECTED_APP,
-        "rcon": DEFAULT_RCON,
         "gtnh": {"enabled": False},
         "health_check": {"enabled": True},
     }
@@ -238,7 +241,6 @@ def test_environment_can_supply_missing_fields(config_file, monkeypatch, text):
         monkeypatch.setenv(f"APP_{name.upper()}", str(value))
     assert config.load_config() == {
         "app": EXPECTED_APP,
-        "rcon": DEFAULT_RCON,
         "gtnh": {"enabled": False},
         "health_check": {"enabled": True},
     }
@@ -256,30 +258,26 @@ def test_environment_is_reread_on_each_load(monkeypatch):
 def test_unknown_environment_names_do_not_enter_config(monkeypatch):
     monkeypatch.setenv("APP_PORRT", "9123")
     monkeypatch.setenv("APP_DEBUG", "true")
-    monkeypatch.setenv("RCON_PORRT", "25576")
+    monkeypatch.setenv("GTNH_RCON_PORRT", "25576")
     monkeypatch.setenv("GTNH_DEBUG", "true")
     assert config.load_config() == {
         "app": EXPECTED_APP,
-        "rcon": DEFAULT_RCON,
         "gtnh": {"enabled": False},
         "health_check": {"enabled": True},
     }
 
 
 @pytest.mark.parametrize("include_rcon", [False, True])
-def test_legacy_config_and_empty_rcon_use_defaults(config_file, include_rcon):
-    settings = {"app": DEFAULT_APP}
+@pytest.mark.usefixtures("enabled_gtnh")
+def test_nested_rcon_defaults(config_file, include_rcon):
+    settings = {"app": DEFAULT_APP, "gtnh": {}}
     if include_rcon:
-        settings["rcon"] = {}
+        settings["gtnh"]["rcon"] = {}
     config_file.write_text(json.dumps(settings), encoding="utf-8")
-    assert config.load_config() == {
-        "app": EXPECTED_APP,
-        "rcon": DEFAULT_RCON,
-        "gtnh": {"enabled": False},
-        "health_check": {"enabled": True},
-    }
+    assert config.load_config()["gtnh"]["rcon"] == DEFAULT_RCON
 
 
+@pytest.mark.usefixtures("enabled_gtnh")
 def test_rcon_yaml_fields_and_partial_environment(config_file, monkeypatch):
     settings = {
         "host": "gtnh.internal",
@@ -288,17 +286,18 @@ def test_rcon_yaml_fields_and_partial_environment(config_file, monkeypatch):
         "timeout": 8,
     }
     config_file.write_text(
-        json.dumps({"app": DEFAULT_APP, "rcon": settings}), encoding="utf-8"
+        json.dumps({"app": DEFAULT_APP, "gtnh": {"rcon": settings}}), encoding="utf-8"
     )
-    assert config.load_config()["rcon"] == {**DEFAULT_RCON, **settings}
-    monkeypatch.setenv("RCON_PORT", "25577")
-    assert config.load_config()["rcon"] == {
+    assert config.load_config()["gtnh"]["rcon"] == {**DEFAULT_RCON, **settings}
+    monkeypatch.setenv("GTNH_RCON_PORT", "25577")
+    assert config.load_config()["gtnh"]["rcon"] == {
         **DEFAULT_RCON,
         **settings,
         "port": 25577,
     }
 
 
+@pytest.mark.usefixtures("enabled_gtnh")
 def test_rcon_environment_overrides_invalid_yaml_fields(config_file, monkeypatch):
     invalid = {
         "host": None,
@@ -307,7 +306,7 @@ def test_rcon_environment_overrides_invalid_yaml_fields(config_file, monkeypatch
         "timeout": False,
     }
     config_file.write_text(
-        json.dumps({"app": DEFAULT_APP, "rcon": invalid}), encoding="utf-8"
+        json.dumps({"app": DEFAULT_APP, "gtnh": {"rcon": invalid}}), encoding="utf-8"
     )
     expected = {
         "host": "gtnh.internal",
@@ -316,40 +315,43 @@ def test_rcon_environment_overrides_invalid_yaml_fields(config_file, monkeypatch
         "timeout": 9,
     }
     for field, value in expected.items():
-        monkeypatch.setenv(f"RCON_{field.upper()}", str(value))
-    assert config.load_config()["rcon"] == {**DEFAULT_RCON, **expected}
+        monkeypatch.setenv(f"GTNH_RCON_{field.upper()}", str(value))
+    assert config.load_config()["gtnh"]["rcon"] == {**DEFAULT_RCON, **expected}
 
 
+@pytest.mark.usefixtures("enabled_gtnh")
 def test_rcon_environment_supplies_missing_section(config_file, monkeypatch):
     write_config(config_file)
-    monkeypatch.setenv("RCON_PASSWORD", "rcon-password")
-    assert config.load_config()["rcon"] == {
+    monkeypatch.setenv("GTNH_RCON_PASSWORD", "rcon-password")
+    assert config.load_config()["gtnh"]["rcon"] == {
         **DEFAULT_RCON,
         "password": "rcon-password",
     }
 
 
+@pytest.mark.usefixtures("enabled_gtnh")
 def test_empty_environment_password_overrides_yaml(config_file, monkeypatch):
     config_file.write_text(
         json.dumps(
             {
                 "app": DEFAULT_APP,
-                "rcon": {"password": "yaml-password"},
+                "gtnh": {"rcon": {"password": "yaml-password"}},
             }
         ),
         encoding="utf-8",
     )
-    monkeypatch.setenv("RCON_PASSWORD", "")
-    assert config.load_config()["rcon"] == DEFAULT_RCON
+    monkeypatch.setenv("GTNH_RCON_PASSWORD", "")
+    assert config.load_config()["gtnh"]["rcon"] == DEFAULT_RCON
 
 
 @pytest.mark.parametrize("value", [None, [], "invalid", True])
+@pytest.mark.usefixtures("enabled_gtnh")
 def test_rcon_requires_mapping_even_with_environment(config_file, monkeypatch, value):
     config_file.write_text(
-        json.dumps({"app": DEFAULT_APP, "rcon": value}), encoding="utf-8"
+        json.dumps({"app": DEFAULT_APP, "gtnh": {"rcon": value}}), encoding="utf-8"
     )
     for field, default in DEFAULT_RCON.items():
-        monkeypatch.setenv(f"RCON_{field.upper()}", str(default))
+        monkeypatch.setenv(f"GTNH_RCON_{field.upper()}", str(default))
     with pytest.raises(config.ConfigError):
         config.load_config()
 
@@ -375,9 +377,11 @@ def test_rcon_requires_mapping_even_with_environment(config_file, monkeypatch, v
         ("unknown", "unexpected"),
     ],
 )
+@pytest.mark.usefixtures("enabled_gtnh")
 def test_invalid_gtnh_yaml_fields_fail(config_file, field, value):
     config_file.write_text(
-        json.dumps({"app": DEFAULT_APP, "rcon": {field: value}}), encoding="utf-8"
+        json.dumps({"app": DEFAULT_APP, "gtnh": {"rcon": {field: value}}}),
+        encoding="utf-8",
     )
     with pytest.raises(config.ConfigError):
         config.load_config()
@@ -386,33 +390,35 @@ def test_invalid_gtnh_yaml_fields_fail(config_file, field, value):
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        ("RCON_HOST", ""),
-        ("RCON_HOST", "localhost\n"),
-        ("RCON_PORT", ""),
-        ("RCON_PORT", "invalid"),
-        ("RCON_PORT", "25575.5"),
-        ("RCON_PORT", "0"),
-        ("RCON_PORT", "65536"),
-        ("RCON_TIMEOUT", ""),
-        ("RCON_TIMEOUT", "true"),
-        ("RCON_TIMEOUT", "1.5"),
-        ("RCON_TIMEOUT", "0"),
-        ("RCON_TIMEOUT", "-1"),
+        ("GTNH_RCON_HOST", ""),
+        ("GTNH_RCON_HOST", "localhost\n"),
+        ("GTNH_RCON_PORT", ""),
+        ("GTNH_RCON_PORT", "invalid"),
+        ("GTNH_RCON_PORT", "25575.5"),
+        ("GTNH_RCON_PORT", "0"),
+        ("GTNH_RCON_PORT", "65536"),
+        ("GTNH_RCON_TIMEOUT", ""),
+        ("GTNH_RCON_TIMEOUT", "true"),
+        ("GTNH_RCON_TIMEOUT", "1.5"),
+        ("GTNH_RCON_TIMEOUT", "0"),
+        ("GTNH_RCON_TIMEOUT", "-1"),
     ],
 )
+@pytest.mark.usefixtures("enabled_gtnh")
 def test_invalid_gtnh_environment_does_not_fall_back(monkeypatch, name, value):
     monkeypatch.setenv(name, value)
     with pytest.raises(config.ConfigError):
         config.load_config()
 
 
+@pytest.mark.usefixtures("enabled_gtnh")
 def test_rcon_environment_is_reread_on_each_load(monkeypatch):
-    monkeypatch.setenv("RCON_PASSWORD", "first-password")
-    assert config.load_config()["rcon"]["password"] == "first-password"
-    monkeypatch.setenv("RCON_PASSWORD", "")
-    assert config.load_config()["rcon"]["password"] == ""
-    monkeypatch.delenv("RCON_PASSWORD")
-    assert config.load_config()["rcon"]["password"] == DEFAULT_RCON["password"]
+    monkeypatch.setenv("GTNH_RCON_PASSWORD", "first-password")
+    assert config.load_config()["gtnh"]["rcon"]["password"] == "first-password"
+    monkeypatch.setenv("GTNH_RCON_PASSWORD", "")
+    assert config.load_config()["gtnh"]["rcon"]["password"] == ""
+    monkeypatch.delenv("GTNH_RCON_PASSWORD")
+    assert config.load_config()["gtnh"]["rcon"]["password"] == DEFAULT_RCON["password"]
 
 
 @pytest.mark.parametrize("include_docs", [False, True])
@@ -485,96 +491,116 @@ def test_docs_environment_supplies_missing_section(config_file, monkeypatch):
     assert config.load_config()["app"]["docs"] == {"enabled": False}
 
 
+def module_document(section, value):
+    nested = {"gtnh": {"rcon": value}} if section == "rcon" else {section: value}
+    return json.dumps({"app": DEFAULT_APP, **nested})
+
+
+def module_settings(section):
+    settings = config.load_config()
+    return settings["gtnh"]["rcon"] if section == "rcon" else settings[section]
+
+
+def module_switch(section):
+    return "GTNH_RCON_ENABLED" if section == "rcon" else "HEALTH_CHECK_ENABLED"
+
+
+@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["rcon", "health_check"])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_modules_accept_yaml_boolean_switches(config_file, section, enabled):
     config_file.write_text(
-        json.dumps({"app": DEFAULT_APP, section: {"enabled": enabled}}),
+        module_document(section, {"enabled": enabled}),
         encoding="utf-8",
     )
-    settings = config.load_config()[section]
+    settings = module_settings(section)
     assert settings["enabled"] is enabled
     if not enabled:
         assert settings == {"enabled": False}
 
 
+@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["rcon", "health_check"])
 @pytest.mark.parametrize("value", [0, 1, "true", "false", None, [], {}])
 def test_module_switches_reject_non_boolean_yaml(config_file, section, value):
     config_file.write_text(
-        json.dumps({"app": DEFAULT_APP, section: {"enabled": value}}),
+        module_document(section, {"enabled": value}),
         encoding="utf-8",
     )
     with pytest.raises(config.ConfigError):
         config.load_config()
 
 
+@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["rcon", "health_check"])
 @pytest.mark.parametrize("value", [None, False, [], "invalid"])
 def test_disabled_module_still_requires_mapping(
     config_file, monkeypatch, section, value
 ):
-    config_file.write_text(
-        json.dumps({"app": DEFAULT_APP, section: value}), encoding="utf-8"
-    )
-    monkeypatch.setenv(f"{section.upper()}_ENABLED", "false")
+    config_file.write_text(module_document(section, value), encoding="utf-8")
+    monkeypatch.setenv(module_switch(section), "false")
     with pytest.raises(config.ConfigError):
         config.load_config()
 
 
+@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["rcon", "health_check"])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_module_environment_overrides_yaml_in_both_directions(
     config_file, monkeypatch, section, enabled
 ):
     config_file.write_text(
-        json.dumps({"app": DEFAULT_APP, section: {"enabled": not enabled}}),
+        module_document(section, {"enabled": not enabled}),
         encoding="utf-8",
     )
-    monkeypatch.setenv(f"{section.upper()}_ENABLED", "TrUe" if enabled else "FaLsE")
-    assert config.load_config()[section]["enabled"] is enabled
+    monkeypatch.setenv(module_switch(section), "TrUe" if enabled else "FaLsE")
+    assert module_settings(section)["enabled"] is enabled
 
 
+@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["rcon", "health_check"])
 def test_valid_environment_replaces_invalid_yaml_module_switch(
     config_file, monkeypatch, section
 ):
     config_file.write_text(
-        json.dumps({"app": DEFAULT_APP, section: {"enabled": "invalid"}}),
+        module_document(section, {"enabled": "invalid"}),
         encoding="utf-8",
     )
-    monkeypatch.setenv(f"{section.upper()}_ENABLED", "false")
-    assert config.load_config()[section] == {"enabled": False}
+    monkeypatch.setenv(module_switch(section), "false")
+    assert module_settings(section) == {"enabled": False}
 
 
+@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["rcon", "health_check"])
 @pytest.mark.parametrize("value", ["", "0", "1", "yes", " true", "false "])
 def test_bad_environment_switch_is_rejected_even_when_yaml_disables_module(
     config_file, monkeypatch, section, value
 ):
     config_file.write_text(
-        json.dumps({"app": DEFAULT_APP, section: {"enabled": False}}),
+        module_document(section, {"enabled": False}),
         encoding="utf-8",
     )
-    monkeypatch.setenv(f"{section.upper()}_ENABLED", value)
+    monkeypatch.setenv(module_switch(section), value)
     with pytest.raises(config.ConfigError):
         config.load_config()
 
 
+@pytest.mark.usefixtures("enabled_gtnh")
 @pytest.mark.parametrize("section", ["rcon", "health_check"])
 def test_disabled_module_ignores_unknown_fields_but_enabling_rejects_them(
     config_file, monkeypatch, section
 ):
     config_file.write_text(
-        json.dumps({"app": DEFAULT_APP, section: {"enabled": False, "unknown": "bad"}}),
+        module_document(section, {"enabled": False, "unknown": "bad"}),
         encoding="utf-8",
     )
-    assert config.load_config()[section] == {"enabled": False}
-    monkeypatch.setenv(f"{section.upper()}_ENABLED", "true")
+    assert module_settings(section) == {"enabled": False}
+    monkeypatch.setenv(module_switch(section), "true")
     with pytest.raises(config.ConfigError):
         config.load_config()
 
 
+@pytest.mark.usefixtures("enabled_gtnh")
 def test_disabling_rcon_skips_invalid_business_yaml_and_environment(
     config_file, monkeypatch
 ):
@@ -582,39 +608,52 @@ def test_disabling_rcon_skips_invalid_business_yaml_and_environment(
         json.dumps(
             {
                 "app": DEFAULT_APP,
-                "rcon": {
-                    "enabled": True,
-                    "host": None,
-                    "port": "invalid",
-                    "password": [],
-                    "timeout": False,
-                    "unknown": "ignored",
+                "gtnh": {
+                    "rcon": {
+                        "enabled": True,
+                        "host": None,
+                        "port": "invalid",
+                        "password": [],
+                        "timeout": False,
+                        "unknown": "ignored",
+                    }
                 },
             }
         ),
         encoding="utf-8",
     )
+    monkeypatch.setenv("GTNH_RCON_ENABLED", "false")
+    monkeypatch.setenv("GTNH_RCON_HOST", "")
+    monkeypatch.setenv("GTNH_RCON_PORT", "not an integer")
+    monkeypatch.setenv("GTNH_RCON_TIMEOUT", "not an integer")
+    assert config.load_config()["gtnh"]["rcon"] == {"enabled": False}
+
+
+def test_top_level_rcon_is_no_longer_valid(config_file, monkeypatch):
+    config_file.write_text(
+        json.dumps({"app": DEFAULT_APP, "rcon": {"enabled": False}}),
+        encoding="utf-8",
+    )
     monkeypatch.setenv("RCON_ENABLED", "false")
-    monkeypatch.setenv("RCON_HOST", "")
-    monkeypatch.setenv("RCON_PORT", "not an integer")
-    monkeypatch.setenv("RCON_TIMEOUT", "not an integer")
-    assert config.load_config()["rcon"] == {"enabled": False}
+    with pytest.raises(config.ConfigError):
+        config.load_config()
 
 
 @pytest.mark.parametrize("invalid_environment", [False, True])
+@pytest.mark.usefixtures("enabled_gtnh")
 def test_enabling_rcon_restores_business_validation(
     config_file, monkeypatch, invalid_environment
 ):
     settings = {"enabled": False}
     if invalid_environment:
-        monkeypatch.setenv("RCON_PORT", "not an integer")
+        monkeypatch.setenv("GTNH_RCON_PORT", "not an integer")
     else:
         settings["port"] = "invalid"
     config_file.write_text(
-        json.dumps({"app": DEFAULT_APP, "rcon": settings}), encoding="utf-8"
+        json.dumps({"app": DEFAULT_APP, "gtnh": {"rcon": settings}}), encoding="utf-8"
     )
-    assert config.load_config()["rcon"] == {"enabled": False}
-    monkeypatch.setenv("RCON_ENABLED", "true")
+    assert config.load_config()["gtnh"]["rcon"] == {"enabled": False}
+    monkeypatch.setenv("GTNH_RCON_ENABLED", "true")
     with pytest.raises(config.ConfigError):
         config.load_config()
 
@@ -623,7 +662,7 @@ def test_enabling_rcon_restores_business_validation(
 def test_disabled_modules_do_not_skip_global_validation(
     config_file, monkeypatch, problem
 ):
-    monkeypatch.setenv("RCON_ENABLED", "false")
+    monkeypatch.setenv("GTNH_RCON_ENABLED", "false")
     monkeypatch.setenv("HEALTH_CHECK_ENABLED", "false")
     settings = {"app": dict(DEFAULT_APP)}
     if problem == "app":

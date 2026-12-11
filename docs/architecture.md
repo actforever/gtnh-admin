@@ -2,7 +2,7 @@
 
 src/app.py 提供 Flask 应用工厂。Python 3.13 / uv，Flask-Smorest 与 Marshmallow 生成 OpenAPI。每个模块使用 api.py、service.py、model.py、schemas.py；GTNH 使用标准库 sqlite3 管理备份和恢复任务。common 提供统一 HTTP 响应与缓存占位，utils 提供配置、运行目录、trace 与日志。
 
-应用工厂先加载并校验配置、创建根 runtime，再分别检查 health_check.enabled、rcon.enabled、gtnh.enabled。关闭模块不导入、初始化或注册路由/hooks/OpenAPI，也不校验业务字段。GTNH 控制器及接口统一跟随 gtnh.enabled；其本地工作区为 runtime/gtnh，无更深的 gtnh_control 子目录。模块之间没有启用依赖。
+应用工厂先加载并校验配置、创建根 runtime，再检查 health_check.enabled 和 gtnh.enabled。GTNH 生命周期控制与备份跟随 gtnh.enabled，RCON 接口还跟随嵌套的 gtnh.rcon.enabled。关闭部分不导入、初始化或注册相关路由/hooks/OpenAPI，也不校验其业务字段。GTNH 本地工作区为 runtime/gtnh，无更深的 gtnh_control 子目录。
 
 本地入口先 gevent monkey patch 再导入 Flask 与网络库，使用 gevent.pywsgi.WSGIServer。另有 deploy/run_werkzeug.py 开发入口，同样先 patch，再以 threaded=True 运行 Werkzeug，关闭自动重载与调试器。生产与镜像共用 deploy/run_gunicorn.sh 和 deploy/gunicorn.conf.py，使用 Gunicorn gevent worker（2 个 worker、每个 64 个连接、preload_app=False）。业务函数保留同步写法，网络等待让出 greenlet；不混用 asyncio。
 
@@ -14,9 +14,9 @@ X-Trace-ID 只出现在请求/响应头和请求日志中，合法上游值原�
 
 接口为动作式路径，读 GET、写 POST。全部业务路径位于 /api/v1，健康检查为 /api/v1/health；Swagger UI 为 /docs，OpenAPI 为 /api/v1/openapi.json，app.docs.enabled 同时控制两者。HTTP 当前公开，后续统一增加鉴权。
 
-## 独立 RCON
+## GTNH RCON
 
-rcon/api.py 调用 rcon/service.py，使用独立 rcon 配置。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，白名单写操作通过 player_name 查询参数传名。POST backup/start 固定发送 backup start，识别手动提交和已有备份两种回复。原 /api/v1/gtnh/rcon/* 和 RCON status 均移除。
+gtnh_admin/api/rcon_api.py 调用 gtnh_admin/service/rcon_service.py，配置位于 gtnh.rcon。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/gtnh/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，白名单写操作通过 player_name 查询参数传名。POST backup/start 固定发送 ServerUtilities 的 backup start，识别手动提交和已有备份两种回复。
 
 info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 host/port）；elapsed_ms 是连接、认证及关闭总耗时，不是 ICMP ping 或游戏 tick 延迟。认证和网络失败沿用各自业务错误，不伪装成功。
 
@@ -24,11 +24,11 @@ info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 ho
 
 移除白名单以“目标成员不存在”为成功状态。已成功移除、旧版带目标名的 Could not remove ... from the whitelist、新版 Player is not whitelisted 均返回 200/0、whitelisted=false，并提示“玩家不在白名单中或已被移除”；保留原始回复，不增加查询或重试。目标名称不匹配或未知回复仍拒绝宣称成功，添加接口行为不变。
 
-rcon.timeout 限制整次连接、认证、命令操作；socket 超时使用同值。读取超时为 1004/504，写命令发出后的超时、断线或未知回复为 1007/502，须查名单或备份列表后再决定，不自动重试。所有响应 no-store；GET/HEAD 访问写路径返回 405，无副作用。
+gtnh.rcon.timeout 限制整次连接、认证、命令操作；socket 超时使用同值。读取超时为 1004/504，写命令发出后的超时、断线或未知回复为 1007/502，须查名单或备份列表后再决定，不自动重试。所有响应 no-store；GET/HEAD 访问写路径返回 405，无副作用。
 
 ## GTNH 生命周期
 
-gtnh_admin 将 api 与 service 拆为同名子包，当前包含生命周期控制（control_api.py/control_service.py）与资源文件备份恢复（backup_api.py/backup_service.py）；GTNHControl 提供 start、stop、restart、status、info。DockerGTNHControl 的 start/stop/restart 分别编排自己的预检查、后台任务和返回值，API 直接调用对应方法；连接、镜像校验、底层停止删除和错误处理共用。应用工厂构造控制器时显式传入 engine_timeout 和 control_timeout，查询使用前者，后台启停使用后者；_client 接收明确的 timeout，不再根据 write 选择。每个后台任务使用独立 SDK 会话和一次总超时，restart 的停止与重建在同一个任务内完成。Docker 启动配置通过受限字段白名单校验；cpus/restart 转为 SDK 参数，其他常用字段按配置传递，labels 不附加归属标签。
+gtnh_admin 将 api 与 service 拆为同名子包，包含生命周期控制（control_api.py/control_service.py）、资源文件备份恢复（backup_api.py/backup_service.py）和 RCON（rcon_api.py/rcon_service.py）；GTNHControl 提供 start、stop、restart、status、info。DockerGTNHControl 的 start/stop/restart 分别编排自己的预检查、后台任务和返回值，API 直接调用对应方法；连接、镜像校验、底层停止删除和错误处理共用。应用工厂构造控制器时显式传入 engine_timeout 和 control_timeout，查询使用前者，后台启停使用后者；_client 接收明确的 timeout，不再根据 write 选择。每个后台任务使用独立 SDK 会话和一次总超时，restart 的停止与重建在同一个任务内完成。Docker 启动配置通过受限字段白名单校验；cpus/restart 转为 SDK 参数，其他常用字段按配置传递，labels 不附加归属标签。
 
 容器按准确名称识别。有效配置 container_name 优先，否则读取 runtime/gtnh/container_name；首次生成 UUID 名称，在 container_name.lock 内通过临时文件、fsync、原子替换持久化，保证多个 worker 共用同一名称。名称锁只用于首次生成，已有文件直接读取；无效文件不自动重置。配置名称不覆盖备用名称文件，取消配置后可复用原生成名称。
 

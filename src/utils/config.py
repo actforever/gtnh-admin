@@ -302,11 +302,6 @@ class _BackupSchema(Schema):
     )
 
 
-class _GtnhSchema(_EnabledSchema):
-    control = fields.Dict(required=True)
-    backup = fields.Nested(_BackupSchema, required=True)
-
-
 class _RconSchema(_EnabledSchema):
     host = fields.String(load_default="127.0.0.1", validate=validate.Regexp(r"\A\S+\Z"))
     port = fields.Integer(
@@ -318,10 +313,16 @@ class _RconSchema(_EnabledSchema):
     )
 
 
+class _GtnhSchema(_EnabledSchema):
+    control = fields.Dict(required=True)
+    backup = fields.Nested(_BackupSchema, required=True)
+    # 已在 _load_enabled 后按开关校验，停用时只保留 enabled。
+    rcon = fields.Dict(required=True)
+
+
 class _ConfigSchema(Schema):
     app = fields.Nested(_AppSchema, required=True)
     gtnh = fields.Nested(_GtnhSchema, required=True)
-    rcon = fields.Nested(_RconSchema, required=True)
     health_check = fields.Nested(_EnabledSchema, required=True)
 
 
@@ -439,7 +440,7 @@ def load_config():
     if not isinstance(data, dict):
         raise ConfigError("config.yaml 顶层必须为映射")
     disabled = {}
-    for section in ("app", "gtnh", "rcon", "health_check"):
+    for section in ("app", "gtnh", "health_check"):
         settings = _mapping(data, section, section)
         if section != "app":
             settings["enabled"] = _load_enabled(
@@ -451,17 +452,22 @@ def load_config():
                 continue
         if section == "app":
             _override(settings, ("name", "host", "port"), "APP", integers=("port",))
-        elif section == "rcon":
-            _override(
-                settings,
-                ("host", "port", "password", "timeout"),
-                "RCON",
-                integers=("port", "timeout"),
-            )
     docs = _mapping(data["app"], "docs", "app.docs")
     docs["enabled"] = _load_enabled(docs, "app.docs", "APP_DOCS_ENABLED")
     try:
         if "gtnh" in data:
+            rcon = _mapping(data["gtnh"], "rcon", "gtnh.rcon")
+            if _load_enabled(rcon, "gtnh.rcon.enabled", "GTNH_RCON_ENABLED"):
+                rcon["enabled"] = True
+                _override(
+                    rcon,
+                    ("host", "port", "password", "timeout"),
+                    "GTNH_RCON",
+                    integers=("port", "timeout"),
+                )
+                data["gtnh"]["rcon"] = _RconSchema().load(rcon)
+            else:
+                data["gtnh"]["rcon"] = {"enabled": False}
             backup = _mapping(data["gtnh"], "backup", "gtnh.backup")
             _override(
                 backup,

@@ -19,8 +19,7 @@ from common.http.api_response import (
     ok,
 )
 from common.http.schemas import TRACE_ID_HEADERS, TRACE_PARAMETERS, ApiResponseSchema
-from rcon import service as rcon_service
-from rcon.schemas import (
+from gtnh_admin.schemas import (
     BackupStartResponseSchema,
     OnlinePlayersResponseSchema,
     PlayerNameQuerySchema,
@@ -28,8 +27,9 @@ from rcon.schemas import (
     WhitelistChangeResponseSchema,
     WhitelistResponseSchema,
 )
+from gtnh_admin.service import rcon_service
 
-bp = Blueprint("rcon", __name__, description="Minecraft RCON 命令")
+bp = Blueprint("gtnh_rcon", __name__, description="GTNH RCON 命令")
 _ERROR_RESPONSES = {
     rcon_service.RconNotConfiguredError: (
         CODE_RCON_NOT_CONFIGURED,
@@ -83,7 +83,7 @@ def handle_rcon_error(ex):
 @bp.after_app_request
 def disable_rcon_cache(response):
     # 包含路由匹配阶段的 405，统一禁用接口缓存。
-    if request.path.startswith("/api/v1/rcon/"):
+    if request.path.startswith("/api/v1/gtnh/rcon/"):
         response.cache_control.no_store = True
     return response
 
@@ -122,7 +122,7 @@ def backup_start():
     """请求手动备份，已有任务时 accepted=false。完成情况请查询备份列表。"""
     if request.args or request.stream.read(1):
         return fail("接口不接受参数或请求体")
-    data = rcon_service.start_backup(current_app.config["RCON"])
+    data = rcon_service.start_backup(current_app.config["GTNH"]["rcon"])
     message = "已提交备份操作" if data["accepted"] else "正在备份"
     return ok(data, message=message), HTTPStatus.ACCEPTED
 
@@ -131,7 +131,7 @@ def backup_start():
 @_rcon_response(OnlinePlayersResponseSchema)
 def online_players():
     """执行 list，查询当前在线玩家。"""
-    return ok(rcon_service.get_online_players(current_app.config["RCON"]))
+    return ok(rcon_service.get_online_players(current_app.config["GTNH"]["rcon"]))
 
 
 @bp.route("/rcon/info", methods=["GET"], parameters=TRACE_PARAMETERS)
@@ -141,7 +141,7 @@ def rcon_info():
 
     仅检测本次连接并在结束后关闭，不执行游戏命令，不代表服务端进程状态。
     """
-    return ok(rcon_service.get_rcon_info(current_app.config["RCON"]))
+    return ok(rcon_service.get_rcon_info(current_app.config["GTNH"]["rcon"]))
 
 
 @bp.route("/rcon/whitelist", methods=["GET"], parameters=TRACE_PARAMETERS)
@@ -152,7 +152,7 @@ def whitelist_list():
 
     两个查询地址等价，返回名单不表示服务端已启用白名单限制。
     """
-    return ok(rcon_service.get_whitelist(current_app.config["RCON"]))
+    return ok(rcon_service.get_whitelist(current_app.config["GTNH"]["rcon"]))
 
 
 @bp.route("/rcon/whitelist/add", methods=["POST"], parameters=TRACE_PARAMETERS)
@@ -165,7 +165,7 @@ def whitelist_add(arguments):
     """
     return ok(
         rcon_service.add_whitelist_player(
-            current_app.config["RCON"], arguments["player_name"]
+            current_app.config["GTNH"]["rcon"], arguments["player_name"]
         )
     )
 
@@ -181,7 +181,7 @@ def whitelist_remove(arguments):
     """
     return ok(
         rcon_service.remove_whitelist_player(
-            current_app.config["RCON"], arguments["player_name"]
+            current_app.config["GTNH"]["rcon"], arguments["player_name"]
         ),
         message="玩家不在白名单中或已被移除",
     )

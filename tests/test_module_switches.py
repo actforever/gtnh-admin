@@ -11,7 +11,7 @@ import pytest
 from app import create_app
 
 APP_SETTINGS = {"name": "module-test", "host": "127.0.0.1", "port": 8000}
-RCON_PATH = "/api/v1/rcon/list"
+RCON_PATH = "/api/v1/gtnh/rcon/list"
 HEALTH_PATH = "/api/v1/health"
 
 
@@ -24,13 +24,16 @@ def isolated_module_environment(monkeypatch, config_file):
     monkeypatch.setenv("LOG_LEVEL", "ERROR")
 
 
-def write_config(path, *, rcon=True, health=True, docs=True):
+def write_config(path, *, gtnh=True, rcon=True, health=True, docs=True):
     path.write_text(
         json.dumps(
             {
                 "app": {**APP_SETTINGS, "docs": {"enabled": docs}},
-                "rcon": {"enabled": rcon, "password": ""},
-                "gtnh": {"enabled": False, "control": "ignored while disabled"},
+                "gtnh": {
+                    "enabled": gtnh,
+                    "rcon": {"enabled": rcon},
+                    "control": {"driver": {"config": {"container": {"image": "test"}}}},
+                },
                 "health_check": {"enabled": health},
             }
         ),
@@ -41,7 +44,7 @@ def write_config(path, *, rcon=True, health=True, docs=True):
 @pytest.mark.parametrize(
     ("environment_name", "disabled_path", "other_path", "other_status"),
     [
-        ("RCON_ENABLED", RCON_PATH, HEALTH_PATH, 200),
+        ("GTNH_RCON_ENABLED", RCON_PATH, HEALTH_PATH, 200),
         ("HEALTH_CHECK_ENABLED", HEALTH_PATH, RCON_PATH, 503),
     ],
 )
@@ -60,10 +63,10 @@ def test_environment_disables_only_requested_module(
     paths = client.get("/api/v1/openapi.json").json["paths"]
     assert disabled_path not in paths
     assert other_path in paths
-    if environment_name == "RCON_ENABLED":
-        assert not any(path.startswith("/api/v1/rcon/") for path in paths)
-        assert "RCON" not in application.config
-        assert "rcon" not in application.blueprints
+    if environment_name == "GTNH_RCON_ENABLED":
+        assert not any(path.startswith("/api/v1/gtnh/rcon/") for path in paths)
+        assert application.config["GTNH"]["rcon"] == {"enabled": False}
+        assert "gtnh_rcon" not in application.blueprints
         assert "Cache-Control" not in response.headers
     else:
         assert "health_check" not in application.blueprints
@@ -71,7 +74,7 @@ def test_environment_disables_only_requested_module(
 
 def test_environment_can_reenable_modules_disabled_in_file(config_file, monkeypatch):
     write_config(config_file, rcon=False, health=False)
-    monkeypatch.setenv("RCON_ENABLED", "TRUE")
+    monkeypatch.setenv("GTNH_RCON_ENABLED", "TRUE")
     monkeypatch.setenv("HEALTH_CHECK_ENABLED", "True")
     client = create_app().test_client()
     assert client.get(HEALTH_PATH).status_code == 200
@@ -82,11 +85,11 @@ def test_environment_can_reenable_modules_disabled_in_file(config_file, monkeypa
 
 @pytest.mark.parametrize("docs", [False, True])
 def test_all_business_modules_can_be_disabled_independently_of_docs(config_file, docs):
-    write_config(config_file, rcon=False, health=False, docs=docs)
+    write_config(config_file, gtnh=False, rcon=False, health=False, docs=docs)
     application = create_app()
     client = application.test_client()
-    assert "RCON" not in application.config
-    assert "rcon" not in application.blueprints
+    assert "GTNH" not in application.config
+    assert "gtnh_rcon" not in application.blueprints
     assert "health_check" not in application.blueprints
     for path in (HEALTH_PATH, RCON_PATH):
         assert client.get(path).status_code == 404
@@ -132,12 +135,11 @@ import sys
 from pathlib import Path
 
 disabled = json.loads(sys.argv[2])
-prefixes = [
-    "docker",
-    "gtnh_admin",
-]
+prefixes = ["docker", "gtnh_admin"] if "gtnh" in disabled else []
 if "rcon" in disabled:
-    prefixes.extend(("rcon", "mctools"))
+    prefixes.extend(
+        ("gtnh_admin.api.rcon_api", "gtnh_admin.service.rcon_service", "mctools")
+    )
 if "health_check" in disabled:
     prefixes.append("health_check")
 attempted_imports = []
@@ -164,25 +166,27 @@ spec = client.get("/api/v1/openapi.json")
 assert spec.status_code == 200
 paths = spec.json["paths"]
 if "rcon" in disabled:
-    assert "RCON" not in application.config
-    assert "rcon" not in application.blueprints
-    assert not any(path.startswith("/api/v1/rcon/") for path in paths)
-    response = client.get("/api/v1/rcon/list", headers={"X-Trace-ID": "disabled"})
+    if "gtnh" not in disabled:
+        assert application.config["GTNH"]["rcon"] == {"enabled": False}
+    assert "gtnh_rcon" not in application.blueprints
+    assert not any(path.startswith("/api/v1/gtnh/rcon/") for path in paths)
+    response = client.get("/api/v1/gtnh/rcon/list", headers={"X-Trace-ID": "disabled"})
     assert response.status_code == 404
     assert response.headers["X-Trace-ID"] == "disabled"
     assert "Cache-Control" not in response.headers
 else:
-    assert "/api/v1/rcon/list" in paths
+    assert "/api/v1/gtnh/rcon/list" in paths
 if "health_check" in disabled:
     assert "health_check" not in application.blueprints
     assert "/api/v1/health" not in paths
     assert client.get("/api/v1/health").status_code == 404
 else:
     assert client.get("/api/v1/health").status_code == 200
-if len(disabled) == 2:
+if "gtnh" in disabled and "health_check" in disabled:
     assert paths == {}
-assert "gtnh_control" not in application.extensions
-assert not (runtime.RUNTIME_PATH / "gtnh").exists()
+if "gtnh" in disabled:
+    assert "gtnh_control" not in application.extensions
+    assert not (runtime.RUNTIME_PATH / "gtnh").exists()
 assert attempted_imports == []
 assert not any(
     name == prefix or name.startswith(prefix + ".")
@@ -193,13 +197,16 @@ print(json.dumps({"disabled": disabled, "import_attempts": attempted_imports}))
 
 
 @pytest.mark.parametrize(
-    "disabled", [["rcon"], ["health_check"], ["rcon", "health_check"]]
+    "disabled", [["rcon"], ["health_check"], ["gtnh", "rcon", "health_check"]]
 )
 def test_disabled_modules_are_not_imported_in_a_fresh_process(tmp_path, disabled):
     project_root = Path(__file__).resolve().parents[1]
     path = tmp_path / "module-config.yaml"
     write_config(
-        path, rcon="rcon" not in disabled, health="health_check" not in disabled
+        path,
+        gtnh="gtnh" not in disabled,
+        rcon="rcon" not in disabled,
+        health="health_check" not in disabled,
     )
     environment = {
         name: value
@@ -215,9 +222,11 @@ def test_disabled_modules_are_not_imported_in_a_fresh_process(tmp_path, disabled
     )
     if "rcon" in disabled:
         document = json.loads(path.read_text(encoding="utf-8"))
-        document["rcon"].update(host=None, port=[], password=False, timeout="invalid")
+        document["gtnh"]["rcon"].update(
+            host=None, port=[], password=False, timeout="invalid"
+        )
         path.write_text(json.dumps(document), encoding="utf-8")
-        environment.update(RCON_PORT="invalid", RCON_TIMEOUT="invalid")
+        environment.update(GTNH_RCON_PORT="invalid", GTNH_RCON_TIMEOUT="invalid")
     result = subprocess.run(
         [sys.executable, "-B", "-c", _IMPORT_PROBE, str(path), json.dumps(disabled)],
         cwd=project_root,

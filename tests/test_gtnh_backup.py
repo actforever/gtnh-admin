@@ -54,7 +54,7 @@ def site(monkeypatch, tmp_path):
     path = folder / NAME
     archive(path)
     monkeypatch.setenv("GTNH_BACKUP_SERVER_DIR", str(server))
-    monkeypatch.setenv("RCON_ENABLED", "false")
+    monkeypatch.setenv("GTNH_RCON_ENABLED", "false")
     app = create_app()
     app.testing = True
     backup = app.extensions["gtnh_backup"]
@@ -118,7 +118,7 @@ def test_configuration_defaults_overrides_and_switch(
     assert client.get(BASE + "/list").status_code == 404
     spec = client.get("/api/v1/openapi.json").json["paths"]
     assert not any(p.startswith(BASE) for p in spec)
-    assert "202" in spec["/api/v1/rcon/backup/start"]["post"]["responses"]
+    assert "/api/v1/gtnh/rcon/backup/start" not in spec
 
 
 def test_list_and_delete_with_persistent_ids(site):

@@ -57,17 +57,17 @@ def create_app() -> Flask:
         from health_check.api import bp as health_check_bp
 
         api.register_blueprint(health_check_bp, url_prefix="/api/v1")
-    if config["rcon"]["enabled"]:
-        from rcon.api import bp as rcon_bp
-
-        app.config["RCON"] = config["rcon"]
-        api.register_blueprint(rcon_bp, url_prefix="/api/v1")
     if config["gtnh"]["enabled"]:
         app.config["GTNH"] = config["gtnh"]
         from gtnh_admin.api.backup_api import bp as backup_bp
         from gtnh_admin.api.control_api import bp as control_bp
         from gtnh_admin.service.backup_service import GTNHBackupService
         from gtnh_admin.service.control_service import DockerGTNHControl
+
+        if config["gtnh"]["rcon"]["enabled"]:
+            from gtnh_admin.api.rcon_api import bp as rcon_bp
+
+            api.register_blueprint(rcon_bp, url_prefix="/api/v1/gtnh")
 
         control = config["gtnh"]["control"]
         app.extensions["gtnh_control"] = DockerGTNHControl(

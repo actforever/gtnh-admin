@@ -35,16 +35,16 @@ Gunicorn 和健康探针都通过同一个加载器读取 `APP_HOST`、`APP_PORT
 
 ## 模块与 RCON
 
-gtnh.enabled、rcon.enabled、health_check.enabled 独立控制模块，对应 GTNH_ENABLED、RCON_ENABLED、HEALTH_CHECK_ENABLED。关闭健康模块时部署须加 --no-healthcheck。RCON 密码为空仅使其调用返回 1001/503，不影响 HTTP 启动。
+gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENABLED、HEALTH_CHECK_ENABLED；GTNH 内的 RCON 接口另由 gtnh.rcon.enabled / GTNH_RCON_ENABLED 控制。关闭健康模块时部署须加 --no-healthcheck。RCON 密码为空仅使其调用返回 1001/503，不影响 HTTP 启动。
 
-配置 RCON_HOST、RCON_PORT、RCON_PASSWORD、RCON_TIMEOUT，确认服务端已开启 RCON，在可信内网使用。隔离验收时：
+配置 GTNH_RCON_HOST、GTNH_RCON_PORT、GTNH_RCON_PASSWORD、GTNH_RCON_TIMEOUT，确认服务端已开启 RCON，在可信内网使用。隔离验收时：
 
-1. GET /api/v1/rcon/info 检查目标、认证和总连接耗时。
-2. GET /api/v1/rcon/list 与实际在线玩家比较；GET /api/v1/rcon/whitelist 与实际白名单比较。
-3. POST /api/v1/rcon/whitelist/add?player_name=RconTestPlayer，查询确认后，再 POST remove 并查询确认。
+1. GET /api/v1/gtnh/rcon/info 检查目标、认证和总连接耗时。
+2. GET /api/v1/gtnh/rcon/list 与实际在线玩家比较；GET /api/v1/gtnh/rcon/whitelist 与实际白名单比较。
+3. POST /api/v1/gtnh/rcon/whitelist/add?player_name=RconTestPlayer，查询确认后，再 POST remove 并查询确认。
 4. GET/HEAD 访问写路径应为 405 且无副作用。结果未知（1007/502）先查名单，不能自动重试。
 
-旧 /api/v1/gtnh/rcon/* 和 RCON status 已移除，名字允许 1–16 位英文字母、数字或下划线。POST /api/v1/rcon/backup/start 仅触发手动备份。当前未实现存档 /save 和性能监控。
+旧 /api/v1/rcon/* 和 RCON status 已移除，名字允许 1–16 位英文字母、数字或下划线。POST /api/v1/gtnh/rcon/backup/start 仅触发手动备份。当前未实现存档 /save 和性能监控。
 
 ## Gunicorn/gevent 并发验收
 

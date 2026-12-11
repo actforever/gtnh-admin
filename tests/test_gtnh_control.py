@@ -598,7 +598,7 @@ def test_parameters_are_rejected_and_docs_match_new_routes(engine):
 
 
 def test_runtime_initializes_even_with_modules_disabled(monkeypatch):
-    for name in ("GTNH_ENABLED", "RCON_ENABLED", "HEALTH_CHECK_ENABLED"):
+    for name in ("GTNH_ENABLED", "GTNH_RCON_ENABLED", "HEALTH_CHECK_ENABLED"):
         monkeypatch.setenv(name, "false")
     app = create_app()
     assert runtime.RUNTIME_PATH.is_dir()
@@ -608,12 +608,13 @@ def test_runtime_initializes_even_with_modules_disabled(monkeypatch):
 
 def test_disabling_gtnh_skips_driver_validation_and_initialization(monkeypatch):
     monkeypatch.setenv("GTNH_CONTROL_TIMEOUT", "invalid")
+    monkeypatch.setenv("GTNH_RCON_PORT", "invalid")
     monkeypatch.setenv("GTNH_ENABLED", "false")
     app = create_app()
     assert "gtnh_control" not in app.extensions
     assert not (runtime.RUNTIME_PATH / "gtnh").exists()
     client = app.test_client()
-    assert client.get("/api/v1/rcon/list").status_code == 503
+    assert client.get("/api/v1/gtnh/rcon/list").status_code == 404
     paths = client.get("/api/v1/openapi.json").json["paths"]
     for action in ("status", "info", "start", "stop", "restart"):
         method = "GET" if action in ("status", "info") else "POST"
@@ -756,9 +757,9 @@ def test_tls_uses_explicit_certificate_paths_without_exposing_them(
 
 
 def test_rcon_can_be_disabled_while_control_is_enabled(engine, monkeypatch):
-    monkeypatch.setenv("RCON_ENABLED", "false")
+    monkeypatch.setenv("GTNH_RCON_ENABLED", "false")
     client = create_app().test_client()
-    assert client.get("/api/v1/rcon/info").status_code == 404
+    assert client.get("/api/v1/gtnh/rcon/info").status_code == 404
     assert client.get(BASE + "/info").json["data"]["healthy"]
 
 

@@ -29,12 +29,12 @@ from utils import config
 mode, config_path, server_kind = sys.argv[1:]
 expected_command = "whitelist add Steve" if mode == "write_timeout" else "list"
 request_path = (
-    "/api/v1/rcon/whitelist/add?player_name=Steve"
-    if mode == "write_timeout" else "/api/v1/rcon/list"
+    "/api/v1/gtnh/rcon/whitelist/add?player_name=Steve"
+    if mode == "write_timeout" else "/api/v1/gtnh/rcon/list"
 )
 if mode == "backup":
     expected_command = "backup start"
-    request_path = "/api/v1/rcon/backup/start"
+    request_path = "/api/v1/gtnh/rcon/backup/start"
 command_received = Event()
 release_reply = Event()
 connection_closed = AsyncResult()
@@ -112,13 +112,14 @@ rcon_server.start()
 Path(config_path).write_text(
     json.dumps({
         "app": {"name": "gevent-test", "host": "127.0.0.1", "port": 8000},
-        "gtnh": {"enabled": False},
-        "rcon": {
+        "gtnh": {
+            "control": {"driver": {"config": {"container": {"image": "test"}}}},
+            "rcon": {
             "host": "127.0.0.1",
             "port": rcon_server.server_port,
             "password": "test-rcon-password",
             "timeout": 5,
-        },
+        }},
     }),
     encoding="utf-8",
 )
@@ -130,7 +131,7 @@ from app import create_app
 application = create_app()
 if mode != "success":
     # 公开配置仍是整数；测试用短截止时间减少等待。
-    application.config["RCON"]["timeout"] = 2.0
+    application.config["GTNH"]["rcon"]["timeout"] = 2.0
 if server_kind == "werkzeug":
     from werkzeug.serving import make_server
 

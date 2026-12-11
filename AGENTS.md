@@ -4,15 +4,15 @@
 
 - redstinger 是独立 HTTP 后端，采用 Python 3.13、uv、Flask、Flask-Smorest、Marshmallow，使用 Gunicorn/gevent 的 greenlet 协作处理阻塞网络 I/O，不引入 asyncio。
 - 新功能按需增加到 `src/` 下的独立模块。MCP 和 AstrBot 协议适配属于其他项目。
-- 已实现健康检查、共享响应工具及独立 `rcon` 模块的 RCON 连接检测、在线玩家查询、白名单查询和增删；通用 `clients`、Redis 缓存仍为占位，GTNH 已支持 Docker 生命周期控制、备份管理和可撤销的存档恢复。手动 /save 和性能监控尚未实现。
+- 已实现健康检查、共享响应工具及 GTNH 模块内的 RCON 连接检测、在线玩家查询、白名单查询和增删；通用 `clients`、Redis 缓存仍为占位，GTNH 已支持 Docker 生命周期控制、备份管理和可撤销的存档恢复。手动 /save 和性能监控尚未实现。
 - 不引入未使用的数据库、Redis 依赖或业务抽象。架构、命令、配置改变时同步更新 README、本文及相关文档。
 
 ## 模块与 MVC
 
 - 每个业务模块有独立目录，包含 `api.py`、`service.py`、`model.py`、`schemas.py`。规模增大时可将各层拆成同名包。
-- 每个业务模块使用 `<对应配置节>.enabled`，缺省为 `true`；当前为 `rcon.enabled`、`gtnh.enabled`、`health_check.enabled`，环境变量分别为 `RCON_ENABLED`、`GTNH_ENABLED`、`HEALTH_CHECK_ENABLED`。必须先判断开关，再导入和初始化模块、注册路由/hooks/OpenAPI，不在应用顶层预先导入停用模块。
+- 每个业务模块使用 `<对应配置节>.enabled`，缺省为 `true`；当前为 `gtnh.enabled`、`health_check.enabled`。GTNH 内的 RCON 子接口使用 `gtnh.rcon.enabled`，对应 `GTNH_RCON_ENABLED`。必须先判断开关，再导入和初始化模块、注册路由/hooks/OpenAPI，不在应用顶层预先导入停用模块。
 - 停用模块只保留 `{"enabled": false}` 配置，跳过业务字段与业务环境变量校验，包括无效值和未知业务字段；仍校验 YAML 语法、全局 app、根未知字段、模块映射结构及 enabled 本身。先覆盖环境变量再校验 enabled，合法环境值可替换文件中的错误开关值。
-- YAML 开关须为布尔值；对应环境变量只接受大小写不敏感的 `true`/`false`，拒绝空值、额外空白和 `1`/`0`。三个业务模块均关闭也能启动；`common`、`utils`、`clients` 不设开关，`app.docs.enabled` 保持独立。
+- YAML 开关须为布尔值；对应环境变量只接受大小写不敏感的 `true`/`false`，拒绝空值、额外空白和 `1`/`0`。GTNH 与健康检查都关闭也能启动；`common`、`utils`、`clients` 不设开关，`app.docs.enabled` 保持独立。
 - `api` 是 Controller 层：使用 Flask-Smorest 的 Blueprint 声明端点，调用 Service，集中捕获该次调用实际可能抛出的业务异常，并按异常类型映射到统一响应和合适的 HTTP 状态码。不要吞掉未知异常或返回内部堆栈。
 - `service` 是 Service 层：实现业务逻辑，定义及抛出业务异常；不要依赖 Flask 请求、响应对象。
 - `model` 是 Model 层：声明数据库实体类。没有持久化需求时保持为空，不为分层而添加数据库依赖。
@@ -31,7 +31,7 @@ def submit_tool_result(arguments): ...
 - 追踪标识统一使用 `X-Trace-ID` 请求/响应头：合法上游值原样复用，缺失或无效时生成 UUID。仅接受 1 至 128 个 ASCII 字符，首字符为字母或数字，其余可含字母、数字、点、下划线、连字符；每请求单独缓存，不可用于鉴权或幂等。新增下游客户端须显式传递 `get_trace_id()`，OpenAPI 同步说明请求头和响应头。
 - 返回 Flask Response 时，Flask-Smorest 不再执行 Schema 序列化；确保运行时输出与声明相符。
 - 业务日志统一使用 `from utils.log import log`，默认控制台输出，`LOG_DIR` 非空才启用文件；应用工厂初始化日志，Flask 异常日志共享 trace ID。不重复捕获并记录同一未处理异常，不记录密钥或敏感请求体。日志配置改变时同步更新 `docs/configuration.md`、`docs/logging.md` 和 `.env.example`。
-- 应用配置由 `utils/config.py` 按环境变量 > 根目录 `config.yaml` 合并后校验，变量名使用大写下划线（`APP_*`、`GTNH_*`、`RCON_*`、`HEALTH_CHECK_*`）。文件路径不能依赖当前工作目录。真实 `config.yaml` 由 Git 忽略；仓库维护带注释的 `config.example.yaml`，Docker 只复制示例为容器默认配置。Flask、本地启动、Gunicorn 和健康探针共用配置。新增字段同步覆盖规则、校验、文档和测试，测试不得依赖开发机真实配置。
+- 应用配置由 `utils/config.py` 按环境变量 > 根目录 `config.yaml` 合并后校验，变量名使用大写下划线（`APP_*`、`GTNH_*`、`GTNH_RCON_*`、`HEALTH_CHECK_*`）。文件路径不能依赖当前工作目录。真实 `config.yaml` 由 Git 忽略；仓库维护带注释的 `config.example.yaml`，Docker 只复制示例为容器默认配置。Flask、本地启动、Gunicorn 和健康探针共用配置。新增字段同步覆盖规则、校验、文档和测试，测试不得依赖开发机真实配置。
 - 缓存代码归 `common/cache.py`，未来使用 Redis；通用工具归 `utils`，第三方 API 封装归 `clients`。
 - 脚本、部署资源、文档分别归根目录 `scripts/`、`deploy/`、`docs/`；Dockerfile 与构建脚本位于 `docker/`，Gunicorn 配置和两种启动脚本位于 `deploy/`。
 
@@ -70,22 +70,22 @@ Co-authored-by: Codex <codex@openai.com>
 - 只暂存本次工作相关文件，不覆盖或提交用户已有修改。
 
 
-## RCON 模块
+## GTNH RCON
 
-- RCON 为独立 src/rcon 模块，使用 api.py、service.py、model.py、schemas.py；配置位于 rcon.*，变量为 RCON_*，开关独立于 gtnh.enabled。
-- GET /api/v1/rcon/info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 host/port）；耗时不是游戏性能或 ping。GET list 查询在线玩家，GET whitelist 与 whitelist/list 查询同一名单。
+- RCON 属于 gtnh_admin，Controller 为 `api/rcon_api.py`，Service 为 `service/rcon_service.py`，Schema 位于 `schemas.py`；配置位于 `gtnh.rcon.*`，变量为 `GTNH_RCON_*`，接口还受 `gtnh.rcon.enabled` 控制。
+- GET /api/v1/gtnh/rcon/info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 host/port）；耗时不是游戏性能或 ping。GET list 查询在线玩家，GET whitelist 与 whitelist/list 查询同一名单。
 - POST whitelist/add、whitelist/remove 使用 player_name 查询参数；GET/HEAD 必须返回 405 且不执行写命令。所有 RCON 响应 no-store。名字为 1–16 位英文字母、数字或下划线，HTTP 与 Service 双重校验，拒绝未知写查询参数。
-- 每请求独立 mctools 连接，由 gevent patch 后的 socket 让出等待；只执行固定命令，不接受目标、密码或任意命令参数，不自动重试。rcon.timeout 限制整次连接、认证和命令操作，部分数据不重置计时。
-- RCON 密码为空时返回 1001/503，不阻止 HTTP 启动；停用 rcon 才移除路由及依赖导入。认证失败为上游错误，不是 HTTP 调用者鉴权。
+- 每请求独立 mctools 连接，由 gevent patch 后的 socket 让出等待；只执行固定命令，不接受目标、密码或任意命令参数，不自动重试。gtnh.rcon.timeout 限制整次连接、认证和命令操作，部分数据不重置计时。
+- RCON 密码为空时返回 1001/503，不阻止 HTTP 启动；停用 gtnh.rcon 才移除 RCON 路由及依赖导入，GTNH 控制与备份接口保持注册。认证失败为上游错误，不是 HTTP 调用者鉴权。
 - 名单解析保留旧/新英文格式，拒绝未知文本、人数不符及重复/非法名字；旧 whitelist 标题 seen 不作上限，不推断白名单限制是否开启。
 - whitelist/remove 将目标玩家的旧版 Could not remove ... from the whitelist 和新版 Player is not whitelisted 视为幂等成功，返回 200/0、whitelisted=false 与明确提示；只匹配已知完整回复及目标名，不吞掉权限、网络或未知结果错误。
 - 查询超时 1004/504；明确拒绝命令 1006/502；发送写命令后的超时、断线、协议错误或未知回复为 1007/502，先查询对应名单或备份列表再决定，不自动重试。Service 名字错误 1008/422。
-- 原 /api/v1/gtnh/rcon/* 和 RCON status 已移除。RCON 无 HTTP 头，不能向 RCON 服务端透传 X-Trace-ID。
+- 旧 /api/v1/rcon/* 已迁至 /api/v1/gtnh/rcon/* 并返回 404；RCON status 已移除。RCON 无 HTTP 头，不能向 RCON 服务端透传 X-Trace-ID。
 
 ## GTNH 备份
 
-- POST /api/v1/rcon/backup/start 仅受 rcon.enabled 控制，无参数，固定执行 backup start。202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
-- /api/v1/gtnh/backup 的 GET list/status/history、POST delete/restore/rollback 仅随 gtnh.enabled。gtnh.backup.server_dir（GTNH_BACKUP_SERVER_DIR）为后端可见的绝对路径，留空时文件接口返回 1201/503。维持 RCON 与 GTNH 独立。
+- POST /api/v1/gtnh/rcon/backup/start 受 gtnh.enabled 与 gtnh.rcon.enabled 控制，无参数，固定执行 ServerUtilities 的 backup start。202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
+- /api/v1/gtnh/backup 的 GET list/status/history、POST delete/restore/rollback 随 gtnh.enabled，不要求 RCON 启用。gtnh.backup.server_dir（GTNH_BACKUP_SERVER_DIR）为后端可见的绝对路径，留空时文件接口返回 1201/503。
 - 以 backups/ 文件为准，SQLite 放 runtime/gtnh/data.db。filename 仅展示，写操作只认 UUID，重新校验文件身份，拒绝链接、穿越、写入中或无效的 ZIP。扫描和解压交给 gevent 线程池。
 - 恢复及撤销通过 GTNHControl.status() 两次确认 absent。禁止自动启停、原地覆盖、跨挂载复制删除。只切换 World/ 与 visualprospecting/。runtime/gtnh/backup/{staging,rollback}/<任务 UUID> 保留解压与撤销数据，须与存档共用可重命名的挂载。回滚须传 operation_id，复制该操作前存档至 staging，每次成功恢复/回滚均产生独立回滚点。按 gtnh.backup.max_rollback_points（默认 5）淘汰超额点，保留操作历史。
 - maintenance.lock 由启动和重启从派发前共享持有到任务结束，恢复与撤销独占。启动结果未确认时 start-*.pending 阻止恢复。SQLite 记录目录切换进度，失败逆序还原，切换中断或补偿失败须阻止启动并人工核对。不得仅凭进度数字删除或覆盖任何存档。
@@ -94,7 +94,7 @@ Co-authored-by: Codex <codex@openai.com>
 ## 文档与 GTNH 生命周期
 
 - app.docs.enabled / APP_DOCS_ENABLED 同时控制 /docs 和 /api/v1/openapi.json；业务 Blueprint 统一 /api/v1，健康检查 /api/v1/health。
-- gtnh_admin 使用 `api/`、`service/` 子包，当前包含生命周期控制（`control_api.py`、`control_service.py`）与资源文件备份恢复（`backup_api.py`、`backup_service.py`）。初始化和全部控制接口仅跟随 gtnh.enabled；启动只初始化本地工作区，不连接 Engine。
+- gtnh_admin 使用 `api/`、`service/` 子包，当前包含生命周期控制（`control_api.py`、`control_service.py`）、资源文件备份恢复（`backup_api.py`、`backup_service.py`）与 RCON（`rcon_api.py`、`rcon_service.py`）。初始化和全部 GTNH 接口跟随 gtnh.enabled，RCON 还跟随 gtnh.rcon.enabled；启动只初始化本地工作区，不连接 Engine。
 - runtime/ 启动时创建并被 Git 忽略；GTNH 使用 runtime/gtnh/。Docker 中 /app/runtime 为 UID 10001 可写目录，所有 worker 共享目录与配置。
 - 路径 /api/v1/gtnh/control/*：GET status/info，POST start/stop/restart；不接受外部参数，不提供任意目标接口。
 - driver 为对象，type=docker，config.engine/container 声明引擎与受限 Compose 风格参数。只使用 Engine 已有镜像，不拉取；未知配置项拒绝。
