@@ -297,6 +297,9 @@ def _server_dir(value):
 
 class _BackupSchema(Schema):
     server_dir = fields.String(load_default="", validate=_server_dir)
+    max_rollback_points = fields.Integer(
+        load_default=5, strict=True, validate=validate.Range(min=1)
+    )
 
 
 class _GtnhSchema(_EnabledSchema):
@@ -460,7 +463,12 @@ def load_config():
     try:
         if "gtnh" in data:
             backup = _mapping(data["gtnh"], "backup", "gtnh.backup")
-            _override(backup, ("server_dir",), "GTNH_BACKUP")
+            _override(
+                backup,
+                ("server_dir", "max_rollback_points"),
+                "GTNH_BACKUP",
+                integers=("max_rollback_points",),
+            )
             data["gtnh"]["control"] = _load_control(data["gtnh"].get("control", {}))
         return _ConfigSchema(exclude=tuple(disabled)).load(data) | disabled
     except ValidationError as ex:

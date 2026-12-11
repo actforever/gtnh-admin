@@ -33,6 +33,16 @@ def init_database(workspace: Path):
                 error TEXT
             );
         """)
+        db.execute("BEGIN IMMEDIATE")
+        if "created_at" not in {
+            r["name"] for r in db.execute("PRAGMA table_info(restore_operations)")
+        }:
+            db.execute("ALTER TABLE restore_operations ADD COLUMN created_at TEXT")
+            db.execute("ALTER TABLE restore_operations ADD COLUMN snapshot_key TEXT")
+            db.execute(
+                "ALTER TABLE restore_operations ADD COLUMN expired "
+                "INTEGER NOT NULL DEFAULT 0"
+            )
 
 
 def unsafe_restore(workspace: Path) -> bool:
@@ -70,11 +80,10 @@ def record_step(workspace: Path, operation_id: str, state: str, step=0, error=No
             raise sqlite3.DatabaseError("恢复任务记录缺失")
 
 
-def rollback_point(db, server_dir: str):
-    last = db.execute(
-        """SELECT id, backup_id, state FROM restore_operations
-           WHERE server_dir=? AND state IN ('succeeded','rolled_back')
-           ORDER BY rowid DESC LIMIT 1""",
-        (server_dir,),
-    ).fetchone()
-    return last if last and last["state"] == "succeeded" else None
+def expire_points(db, server_dir, limit):
+    db.execute(
+        """UPDATE restore_operations SET expired=1 WHERE id IN (
+             SELECT id FROM restore_operations WHERE server_dir=? AND expired=0
+             AND snapshot_key IS NOT NULL ORDER BY rowid DESC LIMIT -1 OFFSET ?)""",
+        (server_dir, min(limit, 2**63 - 1)),
+    )

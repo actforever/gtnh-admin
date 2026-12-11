@@ -85,9 +85,9 @@ Co-authored-by: Codex <codex@openai.com>
 ## GTNH 备份
 
 - POST /api/v1/rcon/backup/start 仅受 rcon.enabled 控制，无参数，固定执行 backup start。202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
-- /api/v1/gtnh/backup 的 GET list/status、POST delete/restore/rollback 仅随 gtnh.enabled。gtnh.backup.server_dir（GTNH_BACKUP_SERVER_DIR）为后端可见的绝对路径，留空时文件接口返回 1201/503。维持 RCON 与 GTNH 独立。
+- /api/v1/gtnh/backup 的 GET list/status/history、POST delete/restore/rollback 仅随 gtnh.enabled。gtnh.backup.server_dir（GTNH_BACKUP_SERVER_DIR）为后端可见的绝对路径，留空时文件接口返回 1201/503。维持 RCON 与 GTNH 独立。
 - 以 backups/ 文件为准，SQLite 放 runtime/gtnh/data.db。filename 仅展示，写操作只认 UUID，重新校验文件身份，拒绝链接、穿越、写入中或无效的 ZIP。扫描和解压交给 gevent 线程池。
-- 恢复及撤销通过 GTNHControl.status() 两次确认 absent。禁止自动启停、原地覆盖、跨挂载复制删除。只切换 World/ 与 visualprospecting/。runtime/gtnh/backup/{staging,rollback}/<任务 UUID> 保留解压与撤销数据，须与存档共用可重命名的挂载。替代上次撤销点须传 previous_restore_id，不自动清理旧进度。
+- 恢复及撤销通过 GTNHControl.status() 两次确认 absent。禁止自动启停、原地覆盖、跨挂载复制删除。只切换 World/ 与 visualprospecting/。runtime/gtnh/backup/{staging,rollback}/<任务 UUID> 保留解压与撤销数据，须与存档共用可重命名的挂载。回滚须传 operation_id，复制该操作前存档至 staging，每次成功恢复/回滚均产生独立回滚点。按 gtnh.backup.max_rollback_points（默认 5）淘汰超额点，保留操作历史。
 - maintenance.lock 由启动和重启从派发前共享持有到任务结束，恢复与撤销独占。启动结果未确认时 start-*.pending 阻止恢复。SQLite 记录目录切换进度，失败逆序还原，切换中断或补偿失败须阻止启动并人工核对。不得仅凭进度数字删除或覆盖任何存档。
 - 修改备份行为须使用临时目录和 ZIP 验证失败、并发、进程退出、恢复与撤销，真实挂载和 GTNH 由用户验收。
 

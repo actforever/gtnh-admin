@@ -44,6 +44,7 @@ YAML 开关只接受布尔值；开关环境变量只接受大小写不敏感的
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
 | gtnh.backup.server_dir | GTNH_BACKUP_SERVER_DIR | 空字符串，配置后须为后端本机绝对目录，如 /app/runtime/server |
+| gtnh.backup.max_rollback_points | GTNH_BACKUP_MAX_ROLLBACK_POINTS | 每个游戏目录保留的操作前存档数，正整数，默认 5。修改后重启所有 worker |
 
 目录下应有 `backups/`、`World/` 和 `visualprospecting/`。留空时文件接口返回 1201/503，已有控制配置无需迁移。开关仍为 gtnh.enabled，关闭时跳过备份配置校验。RCON 创建备份只依赖 rcon.enabled 及其连接配置。
 

@@ -255,15 +255,18 @@ GTNH 2.8.4 通过 ServerUtilities 创建备份。先设置 `gtnh.backup.server_d
 | GET /api/v1/gtnh/backup/list | 同步 backups/，返回 count、backups。按文件修改时间倒序，每项有 id、filename、created_at（UTC 修改时间）、size（字节）、status |
 | POST /api/v1/gtnh/backup/delete?backup_id=UUID | 永久删除指定的 ready ZIP，成功返回 200 |
 | POST /api/v1/gtnh/backup/restore?backup_id=UUID | 恢复 ready 备份，返回 202 和 operation_id |
-| POST /api/v1/gtnh/backup/rollback | 撤销最近一次成功恢复，保留撤销前进度，返回 202 和 operation_id |
-| GET /api/v1/gtnh/backup/status | 返回最新任务和当前 rollback_id。可用 operation_id 查询指定任务 |
+| POST /api/v1/gtnh/backup/rollback?operation_id=UUID | 回到指定操作前的存档，同时保存当前进度。返回 202 和新 operation_id |
+| GET /api/v1/gtnh/backup/history | data.operations 按提交顺序倒序列出恢复和回滚，含 created_at、action、state、source_operation_id 和 can_rollback |
+| GET /api/v1/gtnh/backup/status | 返回最新任务。用 operation_id 查询指定任务及其 can_rollback |
 
 文件名供前端展示，删除和恢复只接受列表中的 UUID。等待 pending 变为 ready 后重新取最新 ID。invalid 表示 ZIP 无效或不符合恢复要求。模组自动轮换后，消失的文件会从列表移除。创建备份时请等 ZIP 就绪后再停服。
 
 1. 调用 `POST /api/v1/gtnh/control/stop`，轮询控制接口 `status` 直到 `state=absent`。
-2. 调用恢复或撤销接口。已有撤销点时，再次恢复需附加 `previous_restore_id=<当前 rollback_id>` 确认替代。旧数据保留在磁盘，接口仅支持撤销最近一次恢复。
+2. 恢复时传入列表中的 backup_id。回滚时从 history 中选取 can_rollback=true 的记录，传入它的 operation_id，可回到那次恢复或回滚**之前**的进度。
 3. 轮询备份 `status?operation_id=...`。成功状态分别为 `succeeded` 和 `rolled_back`。核对后手动启动服务。遇到 `failed` 查看 error，`recovery_required` 须先[人工核对目录](docs/deployment.md#备份部署与故障处理)。
 
-SQLite 使用 `runtime/gtnh/data.db`。恢复仅切换 `World/`、`visualprospecting/`，暂存和撤销数据位于 `runtime/gtnh/backup/`。**游戏目录与工作区必须支持跨目录重命名**，分开挂载可能导致恢复失败。详见[部署说明](docs/deployment.md#备份部署与故障处理)。
+每个游戏目录默认保留最近 5 个成功操作的回滚点，由 `gtnh.backup.max_rollback_points` 配置。点在保留期内可重复选择。超出上限时清理最旧点的存档目录，历史记录仍可查询。失败任务不占名额。
+
+SQLite 使用 `runtime/gtnh/data.db`。切换范围为 `World/` 和 `visualprospecting/`，两者与 `runtime/gtnh/backup/` 须支持同一挂载内重命名。
 
 业务码 1202/404 表示备份或任务不存在，1203/409 表示状态冲突，1204/503 表示存储不可用。控制器异常沿用 110x 业务码。

@@ -107,6 +107,8 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 
 ## 备份部署与故障处理
 
+升级前停止所有旧 worker，备份 data.db 和 backup/，并确认保留数量。首次启动会升级 SQLite 表，已有记录的 created_at 为 null。旧版已消耗的回滚点仅保留历史，仍具有两个存档目录的成功操作按保留策略接管。调低上限后重启会清理超额点，调高上限无法找回已清理的存档。需要长期保存的点请提前离线归档。
+
 **让 redstinger 在同一个挂载内看到游戏目录和恢复工作区。** 例如沿用上面的 `/srv/redstinger/runtime` 到 `/app/runtime` 挂载，宿主机目录可按下表组织。已有部署如需迁移，先停服并保留独立备份。
 
 | 宿主机目录 | redstinger 中可见路径 | 用途 |
@@ -119,9 +121,9 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 - 多个 worker 必须共享同一 runtime 和配置。需验证 SQLite 事务、文件锁和重命名语义。网络共享盘需单独验收。备份期间避免外部脚本替换文件，恢复期间禁用其他启动入口。维护锁只能约束共用它的进程。
 - GTNH 2.8.4 使用 ServerUtilities 2.2.2。核对模组配置的备份路径、额外探矿文件和 `only_backup_claimed_chunks=false`。仅备份认领区块时，ZIP 校验通过也不能保证世界完整。先用非生产 ZIP 检查内部确有 World/level.dat 和 visualprospecting/ 下的文件，其他目录不恢复。
 - 首次验收在隔离服触发备份，等列表返回 ready，再通过控制器停服并等待 absent。恢复后检查两个目录、实际进服和写入权限。再停服撤销，验证原进度恢复且试运行期间的新进度仍保存在 rollback/ 下。对独立副本验证删除和轮换，切勿用唯一备份做删除测试。
-- 恢复和撤销均不自动开服。旧撤销点被替代后、撤销时移出的进度以及意外中断的暂存数据不会自动删除，需监测容量并在确认无用后离线归档。不要删除当前 rollback_id 对应的目录或运行中的任务目录。
+- 历史中的 operation_id 对应该操作开始前的进度。回滚把所选快照复制到 staging 后再切换，请预留一份完整存档的临时空间并核验复制后游戏用户的读写权限。每次成功及重启加载较小的保留上限时会淘汰超额快照。清理异常会记录日志，需离线核对残留目录。
 - `start-*.pending` 表示某次启动未确认。先停止相关 worker，核实控制端没有待完成的启动请求、服务确已移除且无其他写入者，再人工移走对应标记。不要仅凭一次 absent 判断未确认请求已结束。
-- preparing 或 extracting 中断后，下一次持独占锁核对时任务标记 failed。切换中断或自动回退未完成时为 `recovery_required`，禁止启动、重启和再次切换。停止所有 worker，保留 data.db 及其日志文件、游戏目录和整个 backup/ 的副本，再离线核对 `restore_operations` 表中该任务的 id、source_id、step。前两步依次移出 World 与 visualprospecting 至 rollback/<任务 ID>，后两步从 staging/<任务 ID> 或撤销来源 rollback/<source_id> 移入同名目录。进程可能在重命名和记账之间退出，以实际内容为准。先把新数据另存，成对还原原存档并验证一致性。确认安全后仅将该任务的 state 更新为 failed、step 归零并记录处理原因，再重启所有 worker。无法确认时保持停服，勿直接删除数据库或覆盖目录。
+- preparing 或 extracting 中断后，下一次持独占锁核对时任务标记 failed。切换中断或自动回退未完成时为 `recovery_required`，禁止启动、重启和再次切换。停止所有 worker，保留 data.db 及其日志文件、游戏目录和整个 backup/ 的副本，再离线核对 `restore_operations` 表中该任务的 id、source_id、step。前两步依次移出 World 与 visualprospecting 至 rollback/<任务 ID>，后两步从 staging/<任务 ID>（旧版撤销中断时也检查 rollback/<source_id>） 移入同名目录。进程可能在重命名和记账之间退出，以实际内容为准。先把新数据另存，成对还原原存档并验证一致性。确认安全后仅将该任务的 state 更新为 failed、step 归零并记录处理原因，再重启所有 worker。无法确认时保持停服，勿直接删除数据库或覆盖目录。
 
 ## 隔离验收
 

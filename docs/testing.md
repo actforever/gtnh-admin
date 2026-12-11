@@ -27,4 +27,4 @@ uv run ruff format --check .
 
 ## GTNH 备份
 
-使用 `uv run pytest tests/test_gtnh_backup.py tests/test_gtnh_control.py tests/test_rcon.py` 验证。测试在临时配置和真实临时目录中创建 SQLite、ZIP 和存档，控制器使用模拟状态或真实 SDK 的模拟 HTTP 传输。覆盖手动备份回复、索引与轮换、路径校验、UUID 删除、CRC 和空间不足、停服复查、每一次移动失败及补偿、撤销后新进度保留、跨应用互斥和子进程切换中退出。真实 Linux 挂载、权限、文件锁和游戏存档一致性按[部署说明](deployment.md#备份部署与故障处理)验收。
+使用 `uv run pytest tests/test_gtnh_backup.py tests/test_gtnh_control.py tests/test_rcon.py` 验证。测试在临时配置和真实临时目录中创建 SQLite、ZIP 和存档，控制器使用模拟状态或真实 SDK 的模拟 HTTP 传输。覆盖手动备份回复、索引与轮换、路径校验、UUID 删除、CRC 和空间不足、停服复查、每一次移动失败及补偿、重复选择历史点、回滚前进度保留、失败任务与超额点清理、跨应用互斥和子进程切换中退出。真实 Linux 挂载、权限、文件锁和游戏存档一致性按[部署说明](deployment.md#备份部署与故障处理)验收。

@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import gevent
 import portalocker
@@ -23,6 +23,12 @@ from gtnh_admin.service.backup_files import (
     extract,
     require_directory,
     scan,
+)
+from gtnh_admin.service.backup_points import (
+    copy_snapshot,
+    delete_snapshot,
+    snapshot_key,
+    snapshot_path,
 )
 from gtnh_admin.service.control_service import GTNHControl
 from gtnh_admin.service.maintenance import maintenance_lock
@@ -70,20 +76,29 @@ def _move(src, dst):
 
 
 class GTNHBackupService:
-    def __init__(self, control: GTNHControl, server_dir: str, workspace: Path):
+    def __init__(
+        self,
+        control: GTNHControl,
+        server_dir: str,
+        workspace: Path,
+        max_rollback_points: int,
+    ):
         self.control = control
         self.workspace = workspace
         self.root = workspace / "backup"
         self.server = Path(server_dir) if server_dir else None
         self.task = None
+        self.max_rollback_points = max_rollback_points
         if self.server:
             model.init_database(workspace)
-            self._check_interrupted()
+            self._check_interrupted(startup=True)
 
-    def _check_interrupted(self):
+    def _check_interrupted(self, startup=False):
         try:
             with maintenance_lock(self.workspace):
                 model.mark_interrupted(self.workspace)
+                if startup and not model.unsafe_restore(self.workspace):
+                    self._prepare_history()
         except portalocker.exceptions.AlreadyLocked:
             pass  # 其他 worker 正在执行，不抢占任务。
 
@@ -131,31 +146,101 @@ class GTNHBackupService:
                 )
         log.info("已删除备份 %s", backup_id)
 
+    def _snapshot_available(self, row):
+        if not row or row["expired"] or not row["snapshot_key"]:
+            return False
+        try:
+            return (
+                snapshot_key(snapshot_path(self.root, row["id"])) == row["snapshot_key"]
+            )
+        except (OSError, BackupError):
+            return False
+
+    def _prepare_history(self):
+        with model.database(self.workspace) as db:
+            # 旧版本会在成功撤销时移走来源目录，不能重新认领该点。
+            legacy = db.execute(
+                """SELECT id FROM restore_operations WHERE server_dir=?
+                   AND created_at IS NULL AND expired=0 AND snapshot_key IS NULL
+                   AND state IN ('succeeded','rolled_back')
+                   AND id NOT IN (SELECT source_id FROM restore_operations
+                     WHERE state='rolled_back' AND source_id IS NOT NULL
+                     AND created_at IS NULL)""",
+                (str(self.server),),
+            ).fetchall()
+            for row in legacy:
+                try:
+                    key = snapshot_key(snapshot_path(self.root, row["id"]))
+                except (BackupError, OSError):
+                    continue
+                db.execute(
+                    "UPDATE restore_operations SET snapshot_key=? WHERE id=?",
+                    (key, row["id"]),
+                )
+            model.expire_points(db, str(self.server), self.max_rollback_points)
+        self._clean_expired()
+
+    def _clean_expired(self):
+        with model.database(self.workspace) as db:
+            rows = db.execute(
+                """SELECT id, snapshot_key FROM restore_operations WHERE server_dir=?
+                   AND expired=1 AND snapshot_key IS NOT NULL
+                   AND state IN ('succeeded','rolled_back')""",
+                (str(self.server),),
+            ).fetchall()
+        for row in rows:
+            try:
+                path = snapshot_path(self.root, row["id"])
+                if self.server.resolve().is_relative_to(path.resolve()):
+                    raise BackupConflict("游戏目录位于回滚点内")
+                if os.path.lexists(path):
+                    _file_io(delete_snapshot, path, row["snapshot_key"])
+                with model.database(self.workspace) as db:
+                    db.execute(
+                        "UPDATE restore_operations SET snapshot_key=NULL WHERE id=?",
+                        (row["id"],),
+                    )
+            except (BackupError, OSError, sqlite3.Error):
+                log.warning("过期回滚点 %s 清理未完成，请核对目录", row["id"])
+
+    def _operation(self, row):
+        return {
+            "operation_id": row["id"] if row else None,
+            "backup_id": row["backup_id"] if row else None,
+            "state": row["state"] if row else "idle",
+            "action": ("rollback" if row["source_id"] else "restore") if row else None,
+            "step": row["step"] if row else 0,
+            "error": row["error"] if row else None,
+            "source_operation_id": row["source_id"] if row else None,
+            "created_at": row["created_at"] if row else None,
+            "can_rollback": self._snapshot_available(row),
+        }
+
+    def history(self):
+        self._configured()
+        with _storage():
+            self._check_interrupted()
+            with model.database(self.workspace) as db:
+                rows = db.execute(
+                    """SELECT * FROM restore_operations WHERE server_dir=?
+                       ORDER BY rowid DESC""",
+                    (str(self.server),),
+                ).fetchall()
+            return {"operations": [self._operation(row) for row in rows]}
+
     def status(self, operation_id=None):
         self._configured()
         with _storage():
             self._check_interrupted()
             with model.database(self.workspace) as db:
-                point = model.rollback_point(db, str(self.server))
                 row = db.execute(
-                    """SELECT id, backup_id, state, source_id, error, step
-                       FROM restore_operations WHERE (? IS NULL OR id=?)
-                       ORDER BY rowid DESC LIMIT 1""",
-                    (operation_id, operation_id),
+                    """SELECT * FROM restore_operations WHERE server_dir=?
+                       AND (? IS NULL OR id=?) ORDER BY rowid DESC LIMIT 1""",
+                    (str(self.server), operation_id, operation_id),
                 ).fetchone()
             if operation_id and not row:
                 raise BackupNotFound("恢复任务不存在")
-            return {
-                "operation_id": row["id"] if row else None,
-                "backup_id": row["backup_id"] if row else None,
-                "state": row["state"] if row else "idle",
-                "action": ("rollback" if row["source_id"] else "restore")
-                if row
-                else None,
-                "step": row["step"] if row else 0,
-                "error": row["error"] if row else None,
-                "rollback_id": point["id"] if point else None,
-            }
+            return self._operation(row)
 
     def _check_stopped(self):
         if self.control.status()["state"] != "absent":
@@ -166,13 +251,13 @@ class GTNHBackupService:
         ):
             raise BackupConflict("服务启动结果未确认，暂不能切换存档")
 
-    def restore(self, backup_id, previous_restore_id=None):
-        return self._submit(backup_id, previous_restore_id)
+    def restore(self, backup_id):
+        return self._submit(backup_id, None)
 
-    def rollback(self):
-        return self._submit(None, None)
+    def rollback(self, operation_id):
+        return self._submit(None, operation_id)
 
-    def _submit(self, backup_id, previous_restore_id):
+    def _submit(self, backup_id, source_id):
         self._configured()
         lock = maintenance_lock(self.workspace)
         with _storage():
@@ -182,35 +267,46 @@ class GTNHBackupService:
                 if model.unsafe_restore(self.workspace):
                     raise BackupConflict("存档切换未确认，请先人工核对")
                 require_directory(self.server)
-                with model.database(self.workspace) as db:
-                    point = model.rollback_point(db, str(self.server))
-                source_id = None
-                if backup_id is None:
+                self._prepare_history()
+                key = None
+                if source_id is not None:
+                    with model.database(self.workspace) as db:
+                        point = db.execute(
+                            """SELECT * FROM restore_operations
+                               WHERE server_dir=? AND id=?""",
+                            (str(self.server), source_id),
+                        ).fetchone()
                     if not point:
-                        raise BackupConflict("没有可撤销的恢复操作")
-                    source_id, backup_id = point["id"], point["backup_id"]
+                        raise BackupNotFound("指定操作不存在")
+                    if not self._snapshot_available(point):
+                        raise BackupConflict("该操作的回滚点不可用")
+                    backup_id, key = point["backup_id"], point["snapshot_key"]
                 else:
-                    if previous_restore_id != (point["id"] if point else None):
-                        raise BackupConflict("请核对并指定将被替代的撤销点 ID")
                     backup_file(self.workspace, self.server, backup_id)
                 self._check_stopped()
                 operation_id = str(uuid4())
                 with model.database(self.workspace) as db:
                     db.execute(
                         """INSERT INTO restore_operations
-                           (id, server_dir, backup_id, source_id, state)
-                           VALUES (?, ?, ?, ?, 'preparing')""",
-                        (operation_id, str(self.server), backup_id, source_id),
+                           (id, server_dir, backup_id, source_id, state, created_at)
+                           VALUES (?, ?, ?, ?, 'preparing', ?)""",
+                        (
+                            operation_id,
+                            str(self.server),
+                            backup_id,
+                            source_id,
+                            datetime.now(timezone.utc).isoformat(),
+                        ),
                     )
                 self.task = gevent.spawn(
-                    self._run, lock, operation_id, backup_id, source_id
+                    self._run, lock, operation_id, backup_id, source_id, key
                 )
             except BaseException:
                 lock.release()
                 raise
         return {"operation_id": operation_id, "accepted": True, "in_progress": True}
 
-    def _run(self, lock, op, backup_id, source_id):
+    def _run(self, lock, op, backup_id, source_id, key):
         moved = []
         created_staging = False
         staging = self.root / "staging" / op
@@ -225,37 +321,48 @@ class GTNHBackupService:
                 require_directory(path)
                 if path.stat().st_dev != self.root.stat().st_dev:
                     raise BackupStorageError("存档与工作区须位于同一文件系统")
+            staging.mkdir()
+            created_staging = True
             if source_id:
-                incoming = saved.parent / str(UUID(source_id))
-                require_directory(incoming)
+                _file_io(
+                    copy_snapshot, snapshot_path(self.root, source_id), key, staging
+                )
             else:
-                incoming = staging
-                staging.mkdir()
-                created_staging = True
                 model.record_step(self.workspace, op, "extracting")
                 path, identity = backup_file(self.workspace, self.server, backup_id)
                 _file_io(extract, path, identity, staging)
                 backup_file(self.workspace, self.server, backup_id)
             for name in ROOTS:
-                require_directory(incoming / name)
+                require_directory(staging / name)
             saved.mkdir()
             self._check_stopped()
             state = "rolling_back" if source_id else "switching"
             model.record_step(self.workspace, op, state)
-            for src, dst in ((self.server, saved), (incoming, self.server)):
+            for src, dst in ((self.server, saved), (staging, self.server)):
                 for name in ROOTS:
                     _move(src / name, dst / name)
                     moved.append((src / name, dst / name))
                     model.record_step(self.workspace, op, state, len(moved))
-            model.record_step(
-                self.workspace, op, "rolled_back" if source_id else "succeeded", 4
-            )
+            with model.database(self.workspace) as db:
+                result = db.execute(
+                    """UPDATE restore_operations SET state=?, step=4, snapshot_key=?
+                       WHERE id=?""",
+                    (
+                        "rolled_back" if source_id else "succeeded",
+                        snapshot_key(saved),
+                        op,
+                    ),
+                )
+                if result.rowcount != 1:
+                    raise sqlite3.DatabaseError("恢复任务记录缺失")
+                model.expire_points(db, str(self.server), self.max_rollback_points)
         except Exception as ex:
             self._compensate(op, moved, ex)
         else:
             log.info("存档切换完成 %s", op)
             with suppress(OSError):
-                incoming.rmdir()
+                staging.rmdir()
+            self._clean_expired()
         finally:
             lock.release()
             if created_staging and not moved:

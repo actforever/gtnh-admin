@@ -80,6 +80,7 @@ def create_app() -> Flask:
             app.extensions["gtnh_control"],
             config["gtnh"]["backup"]["server_dir"],
             runtime / "gtnh",
+            config["gtnh"]["backup"]["max_rollback_points"],
         )
         api.register_blueprint(control_bp, url_prefix="/api/v1")
         api.register_blueprint(backup_bp, url_prefix="/api/v1")

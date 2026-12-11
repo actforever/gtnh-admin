@@ -10,12 +10,13 @@ from common.http import api_response as response
 from common.http.schemas import TRACE_ID_HEADERS, TRACE_PARAMETERS, ApiResponseSchema
 from gtnh_admin.api.control_api import handle_control_error
 from gtnh_admin.schemas import (
+    BackupHistoryResponseSchema,
     BackupListResponseSchema,
     BackupQuerySchema,
     BackupStatusResponseSchema,
     OperationQuerySchema,
-    RestoreQuerySchema,
     RestoreResponseSchema,
+    RollbackQuerySchema,
 )
 from gtnh_admin.service import backup_service as service
 from gtnh_admin.service.control_service import ControlError
@@ -48,7 +49,7 @@ def reject_extra_input():
         return response.fail("不接受请求体或重复参数")
     if request.args and request.endpoint in (
         "gtnh_backup.list_backups",
-        "gtnh_backup.rollback",
+        "gtnh_backup.history",
     ):
         return response.fail("接口不接受参数")
 
@@ -93,26 +94,34 @@ def delete(arguments):
 
 
 @bp.route("/gtnh/backup/restore", methods=["POST"], parameters=TRACE_PARAMETERS)
-@bp.arguments(RestoreQuerySchema, location="query", unknown=RAISE)
+@bp.arguments(BackupQuerySchema, location="query", unknown=RAISE)
 @_response(RestoreResponseSchema, HTTPStatus.ACCEPTED)
 def restore(arguments):
     """服务移除后恢复指定备份，完成后保持停服，保留原存档。"""
-    result = _backup().restore(**{k: str(v) for k, v in arguments.items()})
+    result = _backup().restore(str(arguments["backup_id"]))
     return response.ok(result, message="已提交恢复操作"), HTTPStatus.ACCEPTED
 
 
 @bp.route("/gtnh/backup/rollback", methods=["POST"], parameters=TRACE_PARAMETERS)
+@bp.arguments(RollbackQuerySchema, location="query", unknown=RAISE)
 @_response(RestoreResponseSchema, HTTPStatus.ACCEPTED)
-def rollback():
-    """停服后撤销最近一次成功的恢复，移出并保留当前存档。"""
+def rollback(arguments):
+    """回到指定操作之前的存档，同时保留本次回滚前的进度。"""
     return response.ok(
-        _backup().rollback(), message="已提交撤销操作"
+        _backup().rollback(str(arguments["operation_id"])), message="已提交回滚操作"
     ), HTTPStatus.ACCEPTED
+
+
+@bp.route("/gtnh/backup/history", methods=["GET"], parameters=TRACE_PARAMETERS)
+@_response(BackupHistoryResponseSchema)
+def history():
+    """按提交时间倒序列出当前游戏目录的任务和回滚点。"""
+    return response.ok(_backup().history())
 
 
 @bp.route("/gtnh/backup/status", methods=["GET"], parameters=TRACE_PARAMETERS)
 @bp.arguments(OperationQuerySchema, location="query", unknown=RAISE)
 @_response(BackupStatusResponseSchema)
 def status(arguments):
-    """查询指定或最近一次任务以及当前撤销点。"""
+    """查询指定或最近一次任务及其回滚点是否可用。"""
     return response.ok(_backup().status(**{k: str(v) for k, v in arguments.items()}))

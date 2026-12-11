@@ -51,11 +51,9 @@ class BackupQuerySchema(Schema):
     backup_id = fields.UUID(required=True)
 
 
-class RestoreQuerySchema(BackupQuerySchema):
-    previous_restore_id = fields.UUID(
-        metadata={
-            "description": "已有撤销点时，传入 status 返回的 rollback_id 确认替代"
-        }
+class RollbackQuerySchema(Schema):
+    operation_id = fields.UUID(
+        required=True, metadata={"description": "回到该操作之前的存档"}
     )
 
 
@@ -118,8 +116,18 @@ class BackupStatusSchema(Schema):
         required=True, metadata={"description": "已切换的目录步数，0 至 4"}
     )
     error = fields.String(required=True, allow_none=True)
-    rollback_id = fields.UUID(required=True, allow_none=True)
+    source_operation_id = fields.UUID(required=True, allow_none=True)
+    created_at = fields.DateTime(required=True, allow_none=True)
+    can_rollback = fields.Boolean(required=True)
 
 
 class BackupStatusResponseSchema(ApiResponseSchema):
     data = fields.Nested(BackupStatusSchema, required=True)
+
+
+class BackupHistorySchema(Schema):
+    operations = fields.List(fields.Nested(BackupStatusSchema), required=True)
+
+
+class BackupHistoryResponseSchema(ApiResponseSchema):
+    data = fields.Nested(BackupHistorySchema, required=True)

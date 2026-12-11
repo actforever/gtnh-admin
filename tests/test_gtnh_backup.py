@@ -178,7 +178,7 @@ def test_reject_filename_duplicate_and_poisoned_database(site, action):
         ).status_code
         == 400
     )
-    assert site.client.post(BASE + "/rollback?path=bad").status_code == 400
+    assert site.client.post(BASE + "/rollback?path=bad").status_code == 422
     assert site.client.get(BASE + "/list?path=bad").status_code == 400
     assert (
         site.client.get(BASE + "/status?operation_id=" + str(uuid4())).status_code
@@ -204,40 +204,139 @@ def test_no_hardlink_or_missing_directory(site):
 
 
 def test_restore_then_rollback_preserves_both_worlds(site):
-    assert submit(site, "rollback").status_code == 409
+    assert submit(site, "rollback").status_code == 422
+    assert submit(site, "rollback", operation_id=str(uuid4())).status_code == 404
     result = finish(site)
     assert result["state"] == "succeeded" and result["step"] == 4
     op = result["operation_id"]
-    assert result["rollback_id"] == op
+    assert result["can_rollback"]
     check_world(site.server, b"new")
     assert not (site.server / "World/obsolete").exists()
     assert not (site.server / "config").exists()
     assert site.path.exists()
-    assert submit(site).status_code == 409
+    assert submit(site, previous_restore_id=op).status_code == 422
     rollback = site.workspace / "backup/rollback"
     check_world(rollback / op, b"old")
     assert not (site.server / ".redstinger").exists()
-    assert (
-        create_app().test_client().get(BASE + "/status").json["data"]["rollback_id"]
-        == op
-    )
+    assert create_app().test_client().get(BASE + "/status").json["data"]["can_rollback"]
     (site.server / "World/progress").touch()
     site.path.unlink()
-    undone = finish(site, "rollback")
-    assert undone["state"] == "rolled_back" and undone["rollback_id"] is None
+    undone = finish(site, "rollback", operation_id=op)
+    assert undone["state"] == "rolled_back" and undone["source_operation_id"] == op
     check_world(site.server, b"old")
     assert (site.server / "World/obsolete").is_file()
     check_world(rollback / undone["operation_id"], b"new")
     assert (rollback / undone["operation_id"] / "World/progress").is_file()
-    assert submit(site, "rollback").status_code == 409
+    assert finish(site, "rollback", operation_id=op)["can_rollback"]
+    assert finish(site, "rollback", operation_id=undone["operation_id"])["can_rollback"]
+    assert (site.server / "World/progress").is_file()
 
 
-def test_explicit_supersession_keeps_previous_files(site):
-    first = finish(site)["rollback_id"]
-    assert submit(site, previous_restore_id=str(uuid4())).status_code == 409
-    second = finish(site, previous_restore_id=first)
-    assert second["rollback_id"] != first and second["state"] == "succeeded"
-    check_world(site.workspace / "backup/rollback" / first, b"old")
+def test_history_retention(site, monkeypatch):
+    site.service.max_rollback_points = 2
+    first, second = (finish(site)["operation_id"] for _ in range(2))
+    with monkeypatch.context() as patch:
+        patch.setattr(files.shutil, "disk_usage", lambda p: SimpleNamespace(free=0))
+        failed = finish(site)
+    assert failed["state"] == "failed" and not failed["can_rollback"]
+    assert (
+        submit(site, "rollback", operation_id=failed["operation_id"]).status_code == 409
+    )
+    third = finish(site, "rollback", operation_id=first)
+    check_world(site.server, b"old")
+    result = site.client.get(BASE + "/history").json
+    assert schemas.BackupHistoryResponseSchema().validate(result) == {}
+    rows = result["data"]["operations"]
+    assert [r["operation_id"] for r in rows] == [
+        third["operation_id"],
+        failed["operation_id"],
+        second,
+        first,
+    ]
+    assert [r["can_rollback"] for r in rows] == [True, False, True, False]
+    assert all(r["created_at"] for r in rows)
+    assert submit(site, "rollback", operation_id=first).status_code == 409
+    assert not (site.service.root / "rollback" / first).exists()
+    assert site.path.exists()
+
+
+def test_retention_configuration(config_file, monkeypatch):
+    settings = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    backup = settings["gtnh"]["backup"]
+    del backup["max_rollback_points"]
+    config_file.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    assert load_config()["gtnh"]["backup"]["max_rollback_points"] == 5
+    backup["max_rollback_points"] = 2
+    config_file.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    assert load_config()["gtnh"]["backup"]["max_rollback_points"] == 2
+    for value in ("0", "-1", "x", "1.5"):
+        monkeypatch.setenv("GTNH_BACKUP_MAX_ROLLBACK_POINTS", value)
+        with pytest.raises(ConfigError):
+            load_config()
+    monkeypatch.setenv("GTNH_ENABLED", "false")
+    assert load_config()["gtnh"] == {"enabled": False}
+
+
+def test_legacy_history_and_smaller_limit_on_restart(site, monkeypatch):
+    first, second = (finish(site)["operation_id"] for _ in range(2))
+    with model.database(site.workspace) as db:
+        for column in ("created_at", "snapshot_key", "expired"):
+            db.execute(f"ALTER TABLE restore_operations DROP COLUMN {column}")
+    monkeypatch.setenv("GTNH_BACKUP_MAX_ROLLBACK_POINTS", "1")
+    restarted = create_app().extensions["gtnh_backup"]
+    rows = restarted.history()["operations"]
+    assert [(r["operation_id"], r["can_rollback"]) for r in rows] == [
+        (second, True),
+        (first, False),
+    ]
+    assert rows[0]["created_at"] is None
+    assert not (site.service.root / "rollback" / first).exists()
+    monkeypatch.setattr(restarted.control, "status", lambda: {"state": "absent"})
+    new = restarted.rollback(second)["operation_id"]
+    restarted.task.get(timeout=5)
+    assert restarted.status(new)["state"] == "rolled_back"
+
+
+def test_failed_cleanup_preserves_replacement_and_completed_switch(site):
+    site.service.max_rollback_points = 1
+    first = finish(site)["operation_id"]
+    directory = site.service.root / "rollback" / first
+    directory.rename(directory.with_name("offline-copy"))
+    directory.mkdir()
+    marker = directory / "unrelated"
+    marker.touch()
+    assert not site.service.status(first)["can_rollback"]
+    assert finish(site)["state"] == "succeeded"
+    assert marker.exists()
+    assert submit(site, "rollback", operation_id=first).status_code == 409
+
+
+def test_history_scoped_to_server(site, monkeypatch):
+    op = finish(site)["operation_id"]
+    monkeypatch.setenv("GTNH_BACKUP_SERVER_DIR", str(site.folder))
+    other = create_app().test_client()
+    assert other.get(BASE + "/history").json["data"]["operations"] == []
+    assert other.get(BASE + "/status?operation_id=" + op).status_code == 404
+    assert other.post(BASE + "/rollback?operation_id=" + op).status_code == 404
+
+
+def test_partial_copy_leaves_live_world_and_source_intact(site, monkeypatch):
+    site.service.max_rollback_points = 1
+    op = finish(site)["operation_id"]
+    source = site.service.root / "rollback" / op
+
+    def partial_copy(src, dst):
+        dst.mkdir()
+        (dst / "partial").touch()
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(service.shutil, "copytree", partial_copy)
+    failed = finish(site, "rollback", operation_id=op)
+    assert failed["state"] == "failed" and not failed["can_rollback"]
+    assert site.service.status(op)["can_rollback"]
+    check_world(source, b"old")
+    check_world(site.server, b"new")
+    assert not list((site.service.root / "staging").iterdir())
 
 
 @pytest.mark.parametrize(
@@ -271,8 +370,9 @@ def test_service_restarted_during_extraction(site, monkeypatch):
 @pytest.mark.parametrize("failure", [1, 2, 3, 4])
 @pytest.mark.parametrize("action", ["restore", "rollback"])
 def test_rename_failure_reverses_all_moves(site, monkeypatch, failure, action):
+    query = {}
     if action == "rollback":
-        finish(site)
+        query["operation_id"] = finish(site)["operation_id"]
     original = service._move
     count = 0
 
@@ -285,10 +385,10 @@ def test_rename_failure_reverses_all_moves(site, monkeypatch, failure, action):
 
     with monkeypatch.context() as patch:
         patch.setattr(service, "_move", move)
-        result = finish(site, action)
+        result = finish(site, action, **query)
     assert result["state"] == "failed" and "private" not in result["error"]
     check_world(site.server, b"new" if action == "rollback" else b"old")
-    assert finish(site, action)["state"] in ("succeeded", "rolled_back")
+    assert finish(site, action, **query)["state"] in ("succeeded", "rolled_back")
 
 
 def test_failed_compensation_blocks_launch_and_further_writes(site, monkeypatch):
@@ -381,7 +481,7 @@ from gtnh_admin.service import backup_service as service
 class Stopped:
     def status(self):
         return {"state": "absent"}
-backup = service.GTNHBackupService(Stopped(), sys.argv[1], Path(sys.argv[2]))
+backup = service.GTNHBackupService(Stopped(), sys.argv[1], Path(sys.argv[2]), 5)
 original = service._move
 def crash(src, dst):
     original(src, dst)
