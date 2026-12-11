@@ -57,7 +57,7 @@ def site(monkeypatch, tmp_path):
     app = create_app()
     app.testing = True
     backup = app.extensions["gtnh_backup"]
-    monkeypatch.setattr(backup.control, "status", lambda: {"state": "absent"})
+    monkeypatch.setattr(backup.control, "status", lambda: {"state": "stopped"})
     client = app.test_client()
     item = client.get(BASE + "/list").json["data"]["backups"][0]
     assert item["status"] == "ready"
@@ -290,7 +290,7 @@ def test_legacy_history_and_smaller_limit_on_restart(site, monkeypatch):
     ]
     assert rows[0]["created_at"] is None
     assert not (site.service.root / "rollback" / first).exists()
-    monkeypatch.setattr(restarted.control, "status", lambda: {"state": "absent"})
+    monkeypatch.setattr(restarted.control, "status", lambda: {"state": "stopped"})
     new = restarted.rollback(second)["operation_id"]
     restarted.task.get(timeout=5)
     assert restarted.status(new)["state"] == "rolled_back"
@@ -339,9 +339,9 @@ def test_partial_copy_leaves_live_world_and_source_intact(site, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "state", ["running", "paused", "removing", "exited", "created", "unknown"]
+    "state", ["starting", "started", "stopping", "restarting", "unavailable"]
 )
-def test_require_absent(site, monkeypatch, state):
+def test_require_stopped(site, monkeypatch, state):
     monkeypatch.setattr(site.service.control, "status", lambda: {"state": state})
     assert submit(site).status_code == 409
     check_world(site.server, b"old")
@@ -360,7 +360,7 @@ def test_controller_unavailable_and_pending_start(site, monkeypatch):
 
 
 def test_service_restarted_during_extraction(site, monkeypatch):
-    states = iter(["absent", "running"])
+    states = iter(["stopped", "started"])
     monkeypatch.setattr(site.service.control, "status", lambda: {"state": next(states)})
     assert finish(site)["state"] == "failed"
     check_world(site.server, b"old")
@@ -479,7 +479,7 @@ from pathlib import Path
 from gtnh_admin.service import backup_service as service
 class Stopped:
     def status(self):
-        return {"state": "absent"}
+        return {"state": "stopped"}
 backup = service.GTNHBackupService(Stopped(), sys.argv[1], Path(sys.argv[2]), 5)
 original = service._move
 def crash(src, dst):

@@ -323,27 +323,46 @@ class DockerGTNHControl(GTNHControl):
         return _STATE_CLASSES.get(container.status, ContainerState)(container)
 
     @staticmethod
-    def _submission(state: ContainerState, *, accepted=False, message=None) -> dict:
+    def _submission(
+        state: ContainerState,
+        *,
+        accepted=False,
+        message=None,
+        state_override=None,
+        in_progress=None,
+    ) -> dict:
         return {
             "accepted": accepted,
-            "in_progress": accepted or state.in_progress,
-            "state": state.name,
+            "in_progress": (
+                accepted or state.in_progress if in_progress is None else in_progress
+            ),
+            "state": state_override or state.name,
             "message": state.message if message is None else message,
         }
 
+    def _readiness(self):
+        try:
+            rcon_service.probe_server(self.rcon_settings)
+        except rcon_service.RconServiceError:
+            return False
+        return True
+
     def status(self):
         state = self._state()
-        ready = False
-        message = state.message
         if state.running:
-            try:
-                rcon_service.probe_server(self.rcon_settings)
-                ready = True
-                message = "服务运行且 RCON 可用"
-            except rcon_service.RconServiceError as ex:
-                message = f"服务进程正在运行，但{ex}"
+            ready = self._readiness()
+            phase = "started" if ready else "starting"
+            message = "服务已经启动" if ready else "服务正在启动"
+        elif state.name == "removing":
+            ready, phase, message = False, "stopping", "服务正在停止"
+        elif state.name == "restarting":
+            ready, phase, message = False, "restarting", "服务正在重启"
+        elif state.name in ("absent", "created", "exited"):
+            ready, phase, message = False, "stopped", "服务已经停止"
+        else:
+            ready, phase, message = False, "unavailable", "服务状态异常"
         return {
-            "state": state.name,
+            "state": phase,
             "running": state.running,
             "ready": ready,
             "checked_at": _now(),
@@ -367,26 +386,87 @@ class DockerGTNHControl(GTNHControl):
 
     def start(self):
         state = self._state()
-        noop_message = state.start()
-        if noop_message is not None:
-            return self._submission(state, message=noop_message)
-        self._submit_with_maintenance_lock(self._run_start)
-        return self._submission(state, accepted=True, message="已提交启动操作")
+        if state.running:
+            ready = self._readiness()
+            if ready:
+                return self._submission(
+                    state, message="服务已经启动", state_override="started"
+                )
+            return self._submission(
+                state,
+                message="服务正在启动",
+                state_override="starting",
+                in_progress=True,
+            )
+        if state.name in ("absent", "created", "exited"):
+            self._submit_with_maintenance_lock(self._run_start)
+            return self._submission(
+                state,
+                accepted=True,
+                message="正在启动服务",
+                state_override="stopped",
+            )
+        if state.name == "removing":
+            return self._submission(
+                state, message="服务正在停止", state_override="stopping"
+            )
+        if state.name == "restarting":
+            return self._submission(
+                state,
+                message="服务正在重启",
+                state_override="restarting",
+                in_progress=True,
+            )
+        raise ControlConflict("服务状态异常，无法启动")
 
     def stop(self):
         state = self._state()
-        submit_message = state.stop()
-        if submit_message is None:
-            return self._submission(state)
-        self._submit_with_maintenance_lock(self._run_stop, check_restore=False)
-        return self._submission(state, accepted=True, message=submit_message)
+        if state.running or state.name == "restarting":
+            ready = self._readiness() if state.running else False
+            self._submit_with_maintenance_lock(self._run_stop, check_restore=False)
+            return self._submission(
+                state,
+                accepted=True,
+                message="正在停止服务" if ready else "服务正在停止",
+                state_override="started" if ready else "stopping",
+            )
+        if state.name == "removing":
+            return self._submission(
+                state, message="服务正在停止", state_override="stopping"
+            )
+        if state.name in ("absent", "created", "exited"):
+            return self._submission(
+                state, message="服务已经停止", state_override="stopped"
+            )
+        raise ControlConflict("服务状态异常，无法停止")
 
     def restart(self):
         state = self._state()
-        if state.in_progress:
-            return self._submission(state)
-        self._submit_with_maintenance_lock(self._run_restart)
-        return self._submission(state, accepted=True, message="已提交重启操作")
+        if state.name == "removing":
+            return self._submission(
+                state, message="服务正在停止", state_override="stopping"
+            )
+        if state.name == "restarting":
+            return self._submission(
+                state,
+                message="服务正在重启",
+                state_override="restarting",
+                in_progress=True,
+            )
+        if state.name in ("absent", "created", "exited"):
+            self._submit_with_maintenance_lock(self._run_restart)
+            return self._submission(
+                state,
+                accepted=True,
+                message="正在启动服务",
+                state_override="stopped",
+            )
+        if state.running:
+            self._submit_with_maintenance_lock(self._run_restart)
+            return self._submission(
+                state, accepted=True, message="正在重启服务", state_override="started"
+            )
+        raise ControlConflict("服务状态异常，无法重启")
 
     def _submit_with_maintenance_lock(self, run, *, check_restore=True):
         lock = maintenance_lock(self.workspace, shared=True)
@@ -425,17 +505,27 @@ class DockerGTNHControl(GTNHControl):
         try:
             with self._client(timeout=self.control_timeout) as client:
                 state = self._state(client)
-                noop_message = state.start()
                 if state.in_progress:
-                    log.info("服务正在移除，忽略启动命令")
+                    log.info("服务正在停止，忽略启动命令")
                     return {
                         "status": "in_progress",
-                        "message": "正在移除服务，启动未执行",
+                        "message": "服务正在停止，启动未执行",
                     }
-                if noop_message is None:
-                    image = self._image(client)
-                    written = True
-                    self._create_and_start(client, image.id)
+                if state.name in ("created", "exited"):
+                    written = state.writes_on_cleanup
+                    if not state.cleanup():
+                        return {
+                            "status": "in_progress",
+                            "message": "服务正在停止",
+                        }
+                    state = AbsentState()
+                if state.running:
+                    return {"status": "succeeded"}
+                if state.name != "absent":
+                    raise ControlConflict("服务状态异常，无法启动")
+                image = self._image(client)
+                written = True
+                self._create_and_start(client, image.id)
             log.info("启动命令执行完成")
             return {"status": "succeeded"}
         except Exception as ex:
@@ -449,8 +539,8 @@ class DockerGTNHControl(GTNHControl):
                 written = state.writes_on_cleanup
                 removed = state.cleanup()
             if not removed:
-                log.info("服务正在移除，忽略停止命令")
-                return {"status": "in_progress", "message": "正在移除服务"}
+                log.info("服务正在停止，忽略停止命令")
+                return {"status": "in_progress", "message": "服务正在停止"}
             log.info("停止命令执行完成")
             return {"status": "succeeded"}
         except Exception as ex:
@@ -463,10 +553,10 @@ class DockerGTNHControl(GTNHControl):
                 state = self._state(client)
                 written = state.writes_on_cleanup
                 if not state.cleanup():
-                    log.info("服务正在移除，忽略重启命令")
+                    log.info("服务正在停止，忽略重启命令")
                     return {
                         "status": "in_progress",
-                        "message": "正在移除服务，重启未执行",
+                        "message": "服务正在停止，重启未执行",
                     }
                 image = self._image(client)
                 written = True

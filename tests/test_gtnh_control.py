@@ -182,7 +182,12 @@ def finish(engine, action):
     result = engine.client.post(BASE + "/" + action, headers={"X-Trace-ID": "op-1"})
     assert result.status_code == 202
     assert result.json["data"]["accepted"]
-    assert "已提交" in result.json["message"]
+    assert result.json["message"] in {
+        "正在启动服务",
+        "正在停止服务",
+        "服务正在停止",
+        "正在重启服务",
+    }
     assert "message" not in result.json["data"]
     assert result.headers["X-Trace-ID"] == "op-1"
     assert result.headers["Cache-Control"] == "no-store"
@@ -247,7 +252,7 @@ def test_stop_then_remove_keeps_mounts_and_volumes(engine):
         ("DELETE", f"/containers/{old_id}"),
     ]
     snapshot = engine.client.get(BASE + "/status").json["data"]
-    assert snapshot["state"] == "absent" and snapshot["running"] is False
+    assert snapshot["state"] == "stopped" and snapshot["running"] is False
     assert snapshot["ready"] is False
     assert set(snapshot) == {"state", "running", "ready", "checked_at"}
 
@@ -283,7 +288,7 @@ def test_operations_do_not_query_state_after_commands(engine, action):
 def test_start_result_is_not_a_running_state_snapshot(engine):
     engine.start_state = "exited"
     assert finish(engine, "start") == {"status": "succeeded"}
-    assert engine.client.get(BASE + "/status").json["data"]["state"] == "exited"
+    assert engine.client.get(BASE + "/status").json["data"]["state"] == "stopped"
 
 
 def test_engine_remove_rejection_stops_restart_without_forcing(engine):
@@ -301,7 +306,7 @@ def test_engine_remove_rejection_stops_restart_without_forcing(engine):
 def test_already_in_target_state_does_not_write(engine, action):
     if action == "start":
         existing(engine)
-    expected_message = "服务已启动" if action == "start" else "服务不存在"
+    expected_message = "服务已经启动" if action == "start" else "服务已经停止"
     for _ in range(2):
         result = engine.client.post(BASE + "/" + action)
         assert result.status_code == 200
@@ -311,7 +316,7 @@ def test_already_in_target_state_does_not_write(engine, action):
             "data": {
                 "accepted": False,
                 "in_progress": False,
-                "state": "running" if action == "start" else "absent",
+                "state": "started" if action == "start" else "stopped",
             },
         }
         assert result.headers["Cache-Control"] == "no-store"
@@ -321,15 +326,73 @@ def test_already_in_target_state_does_not_write(engine, action):
     assert not (engine.control.workspace / "operation.lock").exists()
 
 
+def test_start_reports_starting_without_exposing_rcon(engine, monkeypatch):
+    existing(engine)
+
+    def unavailable(settings):
+        raise service.rcon_service.RconConnectionError("private")
+
+    monkeypatch.setattr(service.rcon_service, "probe_server", unavailable)
+    result = engine.client.post(BASE + "/start")
+    assert result.status_code == 202
+    assert result.json["data"] == {
+        "accepted": False,
+        "in_progress": True,
+        "state": "starting",
+    }
+    assert result.json["message"] == "服务正在启动"
+    assert "RCON" not in result.json["message"]
+
+
+def test_stop_reports_stopping_without_exposing_rcon(engine, monkeypatch):
+    existing(engine)
+
+    def unavailable(settings):
+        raise service.rcon_service.RconTimeoutError("private")
+
+    monkeypatch.setattr(service.rcon_service, "probe_server", unavailable)
+    result = engine.client.post(BASE + "/stop")
+    assert result.status_code == 202
+    assert result.json["data"] == {
+        "accepted": True,
+        "in_progress": True,
+        "state": "stopping",
+    }
+    assert result.json["message"] == "服务正在停止"
+    assert "RCON" not in result.json["message"]
+    engine.control.task.join(timeout=2)
+
+
 @pytest.mark.parametrize("status", ["created", "exited"])
-def test_stop_still_cleans_up_existing_stopped_container(engine, status):
+def test_stop_reports_existing_stopped_container_without_removal(engine, status):
     existing(engine, status=status)
-    assert finish(engine, "stop")["status"] == "succeeded"
-    assert writes(engine) == [("DELETE", f"/containers/{engine.id}")]
+    result = engine.client.post(BASE + "/stop")
+    assert result.status_code == 200
+    assert result.json["message"] == "服务已经停止"
+    assert result.json["data"] == {
+        "accepted": False,
+        "in_progress": False,
+        "state": "stopped",
+    }
+    assert writes(engine) == []
 
 
-@pytest.mark.parametrize("action", ["stop", "restart"])
-@pytest.mark.parametrize("initial_state", ["exited", "running"])
+@pytest.mark.parametrize("status", ["created", "exited"])
+def test_start_cleans_existing_stopped_container(engine, status):
+    existing(engine, status=status)
+    old_id = engine.id
+    assert finish(engine, "start")["status"] == "succeeded"
+    assert writes(engine) == [
+        ("DELETE", f"/containers/{old_id}"),
+        ("POST", "/containers/create"),
+        ("POST", f"/containers/{engine.id}/start"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("action", "initial_state"),
+    [("stop", "running"), ("restart", "exited"), ("restart", "running")],
+)
 @pytest.mark.parametrize("exit_code,oom", [(1, False), (137, True)])
 def test_stop_cleanup_does_not_depend_on_exit_reason(
     engine, action, initial_state, exit_code, oom
@@ -353,16 +416,18 @@ def test_stop_cleanup_does_not_depend_on_exit_reason(
 
 @pytest.mark.parametrize("status", ["created", "exited"])
 @pytest.mark.parametrize("field,value", [("signal", "SIGKILL"), ("auto_remove", True)])
-def test_stopped_container_does_not_require_stop_configuration(
+def test_stopped_container_stop_does_not_require_stop_configuration(
     engine, status, field, value
 ):
     existing(engine, status=status)
     setattr(engine, field, value)
-    assert finish(engine, "stop")["status"] == "succeeded"
-    assert writes(engine) == [("DELETE", f"/containers/{engine.id}")]
+    result = engine.client.post(BASE + "/stop")
+    assert result.status_code == 200
+    assert result.json["message"] == "服务已经停止"
+    assert writes(engine) == []
 
 
-@pytest.mark.parametrize("status", ["created", "exited", "paused", "restarting"])
+@pytest.mark.parametrize("status", ["paused"])
 def test_start_conflicting_state_is_rejected_before_scheduling(engine, status):
     existing(engine, status=status)
     result = engine.client.post(BASE + "/start")
@@ -410,7 +475,7 @@ def test_preflight_does_not_block_other_workers(engine):
     finally:
         engine.gate.set()
         result = first_request.get(timeout=2)
-    assert result.status_code == 200 and result.json["message"] == "服务已启动"
+    assert result.status_code == 200 and result.json["message"] == "服务已经启动"
     assert engine.control.task is None
     assert not (engine.control.workspace / "operation.lock").exists()
 
@@ -439,7 +504,7 @@ def test_configured_name_controls_existing_container_without_owner(
     engine.labels = labels
     if action == "start":
         result = engine.client.post(BASE + "/start")
-        assert result.status_code == 200 and result.json["message"] == "服务已启动"
+        assert result.status_code == 200 and result.json["message"] == "服务已经启动"
         assert writes(engine) == []
     else:
         assert finish(engine, action)["status"] == "succeeded"
@@ -474,6 +539,11 @@ def test_new_controller_stops_container_from_previous_start_by_name(engine):
 def test_failed_stop_never_removes_or_starts(engine, field, value, error):
     existing(engine)
     setattr(engine, field, value)
+    if field == "status":
+        response = engine.client.post(BASE + "/restart")
+        assert response.status_code == 409 and response.json["code"] == 1103
+        assert writes(engine) == []
+        return
     operation = finish(engine, "restart")
     assert operation["error"] == error
     assert operation["status"] in ("failed", "uncertain")
@@ -497,8 +567,9 @@ def test_failed_start_retains_created_container_for_explicit_cleanup(engine):
     assert engine.exists and engine.status == "created"
     assert not any(method == "DELETE" for method, _ in writes(engine))
     engine.fail = None
-    assert finish(engine, "stop")["status"] == "succeeded"
-    assert not engine.exists
+    assert finish(engine, "restart")["status"] == "succeeded"
+    assert any(method == "DELETE" for method, _ in writes(engine))
+    assert engine.exists
 
 
 def test_stop_timeout_does_not_block_later_explicit_requests(engine, caplog):
@@ -516,7 +587,7 @@ def test_stop_timeout_does_not_block_later_explicit_requests(engine, caplog):
         other.extensions["gtnh_control"],
     )
     result = engine.client.post(BASE + "/start")
-    assert result.status_code == 200 and result.json["message"] == "服务已启动"
+    assert result.status_code == 200 and result.json["message"] == "服务已经启动"
     assert len(writes(engine)) == 1
     assert finish(engine, "stop")["status"] == "succeeded"
     assert not engine.exists
@@ -542,8 +613,15 @@ def test_repeated_operations_are_submitted_independently(engine, action, other_w
             assert response.status_code == 202
             data = response.json["data"]
             assert data["accepted"] and data["in_progress"]
-            assert data["state"] == ("absent" if action == "start" else "running")
-            assert "已提交" in response.json["message"]
+            assert data["state"] == ("stopped" if action == "start" else "started")
+            assert (
+                response.json["message"]
+                == {
+                    "start": "正在启动服务",
+                    "stop": "正在停止服务",
+                    "restart": "正在重启服务",
+                }[action]
+            )
             assert "message" not in data
         assert first_task is not second_task
         gevent.sleep(0)
@@ -693,7 +771,7 @@ def test_legacy_journal_and_owner_files_are_ignored(engine, contents):
         other.extensions["gtnh_control"],
     )
     result = engine.client.post(BASE + "/start")
-    assert result.status_code == 200 and result.json["message"] == "服务已启动"
+    assert result.status_code == 200 and result.json["message"] == "服务已经启动"
     assert finish(engine, "stop")["status"] == "succeeded"
     assert finish(engine, "start")["status"] == "succeeded"
     for name in ("operation.json", "operation.lock", "owner", "owner.lock"):
@@ -1097,7 +1175,7 @@ def test_generated_name_is_used_for_inspection_and_creation(engine):
     engine.app.extensions["gtnh_control"] = control
     assert finish(engine, "start")["status"] == "succeeded"
     assert engine.created == 1
-    assert engine.client.get(BASE + "/status").json["data"]["state"] == "running"
+    assert engine.client.get(BASE + "/status").json["data"]["state"] == "started"
     assert engine.created_body["Labels"] == {}
     assert finish(engine, "stop")["status"] == "succeeded"
 
@@ -1224,9 +1302,9 @@ def test_removing_is_reported_without_a_new_task(engine, action):
 
     existing(engine, "removing")
     response = engine.client.get(BASE + "/status")
-    assert response.json["message"] == "正在移除服务"
+    assert response.json["message"] == "服务正在停止"
     assert set(response.json["data"]) == {"state", "running", "ready", "checked_at"}
-    assert response.json["data"]["state"] == "removing"
+    assert response.json["data"]["state"] == "stopping"
     assert response.json["data"]["running"] is False
     assert response.json["data"]["ready"] is False
     assert ControlResponseSchema().validate(response.json) == {}
@@ -1235,16 +1313,16 @@ def test_removing_is_reported_without_a_new_task(engine, action):
     assert result.json["data"] == {
         "accepted": False,
         "in_progress": True,
-        "state": "removing",
+        "state": "stopping",
     }
-    assert result.json["message"] == "正在移除服务"
+    assert result.json["message"] == "服务正在停止"
     assert ControlOperationResponseSchema().validate(result.json) == {}
     assert engine.control.task is None and writes(engine) == []
     # 每次查询读取 Engine，不把移除状态缓存到 worker 或任务文件。
     engine.exists = False
     result = engine.client.get(BASE + "/status")
-    assert result.json["data"]["state"] == "absent"
-    assert result.json["message"] == "服务不存在"
+    assert result.json["data"]["state"] == "stopped"
+    assert result.json["message"] == "服务已经停止"
     assert "container_id" not in result.json["data"]
 
 
@@ -1257,7 +1335,7 @@ def test_background_detects_removing_after_submission(engine, action, caplog):
     existing(engine, "removing")
     engine.control.task.join(timeout=2)
     assert engine.control.task.value["status"] == "in_progress"
-    assert "服务正在移除，忽略" in caplog.text and "ControlUncertain" not in caplog.text
+    assert "服务正在停止，忽略" in caplog.text and "ControlUncertain" not in caplog.text
     assert writes(engine) == []
 
 
@@ -1370,8 +1448,8 @@ def test_three_stops_handle_concurrent_removal_without_uncertain_errors(
         "in_progress",
         "succeeded",
     ]
-    assert "服务正在移除，忽略" in caplog.text and "ControlUncertain" not in caplog.text
-    assert engine.client.get(BASE + "/status").json["data"]["state"] == "absent"
+    assert "服务正在停止，忽略" in caplog.text and "ControlUncertain" not in caplog.text
+    assert engine.client.get(BASE + "/status").json["data"]["state"] == "stopped"
 
 
 @pytest.mark.parametrize("action", ["start", "restart"])
@@ -1430,13 +1508,13 @@ def test_stop_can_outlast_engine_timeout(engine):
 @pytest.mark.parametrize(
     ("status", "expected_message"),
     [
-        ("running", "服务运行且 RCON 可用"),
-        ("created", "服务已创建"),
-        ("exited", "服务已停止"),
-        ("paused", "服务已暂停"),
+        ("running", "服务已经启动"),
+        ("created", "服务已经停止"),
+        ("exited", "服务已经停止"),
+        ("paused", "服务状态异常"),
         ("restarting", "服务正在重启"),
         ("dead", "服务状态异常"),
-        ("custom-unknown", "服务状态未知"),
+        ("custom-unknown", "服务状态异常"),
     ],
 )
 def test_status_messages_describe_service_without_container_jargon(
@@ -1449,6 +1527,7 @@ def test_status_messages_describe_service_without_container_jargon(
     assert set(response.json["data"]) == {"state", "running", "ready", "checked_at"}
     assert response.json["data"]["ready"] is (status == "running")
     assert "容器" not in response.json["message"]
+    assert "RCON" not in response.json["message"]
 
 
 def test_status_reports_unavailable_rcon_without_losing_lifecycle_state(
@@ -1462,15 +1541,15 @@ def test_status_reports_unavailable_rcon_without_losing_lifecycle_state(
     monkeypatch.setattr(service.rcon_service, "probe_server", unavailable)
     response = engine.client.get(BASE + "/status")
     assert response.status_code == 200
-    assert response.json["data"]["state"] == "running"
+    assert response.json["data"]["state"] == "starting"
     assert response.json["data"]["running"] is True
     assert response.json["data"]["ready"] is False
-    assert response.json["message"] == "服务进程正在运行，但RCON 不可用"
+    assert response.json["message"] == "服务正在启动"
 
 
 @pytest.mark.parametrize(
     ("status", "expected_message"),
-    [("dead", "服务状态异常"), ("custom-unknown", "服务状态未知")],
+    [("dead", "服务状态异常"), ("custom-unknown", "服务状态异常")],
 )
 def test_unsupported_states_report_snapshot_and_reject_operations(
     engine, status, expected_message
@@ -1478,7 +1557,7 @@ def test_unsupported_states_report_snapshot_and_reject_operations(
     existing(engine, status=status)
     status_response = engine.client.get(BASE + "/status").json
     assert status_response["message"] == expected_message
-    assert status_response["data"]["state"] == status
+    assert status_response["data"]["state"] == "unavailable"
     assert status_response["data"]["running"] is False
     assert status_response["data"]["ready"] is False
 
@@ -1488,10 +1567,9 @@ def test_unsupported_states_report_snapshot_and_reject_operations(
     assert engine.control.task is None
 
     for action in ("stop", "restart"):
-        assert finish(engine, action) == {
-            "status": "failed",
-            "error": "ControlConflict",
-        }
+        response = engine.client.post(BASE + "/" + action)
+        assert response.status_code == 409 and response.json["code"] == 1103
+    assert engine.control.task is None
     assert writes(engine) == []
 
 
@@ -1504,15 +1582,17 @@ def test_background_start_handles_concurrent_running_and_exited_states(engine):
     assert writes(engine) == []
 
     engine.exists = False
+    old_id = engine.id
     response = engine.client.post(BASE + "/start")
     assert response.status_code == 202
     existing(engine, status="exited")
     engine.control.task.join(timeout=2)
-    assert engine.control.task.value == {
-        "status": "failed",
-        "error": "ControlConflict",
-    }
-    assert writes(engine) == []
+    assert engine.control.task.value == {"status": "succeeded"}
+    assert writes(engine) == [
+        ("DELETE", f"/containers/{old_id}"),
+        ("POST", "/containers/create"),
+        ("POST", f"/containers/{engine.id}/start"),
+    ]
 
 
 @pytest.mark.parametrize("action", ["start", "restart"])

@@ -32,7 +32,7 @@ gtnh_admin 将 api 与 service 拆为同名子包，包含生命周期控制（c
 
 容器按准确名称识别。有效配置 container_name 优先，否则读取 runtime/gtnh/container_name；首次生成 UUID 名称，在 container_name.lock 内通过临时文件、fsync、原子替换持久化，保证多个 worker 共用同一名称。名称锁只用于首次生成，已有文件直接读取；无效文件不自动重置。配置名称不覆盖备用名称文件，取消配置后可复用原生成名称。
 
-POST start/stop/restart 同步查实况，data.state 表示此次预检查状态。已运行的 start、不存在的 stop 返回 200、accepted=false、in_progress=false 与明确提示。removing 返回 202、accepted=false、in_progress=true、“正在移除服务”；启动/重启需等移除完成后重新提交。其他需要执行的请求派发独立 gevent greenlet，返回 202、accepted=true、in_progress=true 和本次具体动作。各启停请求不互斥、不去重，启动与重启遵循下文的维护锁。
+POST start/stop/restart 同步查 Docker 实况，进程运行时再执行 RCON list 判断阶段。对外 state 使用 starting、started、stopping、stopped、restarting、unavailable，不暴露 Docker 原始状态。start 对运行且 ready 的服务返回“服务已经启动”，对运行但未就绪返回“服务正在启动”，对已停止服务提交启动任务。stop 对已停止服务返回“服务已经停止”，对运行服务提交停止任务。restart 依次停止、清理并再启动。需要执行的请求派发独立 gevent greenlet，返回 202、accepted=true、in_progress=true 和阶段文案。各启停请求不去重，启动、停止和重启遵循维护锁。
 
 各请求使用独立 SDK 会话，再次查询名称与状态，随后固定容器 ID 操作。Engine 处理并发冲突，后端不串行化这些操作，也不把多步调用视为事务。start 创建并运行；stop 停止并删除；restart 在一个后台任务中停止删除后重建。已存在但未运行的容器需先 stop 清理。
 
@@ -40,7 +40,7 @@ stop 对 running/restarting 不传 timeout，遵循容器 StopTimeout 或 Engine
 
 不维护 operation.lock、operation.json、owner 或 owner.lock；旧文件不读取、不修改。后台不再对 start/stop/remove 追加 inspect 或 reload，也不生成结果状态快照；只记录命令执行结果，服务状态由用户调用 status 查询。任务结果仅存于当前 greenlet，进程退出不恢复执行；后续请求重新读实况，不受历史任务影响。所有 worker 使用相同配置与 runtime，以复用持久化容器名。
 
-GET status 是有界的只读检查，data 含 state/running/ready/checked_at（不暴露 container_id）。Docker 负责生命周期实况，running 时 rcon_service 执行一次只读 list 确认应用可用。没有容器返回 absent，removing 提示“正在移除服务”，RCON 失败时保留 Docker 状态并返回 ready=false。后台 409 不缓存、不回写已发出的 HTTP 响应；Docker 停止等待时仍可能报告 running。GET info 仅返回 healthy 与 elapsed_ms，异常说明放顶层 message，不输出底层驱动、URL、宿主机、环境、凭据或证书内容。
+GET status 是有界的只读检查，data 含 state/running/ready/checked_at（不暴露 container_id）。Docker 负责进程实况，running 时 rcon_service 执行一次只读 list。成功返回 state=started、ready=true；连接不可用或超时返回 state=starting、ready=false 和“服务正在启动”。停止中的容器返回 stopping，已停止返回 stopped，不支持状态返回 unavailable。后台 409 不缓存、不回写已发出的 HTTP 响应。GET info 仅返回 healthy 与 elapsed_ms，异常说明放顶层 message，不输出底层驱动、URL、宿主机、环境、凭据或证书内容。
 
 ## 备份文件与撤销
 
@@ -48,7 +48,7 @@ GET status 是有界的只读检查，data 含 state/running/ready/checked_at（
 
 模组直接写入 ZIP，首次扫描及文件变化时检查中央目录、内部路径和所需文件，检查前后比较元数据。无法读取的包在修改后 30 秒内标记 pending，超过后为 invalid。恢复时重新验证文件身份，逐项解压选中的两个目录并校验 CRC。只接受普通文件和目录，拒绝链接、路径穿越、加密、重复目标和危险文件名。解压总量上限 256 GiB，并预留 64 MiB 空间。
 
-启动、停止和重启在派发前获取 maintenance.lock 共享锁，任务结束后释放。删除也需共享锁。恢复和撤销独占该锁，提交前与目录切换前通过 control.status() 确认 absent。手动备份触发在独占窗口内完成就绪检查与命令提交，避免与生命周期动作和存档切换并发。ZIP 解压至运行目录后，先移出两份旧目录，再移入两份新目录。每步记录进度，失败反序还原。回滚将指定操作前的存档复制到 staging，当前进度成为新任务的回滚点。成功状态和超额点过期标记在同一 SQLite 事务中提交，再校验并清理过期目录。数据库记录和目录重命名无法组成单个事务，进程异常退出后的处理见[部署说明](deployment.md#备份部署与故障处理)。
+启动、停止和重启在派发前获取 maintenance.lock 共享锁，任务结束后释放。删除也需共享锁。恢复和撤销独占该锁，提交前与目录切换前通过 control.status() 确认 state=stopped。手动备份触发在独占窗口内完成就绪检查与命令提交，避免与生命周期动作和存档切换并发。ZIP 解压至运行目录后，先移出两份旧目录，再移入两份新目录。每步记录进度，失败反序还原。回滚将指定操作前的存档复制到 staging，当前进度成为新任务的回滚点。成功状态和超额点过期标记在同一 SQLite 事务中提交，再校验并清理过期目录。数据库记录和目录重命名无法组成单个事务，进程异常退出后的处理见[部署说明](deployment.md#备份部署与故障处理)。
 
 ## 配置与日志
 

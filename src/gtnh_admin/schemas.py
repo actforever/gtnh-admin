@@ -89,7 +89,17 @@ class WhitelistChangeResponseSchema(ApiResponseSchema):
 class ServerStateSchema(Schema):
     state = fields.String(
         required=True,
-        metadata={"description": "服务当前状态（含 removing），不存在为 absent"},
+        metadata={
+            "description": "服务阶段",
+            "enum": [
+                "starting",
+                "started",
+                "stopping",
+                "stopped",
+                "restarting",
+                "unavailable",
+            ],
+        },
     )
     running = fields.Boolean(
         required=True, metadata={"description": "服务进程是否正在运行"}
@@ -115,7 +125,17 @@ class SubmissionSchema(Schema):
     )
     state = fields.String(
         required=True,
-        metadata={"description": "提交前检查到的服务状态，不是任务结果"},
+        metadata={
+            "description": "提交前检查到的服务阶段，不是任务结果",
+            "enum": [
+                "starting",
+                "started",
+                "stopping",
+                "stopped",
+                "restarting",
+                "unavailable",
+            ],
+        },
     )
 
 

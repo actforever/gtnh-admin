@@ -243,7 +243,7 @@ class GTNHBackupService:
             return self._operation(row)
 
     def _check_stopped(self):
-        if self.control.status()["state"] != "absent":
+        if self.control.status()["state"] != "stopped":
             raise BackupConflict("请先停止服务并等待服务移除完成")
         if any(
             p.name.startswith("start-") and p.suffix == ".pending"

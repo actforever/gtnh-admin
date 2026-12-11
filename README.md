@@ -188,22 +188,23 @@ gtnh.enabled 控制模块初始化和全部控制接口；gtnh.control.driver �
 | POST /api/v1/gtnh/control/stop | 先查状态；不存在直接提示，否则后台停止删除 |
 | POST /api/v1/gtnh/control/restart | 后台停止、删除，再创建运行 |
 
-接口不接受参数或正文。start/stop/restart 先同步检查 Docker 状态，返回的 data.state 是提交前的状态，不是任务结果。accepted 表示本次是否创建任务；in_progress 表示本次已提交任务，或 Docker 当前正在移除容器。
+接口不接受参数或正文。start/stop/restart 先同步检查 Docker 状态，并在进程运行时可执行一次 RCON list 探测用于区分阶段。返回的 data.state 是提交前阶段，不是任务结果。accepted 表示本次是否创建任务；in_progress 表示服务仍处于启动、停止或重启阶段。
 
 | 场景 | HTTP | 提示与行为 |
 | --- | --- | --- |
-| start 时已运行 | 200 | 服务已启动，不创建任务 |
-| stop 时已不存在 | 200 | 服务不存在，不创建任务 |
-| 任一写接口遇到 removing | 202 | 正在移除服务，accepted=false、in_progress=true；启动/重启需在移除完成后重新提交 |
-| start 时不存在 | 202 | 已提交启动操作 |
-| stop 时运行中 | 202 | 已提交停止操作 |
-| stop 时已退出 | 202 | 已提交移除操作 |
+| start 时进程运行且 ready=true | 200 | 服务已经启动，state=started，不创建任务 |
+| start 时进程运行且 ready=false | 202 | 服务正在启动，state=starting，accepted=false、in_progress=true |
+| start 时服务已停止 | 202 | 正在启动服务，state=stopped，并创建任务 |
+| stop 时进程运行且 ready=true | 202 | 正在停止服务，state=started，并创建任务 |
+| stop 时进程运行且 ready=false | 202 | 服务正在停止，state=stopping，并创建任务 |
+| stop 时服务已停止 | 200 | 服务已经停止，state=stopped，不创建任务 |
+| 任一写接口遇到 stopping | 202 | 服务正在停止，accepted=false、in_progress=true；启动或重启需等待停止完成 |
 
-需要执行时 accepted=true、in_progress=true。各启停请求独立提交，启动、停止和重启受存档维护保护。后台只对同一容器的删除 409 `removal of container … is already in progress` 提示“正在移除服务”；停止/删除的 404 提示“服务不存在”，按已清理处理。其他 409 仍为冲突，网络异常和超时仍报错。重启遇到正在移除会中止本次后续创建，不会自动等待或重试。
+需要执行时 accepted=true、in_progress=true。各启停请求独立提交，启动、停止和重启受存档维护保护。重启依次停止、清理并再启动服务，失败时中止后续步骤。后台只对同一容器的删除 409 `removal of container … is already in progress` 提示“服务正在停止”；停止/删除的 404 按已停止处理。其他 409 仍为冲突，网络异常和超时仍报错。
 
-status 的 data 包含 state、running、ready、checked_at，状态说明放在顶层 message（removing 为“正在移除服务”，absent 为“服务不存在”）；写接口的 data 仅含 accepted、in_progress、state，操作说明同样放顶层 message；info 的 data 仅含 healthy、elapsed_ms，不暴露底层容器或驱动细节。服务进程存在时 status 执行一次只读 RCON list：running 表示进程存在，ready 表示服务端当前能处理游戏命令。RCON 失败时 status 仍返回生命周期快照，ready=false。不缓存异步任务结果，不追加状态确认查询；后台稍后收到的响应不会改写已经返回的 HTTP 内容。
+status 的 data 包含 state、running、ready、checked_at。state 使用 starting、started、stopping、stopped、restarting、unavailable，对外文案分别为“服务正在启动”“服务已经启动”“服务正在停止”“服务已经停止”“服务正在重启”“服务状态异常”。running 只表示进程存在，ready 表示当前可以处理游戏命令。RCON 探测失败时 status 仍返回生命周期快照，ready=false，不向 control 接口暴露 RCON 错误细节。写接口的 data 仅含 accepted、in_progress、state；info 的 data 仅含 healthy、elapsed_ms。
 
-runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，多个 worker 共用。启动和重启共享 maintenance.lock，恢复和撤销独占。旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
+runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，多个 worker 共用。启动、停止和重启共享 maintenance.lock，恢复和撤销独占。旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
 
 stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出则由 Engine 终止进程，stop 成功返回后执行删除，保留挂载目录和卷。后端任务超时不会取消 Engine 已收到的请求，也不自动重试。世界与配置仍须通过 volumes 持久化，镜像入口应能处理停止信号并及时保存，详见 [部署说明](docs/deployment.md)。
 
@@ -259,7 +260,7 @@ GTNH 2.8.4 通过 ServerUtilities 创建备份。先设置 `gtnh.backup.server_d
 
 文件名供前端展示，删除和恢复只接受列表中的 UUID。等待 pending 变为 ready 后重新取最新 ID。invalid 表示 ZIP 无效或不符合恢复要求。模组自动轮换后，消失的文件会从列表移除。创建备份时请等 ZIP 就绪后再停服。
 
-1. 等待备份列表中的目标 ZIP 变为 ready。触发新备份要求 `status.ready=true`。调用 `POST /api/v1/gtnh/control/stop`，轮询控制接口 `status` 直到 `state=absent`。
+1. 等待备份列表中的目标 ZIP 变为 ready。触发新备份要求 `status.ready=true`。调用 `POST /api/v1/gtnh/control/stop`，轮询控制接口 `status` 直到 `state=stopped`。
 2. 恢复时传入列表中的 backup_id。回滚时从 history 中选取 can_rollback=true 的记录，传入它的 operation_id，可回到那次恢复或回滚**之前**的进度。
 3. 轮询备份 `status?operation_id=...`。成功状态分别为 `succeeded` 和 `rolled_back`。核对后手动启动服务。遇到 `failed` 查看 error，`recovery_required` 须先[人工核对目录](docs/deployment.md#备份部署与故障处理)。
 
