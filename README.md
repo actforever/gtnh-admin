@@ -251,14 +251,15 @@ GTNH 2.8.4 通过 ServerUtilities 创建备份。先设置 `gtnh.backup.server_d
 | 方法与路径 | 用法 |
 | --- | --- |
 | POST /api/v1/gtnh/rcon/backup/start | 独占维护窗口内确认服务 ready 后返回 202。新提交为 accepted=true，已有任务为 false，完成情况查列表 |
-| GET /api/v1/gtnh/backup/list | 同步 backups/，返回 count、backups。按文件修改时间倒序，每项有 id、filename、created_at（UTC 修改时间）、size（字节）、status |
+| GET /api/v1/gtnh/backup/list | 同步 backups/，返回 count、backups。按文件修改时间倒序，每项有 id、filename、display_name、description、created_at、size、status |
+| PATCH /api/v1/gtnh/backup/metadata | JSON 传入 backup_id，以及可选的 display_name、description。仅更新展示元数据，不修改 ZIP 文件名 |
 | POST /api/v1/gtnh/backup/delete?backup_id=UUID | 永久删除指定的 ready ZIP，成功返回 200 |
 | POST /api/v1/gtnh/backup/restore?backup_id=UUID | 恢复 ready 备份，返回 202 和 operation_id |
 | POST /api/v1/gtnh/backup/rollback?operation_id=UUID | 回到指定操作前的存档，同时保存当前进度。返回 202 和新 operation_id |
 | GET /api/v1/gtnh/backup/history | data.operations 按提交顺序倒序列出恢复和回滚，含 created_at、action、state、source_operation_id 和 can_rollback |
 | GET /api/v1/gtnh/backup/status | 返回最新任务。用 operation_id 查询指定任务及其 can_rollback |
 
-文件名供前端展示，删除和恢复只接受列表中的 UUID。等待 pending 变为 ready 后重新取最新 ID。invalid 表示 ZIP 无效或不符合恢复要求。模组自动轮换后，消失的文件会从列表移除。创建备份时请等 ZIP 就绪后再停服。
+filename 始终来自 ServerUtilities，只读且不可修改。display_name 默认为 filename，可用 metadata 接口改名；description 用于说明用途。两者绑定 backup_id，ZIP 内容或身份变化并获得新 UUID 后不会继承旧元数据。删除和恢复只接受列表中的 UUID。等待 pending 变为 ready 后重新取最新 ID。invalid 表示 ZIP 无效或不符合恢复要求。模组自动轮换后，消失的文件会从列表移除。创建备份时请等 ZIP 就绪后再停服。
 
 1. 等待备份列表中的目标 ZIP 变为 ready。触发新备份要求 `status.ready=true`。调用 `POST /api/v1/gtnh/control/stop`，轮询控制接口 `status` 直到 `state=stopped`。
 2. 恢复时传入列表中的 backup_id。回滚时从 history 中选取 can_rollback=true 的记录，传入它的 operation_id，可回到那次恢复或回滚**之前**的进度。

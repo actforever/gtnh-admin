@@ -1,6 +1,13 @@
 """GTNH 控制与备份接口的请求和响应结构。"""
 
-from marshmallow import Schema, fields, validate
+from marshmallow import (
+    Schema,
+    ValidationError,
+    fields,
+    pre_load,
+    validate,
+    validates_schema,
+)
 
 from common.http.schemas import ApiResponseSchema
 
@@ -166,9 +173,43 @@ class OperationQuerySchema(Schema):
     operation_id = fields.UUID(metadata={"description": "省略时返回最近一次任务"})
 
 
+class BackupMetadataUpdateSchema(Schema):
+    backup_id = fields.UUID(required=True)
+    display_name = fields.String(
+        allow_none=True,
+        validate=validate.Length(max=80),
+        metadata={"description": "展示名称；null 或空字符串恢复为原始文件名"},
+    )
+    description = fields.String(
+        allow_none=True,
+        validate=validate.Length(max=500),
+        metadata={"description": "备份用途说明；null 或空字符串表示无描述"},
+    )
+
+    @pre_load
+    def normalize_empty_text(self, data, **kwargs):
+        if not isinstance(data, dict):
+            return data
+        for name in ("display_name", "description"):
+            value = data.get(name)
+            if isinstance(value, str):
+                value = value.strip()
+                data[name] = value or None
+        return data
+
+    @validates_schema
+    def require_change(self, data, **kwargs):
+        if "display_name" not in data and "description" not in data:
+            raise ValidationError("至少提供 display_name 或 description")
+
+
 class BackupSchema(Schema):
     id = fields.UUID(required=True)
     filename = fields.String(required=True, metadata={"description": "仅供展示"})
+    display_name = fields.String(
+        required=True, metadata={"description": "默认等于原始文件名"}
+    )
+    description = fields.String(required=True, allow_none=True)
     size = fields.Integer(required=True, metadata={"description": "压缩包字节数"})
     created_at = fields.DateTime(
         required=True, metadata={"description": "文件修改时间（UTC）"}
@@ -185,6 +226,10 @@ class BackupListSchema(Schema):
 
 class BackupListResponseSchema(ApiResponseSchema):
     data = fields.Nested(BackupListSchema, required=True)
+
+
+class BackupResponseSchema(ApiResponseSchema):
+    data = fields.Nested(BackupSchema, required=True)
 
 
 class RestoreSubmissionSchema(Schema):

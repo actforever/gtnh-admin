@@ -12,7 +12,9 @@ from gtnh_admin.api.control_api import handle_control_error
 from gtnh_admin.schemas import (
     BackupHistoryResponseSchema,
     BackupListResponseSchema,
+    BackupMetadataUpdateSchema,
     BackupQuerySchema,
+    BackupResponseSchema,
     BackupStatusResponseSchema,
     OperationQuerySchema,
     RestoreResponseSchema,
@@ -45,11 +47,14 @@ def handle_backup_error(ex):
 
 @bp.before_request
 def reject_extra_input():
-    if request.stream.read(1) or any(len(v) != 1 for _, v in request.args.lists()):
+    if request.endpoint != "gtnh_backup.update_metadata" and request.stream.read(1):
+        return response.fail("不接受请求体或重复参数")
+    if any(len(v) != 1 for _, v in request.args.lists()):
         return response.fail("不接受请求体或重复参数")
     if request.args and request.endpoint in (
         "gtnh_backup.list_backups",
         "gtnh_backup.history",
+        "gtnh_backup.update_metadata",
     ):
         return response.fail("接口不接受参数")
 
@@ -91,6 +96,15 @@ def delete(arguments):
     """永久删除指定的已就绪备份。"""
     _backup().delete(str(arguments["backup_id"]))
     return response.ok(message="已删除备份")
+
+
+@bp.route("/gtnh/backup/metadata", methods=["PATCH"], parameters=TRACE_PARAMETERS)
+@bp.arguments(BackupMetadataUpdateSchema, location="json", unknown=RAISE)
+@_response(BackupResponseSchema)
+def update_metadata(arguments):
+    """更新备份展示名称和描述，不修改原始 ZIP 文件名。"""
+    backup_id = str(arguments.pop("backup_id"))
+    return response.ok(_backup().update_metadata(backup_id, arguments))
 
 
 @bp.route("/gtnh/backup/restore", methods=["POST"], parameters=TRACE_PARAMETERS)

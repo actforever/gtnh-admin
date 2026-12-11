@@ -137,6 +137,8 @@ def test_list_and_delete_with_persistent_ids(site):
     assert first["filename"] == other.name
     assert second["filename"] == NAME and second["id"] == site.id
     assert second["size"] == site.path.stat().st_size
+    assert second["display_name"] == NAME
+    assert second["description"] is None
     assert UUID(site.id).version == 4
     assert str(site.server) not in result.text
     assert client.get(BASE + "/status").json["data"]["state"] == "idle"
@@ -147,7 +149,97 @@ def test_list_and_delete_with_persistent_ids(site):
     assert client.get(BASE + "/list").json["data"] == {"count": 0, "backups": []}
 
 
+def test_backup_metadata_does_not_rename_file(site):
+    response = site.client.patch(
+        BASE + "/metadata",
+        json={
+            "backup_id": site.id,
+            "display_name": "  Boss 前存档  ",
+            "description": "用于回滚最终战失败。",
+        },
+    )
+    assert response.status_code == 200
+    data = response.json["data"]
+    assert schemas.BackupResponseSchema().validate(response.json) == {}
+    assert data["filename"] == NAME
+    assert data["display_name"] == "Boss 前存档"
+    assert data["description"] == "用于回滚最终战失败。"
+    assert site.path.name == NAME
+
+    listed = site.client.get(BASE + "/list").json["data"]["backups"][0]
+    assert listed["display_name"] == "Boss 前存档"
+    assert listed["description"] == "用于回滚最终战失败。"
+
+    partial = site.client.patch(
+        BASE + "/metadata",
+        json={"backup_id": site.id, "description": None},
+    )
+    assert partial.status_code == 200
+    assert partial.json["data"]["display_name"] == "Boss 前存档"
+    assert partial.json["data"]["description"] is None
+
+    reset = site.client.patch(
+        BASE + "/metadata",
+        json={"backup_id": site.id, "display_name": None},
+    )
+    assert reset.status_code == 200
+    assert reset.json["data"]["display_name"] == NAME
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"backup_id": "not-a-uuid", "display_name": "x"},
+        {"backup_id": None, "display_name": "x"},
+        {"backup_id": "11111111-1111-4111-8111-111111111111"},
+        {"display_name": "missing id"},
+    ],
+)
+def test_backup_metadata_rejects_invalid_body(site, body):
+    response = site.client.patch(BASE + "/metadata", json=body)
+    assert response.status_code == 422
+    assert site.path.is_file()
+
+
+def test_backup_metadata_validation_and_methods(site):
+    assert site.client.get(BASE + "/metadata").status_code == 405
+    assert site.client.head(BASE + "/metadata").status_code == 405
+    assert (
+        site.client.patch(
+            BASE + "/metadata",
+            json={"backup_id": site.id, "display_name": "x" * 81},
+        ).status_code
+        == 422
+    )
+    assert (
+        site.client.patch(
+            BASE + "/metadata",
+            json={"backup_id": site.id, "description": "x" * 501},
+        ).status_code
+        == 422
+    )
+    assert (
+        site.client.patch(
+            BASE + "/metadata",
+            json={"backup_id": site.id, "display_name": "name", "unknown": True},
+        ).status_code
+        == 422
+    )
+    assert (
+        site.client.patch(
+            BASE + "/metadata?backup_id=" + site.id,
+            json={"backup_id": site.id, "display_name": "name"},
+        ).status_code
+        == 400
+    )
+
+
 def test_replaced_and_incomplete_archives(site):
+    site.client.patch(
+        BASE + "/metadata",
+        json={"backup_id": site.id, "display_name": "old metadata"},
+    )
     site.path.write_bytes(b"partial")
     assert submit(site).status_code == 409
     assert submit(site, "delete", backup_id=site.id).status_code == 409
@@ -157,6 +249,7 @@ def test_replaced_and_incomplete_archives(site):
     archive(site.path, b"replacement")
     refreshed = site.service.list_backups()["backups"][0]
     assert refreshed["status"] == "ready" and refreshed["id"] != site.id
+    assert refreshed["display_name"] == NAME and refreshed["description"] is None
     assert submit(site, "delete", backup_id=site.id).status_code == 404
     assert site.path.exists()
 

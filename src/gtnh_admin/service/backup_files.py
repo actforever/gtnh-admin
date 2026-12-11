@@ -140,13 +140,26 @@ def scan(workspace, server):
             [(r["id"],) for r in old.values()],
         )
         db.executemany(
-            """INSERT OR REPLACE INTO backups
+            """INSERT INTO backups
                (id, filename, identity, size, mtime_ns, status)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT DO UPDATE SET
+                 id=excluded.id,
+                 filename=excluded.filename,
+                 identity=excluded.identity,
+                 size=excluded.size,
+                 mtime_ns=excluded.mtime_ns,
+                 status=excluded.status,
+                 display_name=CASE WHEN backups.id=excluded.id
+                   THEN backups.display_name ELSE NULL END,
+                 description=CASE WHEN backups.id=excluded.id
+                   THEN backups.description ELSE NULL END""",
             records,
         )
         return db.execute(
-            """SELECT id, filename, size, mtime_ns, status FROM backups
+            """SELECT id, filename, size, mtime_ns, status,
+                      display_name, description
+               FROM backups
                WHERE status!='missing' ORDER BY mtime_ns DESC, filename DESC"""
         ).fetchall()
 

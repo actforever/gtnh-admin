@@ -111,24 +111,49 @@ class GTNHBackupService:
             self.workspace / "backup-index.lock", mode="a", timeout=0
         )
 
+    @staticmethod
+    def _backup_item(row):
+        return {
+            "id": row["id"],
+            "filename": row["filename"],
+            "display_name": row["display_name"] or row["filename"],
+            "description": row["description"],
+            "size": row["size"],
+            "created_at": datetime.fromtimestamp(row["mtime_ns"] / 1e9, timezone.utc),
+            "status": row["status"],
+        }
+
     def list_backups(self):
         self._configured()
         with _storage(), self._index_lock():
             require_directory(self.server)
             rows = _file_io(scan, self.workspace, self.server)
-        backups = [
-            {
-                "id": row["id"],
-                "filename": row["filename"],
-                "size": row["size"],
-                "created_at": datetime.fromtimestamp(
-                    row["mtime_ns"] / 1e9, timezone.utc
-                ),
-                "status": row["status"],
-            }
-            for row in rows
-        ]
+        backups = [self._backup_item(row) for row in rows]
         return {"count": len(backups), "backups": backups}
+
+    def update_metadata(self, backup_id, changes):
+        self._configured()
+        with _storage(), self._index_lock():
+            require_directory(self.server)
+            _file_io(scan, self.workspace, self.server)
+            with model.database(self.workspace) as db:
+                row = db.execute(
+                    "SELECT * FROM backups WHERE id=?", (backup_id,)
+                ).fetchone()
+                if not row or row["status"] == "missing":
+                    raise BackupNotFound("备份不存在，请刷新列表")
+                columns = [
+                    name for name in ("display_name", "description") if name in changes
+                ]
+                db.execute(
+                    f"UPDATE backups SET {', '.join(f'{name}=?' for name in columns)} "
+                    "WHERE id=?",
+                    (*(changes[name] for name in columns), backup_id),
+                )
+                row = db.execute(
+                    "SELECT * FROM backups WHERE id=?", (backup_id,)
+                ).fetchone()
+        return self._backup_item(row)
 
     def delete(self, backup_id):
         self._configured()

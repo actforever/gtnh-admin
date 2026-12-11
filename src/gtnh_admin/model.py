@@ -21,7 +21,9 @@ def init_database(workspace: Path):
                 identity TEXT NOT NULL,
                 size INTEGER NOT NULL,
                 mtime_ns INTEGER NOT NULL,
-                status TEXT NOT NULL
+                status TEXT NOT NULL,
+                display_name TEXT,
+                description TEXT
             );
             CREATE TABLE IF NOT EXISTS restore_operations (
                 id TEXT PRIMARY KEY,
@@ -43,6 +45,11 @@ def init_database(workspace: Path):
                 "ALTER TABLE restore_operations ADD COLUMN expired "
                 "INTEGER NOT NULL DEFAULT 0"
             )
+        backup_columns = {r["name"] for r in db.execute("PRAGMA table_info(backups)")}
+        if "display_name" not in backup_columns:
+            db.execute("ALTER TABLE backups ADD COLUMN display_name TEXT")
+        if "description" not in backup_columns:
+            db.execute("ALTER TABLE backups ADD COLUMN description TEXT")
 
 
 def unsafe_restore(workspace: Path) -> bool:
