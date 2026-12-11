@@ -252,7 +252,7 @@ GTNH 2.8.4 通过 ServerUtilities 创建备份。先设置 `gtnh.backup.server_d
 | --- | --- |
 | POST /api/v1/gtnh/rcon/backup/start | 独占维护窗口内确认服务 ready 后返回 202。新提交为 accepted=true，已有任务为 false，完成情况查列表 |
 | GET /api/v1/gtnh/backup/list | 同步 backups/，返回 count、backups。按文件修改时间倒序，每项有 id、filename、display_name、description、created_at、size、status |
-| PATCH /api/v1/gtnh/backup/metadata | JSON 传入 backup_id，以及可选的 display_name、description。仅更新展示元数据，不修改 ZIP 文件名 |
+| POST /api/v1/gtnh/backup/metadata | JSON 传入 backup_id，以及可选的 display_name、description。仅更新展示元数据，不修改 ZIP 文件名 |
 | POST /api/v1/gtnh/backup/delete?backup_id=UUID | 永久删除指定的 ready ZIP，成功返回 200 |
 | POST /api/v1/gtnh/backup/restore?backup_id=UUID | 服务 stopped 或 started 时恢复 ready 备份，返回 202 和 operation_id |
 | POST /api/v1/gtnh/backup/rollback?operation_id=UUID | 服务 stopped 或 started 时回到指定操作前的存档，同时保存当前进度，返回 202 和新 operation_id |

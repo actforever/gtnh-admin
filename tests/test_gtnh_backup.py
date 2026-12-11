@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+import gevent
 import pytest
 import yaml
 
@@ -150,7 +151,7 @@ def test_list_and_delete_with_persistent_ids(site):
 
 
 def test_backup_metadata_does_not_rename_file(site):
-    response = site.client.patch(
+    response = site.client.post(
         BASE + "/metadata",
         json={
             "backup_id": site.id,
@@ -170,7 +171,7 @@ def test_backup_metadata_does_not_rename_file(site):
     assert listed["display_name"] == "Boss 前存档"
     assert listed["description"] == "用于回滚最终战失败。"
 
-    partial = site.client.patch(
+    partial = site.client.post(
         BASE + "/metadata",
         json={"backup_id": site.id, "description": None},
     )
@@ -178,7 +179,7 @@ def test_backup_metadata_does_not_rename_file(site):
     assert partial.json["data"]["display_name"] == "Boss 前存档"
     assert partial.json["data"]["description"] is None
 
-    reset = site.client.patch(
+    reset = site.client.post(
         BASE + "/metadata",
         json={"backup_id": site.id, "display_name": None},
     )
@@ -197,7 +198,7 @@ def test_backup_metadata_does_not_rename_file(site):
     ],
 )
 def test_backup_metadata_rejects_invalid_body(site, body):
-    response = site.client.patch(BASE + "/metadata", json=body)
+    response = site.client.post(BASE + "/metadata", json=body)
     assert response.status_code == 422
     assert site.path.is_file()
 
@@ -205,29 +206,30 @@ def test_backup_metadata_rejects_invalid_body(site, body):
 def test_backup_metadata_validation_and_methods(site):
     assert site.client.get(BASE + "/metadata").status_code == 405
     assert site.client.head(BASE + "/metadata").status_code == 405
+    assert site.client.patch(BASE + "/metadata").status_code == 405
     assert (
-        site.client.patch(
+        site.client.post(
             BASE + "/metadata",
             json={"backup_id": site.id, "display_name": "x" * 81},
         ).status_code
         == 422
     )
     assert (
-        site.client.patch(
+        site.client.post(
             BASE + "/metadata",
             json={"backup_id": site.id, "description": "x" * 501},
         ).status_code
         == 422
     )
     assert (
-        site.client.patch(
+        site.client.post(
             BASE + "/metadata",
             json={"backup_id": site.id, "display_name": "name", "unknown": True},
         ).status_code
         == 422
     )
     assert (
-        site.client.patch(
+        site.client.post(
             BASE + "/metadata?backup_id=" + site.id,
             json={"backup_id": site.id, "display_name": "name"},
         ).status_code
@@ -236,7 +238,7 @@ def test_backup_metadata_validation_and_methods(site):
 
 
 def test_replaced_and_incomplete_archives(site):
-    site.client.patch(
+    site.client.post(
         BASE + "/metadata",
         json={"backup_id": site.id, "display_name": "old metadata"},
     )
@@ -642,6 +644,49 @@ def test_active_restore_excludes_start_and_delete_across_apps(site, monkeypatch)
     assert submit(site, "delete", backup_id=site.id).status_code == 409
     assert submit(site).status_code == 409
     assert other.get(BASE + "/list").status_code == 200
+    site.service.task.get(timeout=5)
+    assert site.service.status()["state"] == "succeeded"
+
+
+def test_active_restore_coordinates_all_backup_interfaces(site, monkeypatch):
+    first = finish(site)["operation_id"]
+    entered, release = gevent.event.Event(), gevent.event.Event()
+    original = service.extract
+    original_io = service._file_io
+
+    def blocked(func, *args):
+        if func is original:
+            entered.set()
+            assert release.wait(timeout=5)
+        return original_io(func, *args)
+
+    monkeypatch.setattr(service, "_file_io", blocked)
+    assert submit(site).status_code == 202
+    assert entered.wait(timeout=2)
+
+    other = create_app().test_client()
+    backup_start = other.post("/api/v1/gtnh/rcon/backup/start")
+    assert backup_start.status_code == 409
+    assert backup_start.json["code"] == 1103
+    assert (
+        other.post(BASE + "/rollback", query_string={"operation_id": first}).status_code
+        == 409
+    )
+    assert (
+        other.post(BASE + "/delete", query_string={"backup_id": site.id}).status_code
+        == 409
+    )
+
+    metadata = other.post(
+        BASE + "/metadata",
+        json={"backup_id": site.id, "description": "active restore"},
+    )
+    assert metadata.status_code == 200
+    assert other.get(BASE + "/list").status_code == 200
+    assert other.get(BASE + "/history").status_code == 200
+    assert other.get(BASE + "/status").status_code == 200
+
+    release.set()
     site.service.task.get(timeout=5)
     assert site.service.status()["state"] == "succeeded"
 

@@ -98,7 +98,7 @@ def delete(arguments):
     return response.ok(message="已删除备份")
 
 
-@bp.route("/gtnh/backup/metadata", methods=["PATCH"], parameters=TRACE_PARAMETERS)
+@bp.route("/gtnh/backup/metadata", methods=["POST"], parameters=TRACE_PARAMETERS)
 @bp.arguments(BackupMetadataUpdateSchema, location="json", unknown=RAISE)
 @_response(BackupResponseSchema)
 def update_metadata(arguments):
