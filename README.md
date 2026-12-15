@@ -222,7 +222,7 @@ RCON 代码位于 `gtnh_admin`，配置位于 `gtnh.rcon.host/port/password/time
 | POST /api/v1/gtnh/rcon/whitelist/remove?player_name=Steve | 移除白名单玩家 |
 | POST /api/v1/gtnh/rcon/backup/start | 固定执行 `backup start`，无需参数 |
 
-移除白名单采用幂等语义：玩家已不在名单或已被移除均返回 HTTP 200、业务码 0、whitelisted=false，message 为“玩家不在白名单中或已被移除”。data.response 保留服务端原始回复；权限不足、网络失败与未知回复仍返回错误，不自动重试。
+白名单增删在同一连接先执行 whitelist list，忽略玩家名大小写。成功返回 HTTP 200、业务码 0，data.whitelisted 表示最终成员状态，data.changed 表示本次是否确认修改。已满足目标时不发写命令，changed=false、response 为空字符串。实际发送写命令时保留原始回复。message 区分本次添加、移除和无需修改。预查失败不写入，写入结果未知时不自动重试。
 
 白名单写操作仍通过 player_name 查询参数传名，改用 POST；GET/HEAD 返回 405，不执行命令。名字支持 1–16 位英文字母、数字、下划线。所有响应 no-store，不接受任意目标、凭据或命令。
 

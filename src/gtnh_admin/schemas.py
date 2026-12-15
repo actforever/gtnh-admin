@@ -83,9 +83,12 @@ class WhitelistChangeSchema(Schema):
     whitelisted = fields.Boolean(
         required=True, metadata={"description": "服务端回复所确认的白名单成员状态"}
     )
+    changed = fields.Boolean(
+        required=True, metadata={"description": "本次写命令是否确认修改了名单"}
+    )
     response = fields.String(
         required=True,
-        metadata={"description": "服务端原始回复，移除时也可能表示玩家已不在白名单"},
+        metadata={"description": "写命令原始回复，预查后跳过写入时为空字符串"},
     )
 
 

@@ -143,8 +143,13 @@ def get_rcon_info(settings: dict) -> dict:
 def get_whitelist(settings: dict) -> dict:
     """查询白名单成员；名单本身不表明白名单开关是否开启。"""
     with _connection(settings) as client:
-        response = client.command("whitelist list")
-    text = _normalized_text(response)
+        return _read_whitelist(client)
+
+
+def _read_whitelist(client: RCONClient) -> dict:
+    text = _normalized_text(client.command("whitelist list"))
+    if text.removesuffix(".") in _REJECTIONS:
+        raise RconCommandRejectedError("服务端拒绝白名单查询")
     if text.rstrip(".") == "There are no whitelisted players":
         return {"count": 0, "players": []}
     match = _WHITELIST_PATTERN.fullmatch(text)
@@ -154,10 +159,24 @@ def get_whitelist(settings: dict) -> dict:
     return {"count": count, "players": _parse_names(match["players"], count)}
 
 
-def _write(settings: dict, command: str, uncertain: str) -> tuple[str, str]:
+def _write(
+    settings: dict,
+    command: str,
+    uncertain: str,
+    *,
+    whitelist_target: tuple[str, bool] | None = None,
+) -> tuple[str, str] | None:
     command_started = False
     try:
         with _connection(settings) as client:
+            if whitelist_target is not None:
+                name, desired = whitelist_target
+                players = _read_whitelist(client)["players"]
+                present = any(
+                    player.casefold() == name.casefold() for player in players
+                )
+                if present == desired:
+                    return None
             command_started = True
             response = client.command(command)
         return response, _normalized_text(response)
@@ -194,7 +213,20 @@ def _change_whitelist(settings: dict, player_name: str, *, add: bool) -> dict:
         raise RconInvalidPlayerError("玩家名须为 1 至 16 位英文字母、数字或下划线")
     action = "add" if add else "remove"
     uncertain = "白名单修改结果未知，请先查询名单确认，不要直接重试"
-    response, text = _write(settings, f"whitelist {action} {player_name}", uncertain)
+    result = _write(
+        settings,
+        f"whitelist {action} {player_name}",
+        uncertain,
+        whitelist_target=(player_name, add),
+    )
+    if result is None:
+        return {
+            "player_name": player_name,
+            "whitelisted": add,
+            "changed": False,
+            "response": "",
+        }
+    response, text = result
     text = text.removesuffix(".")
 
     verb, preposition = ("Added", "to") if add else ("Removed", "from")
@@ -205,6 +237,7 @@ def _change_whitelist(settings: dict, player_name: str, *, add: bool) -> dict:
         return {
             "player_name": success["name"],
             "whitelisted": add,
+            "changed": True,
             "response": response,
         }
 
@@ -216,11 +249,14 @@ def _change_whitelist(settings: dict, player_name: str, *, add: bool) -> dict:
     rejected_target = rejected is not None and (
         rejected["name"].casefold() == player_name.casefold()
     )
-    # 旧版带玩家名的 remove.failed 与新版 not whitelisted 都表示成员已不存在。
-    if not add and (rejected_target or text == "Player is not whitelisted"):
+    # 预查后其他调用者仍可能先一步完成修改。
+    if (add and text == "Player is already whitelisted") or (
+        not add and (rejected_target or text == "Player is not whitelisted")
+    ):
         return {
             "player_name": player_name,
-            "whitelisted": False,
+            "whitelisted": add,
+            "changed": False,
             "response": response,
         }
     if (
@@ -237,10 +273,10 @@ def _change_whitelist(settings: dict, player_name: str, *, add: bool) -> dict:
 
 
 def add_whitelist_player(settings: dict, player_name: str) -> dict:
-    """执行一次 whitelist add，不自动重试或宣称新增了已有成员。"""
+    """仅在成员不存在时添加，不自动重试。"""
     return _change_whitelist(settings, player_name, add=True)
 
 
 def remove_whitelist_player(settings: dict, player_name: str) -> dict:
-    """执行一次 whitelist remove，成员已不存在也视为成功，不自动重试。"""
+    """仅在成员存在时移除，不自动重试。"""
     return _change_whitelist(settings, player_name, add=False)

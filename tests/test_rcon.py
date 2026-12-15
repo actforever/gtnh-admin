@@ -31,6 +31,7 @@ def settings():
 def fake_rcon(monkeypatch):
     state = SimpleNamespace(
         response="There are 2/20 players online:\nSteve, Alex",
+        precheck=None,
         authenticated=True,
         failure=None,
         instances=[],
@@ -61,6 +62,8 @@ def fake_rcon(monkeypatch):
 
         def command(self, command):
             self.commands.append(command)
+            if command == "whitelist list" and state.precheck is not None:
+                return state.precheck
             if state.failure and state.failure[0] == "command":
                 raise state.failure[1]
             return state.response
@@ -329,6 +332,66 @@ def test_invalid_whitelist_output_is_rejected(configured_client, fake_rcon, outp
     assert fake_rcon.instances[0].closed
 
 
+def _precheck(action, name="Steve"):
+    if action == "add":
+        return "There are no whitelisted players"
+    return f"There are 1 whitelisted players: {name}"
+
+
+@pytest.mark.parametrize("action", ["add", "remove"])
+def test_whitelist_already_satisfied_skips_write(configured_client, fake_rcon, action):
+    add = action == "add"
+    fake_rcon.precheck = _precheck("remove" if add else "add", "sTEVe")
+    response = configured_client.post(
+        f"/api/v1/gtnh/rcon/whitelist/{action}?player_name=Steve"
+    )
+    assert response.status_code == 200
+    assert response.json == {
+        "code": 0,
+        "message": "Steve 已在白名单中，无需重复添加"
+        if add
+        else "Steve 不在白名单中，无需移除",
+        "data": {
+            "player_name": "Steve",
+            "whitelisted": add,
+            "changed": False,
+            "response": "",
+        },
+    }
+    assert fake_rcon.instances[0].commands == ["whitelist list"]
+
+
+@pytest.mark.parametrize(
+    "reply,code",
+    [
+        ("invalid", 1005),
+        ("There are 2 whitelisted players: Steve", 1005),
+        ("You do not have permission to use this command", 1006),
+    ],
+)
+def test_whitelist_precheck_error_never_writes(
+    configured_client, fake_rcon, reply, code
+):
+    fake_rcon.precheck = reply
+    response = configured_client.post(
+        "/api/v1/gtnh/rcon/whitelist/add?player_name=Steve"
+    )
+    assert response.status_code == 502 and response.json["code"] == code
+    assert fake_rcon.instances[0].commands == ["whitelist list"]
+
+
+def test_concurrent_add_is_not_a_new_change(configured_client, fake_rcon):
+    fake_rcon.precheck = _precheck("add")
+    fake_rcon.response = "Player is already whitelisted"
+    response = configured_client.post(
+        "/api/v1/gtnh/rcon/whitelist/add?player_name=Steve"
+    )
+    assert response.status_code == 200
+    assert response.json["data"]["changed"] is False
+    assert response.json["data"]["whitelisted"] is True
+    assert fake_rcon.instances[0].commands == ["whitelist list", "whitelist add Steve"]
+
+
 @pytest.mark.parametrize(
     ("action", "reply", "whitelisted"),
     [
@@ -340,6 +403,7 @@ def test_invalid_whitelist_output_is_rejected(configured_client, fake_rcon, outp
 def test_whitelist_write_executes_once_and_returns_server_reply(
     configured_client, fake_rcon, action, reply, whitelisted, player_name
 ):
+    fake_rcon.precheck = _precheck(action, player_name)
     reply = reply.replace("Steve", player_name)
     fake_rcon.response = reply
     response = configured_client.post(
@@ -352,13 +416,19 @@ def test_whitelist_write_executes_once_and_returns_server_reply(
     assert response.json["data"] == {
         "player_name": player_name,
         "whitelisted": whitelisted,
+        "changed": True,
         "response": reply,
     }
     assert response.json["message"] == (
-        "ok" if action == "add" else "玩家不在白名单中或已被移除"
+        f"已将 {player_name} 加入白名单"
+        if action == "add"
+        else f"已将 {player_name} 移出白名单"
     )
     assert len(fake_rcon.instances) == 1
-    assert fake_rcon.instances[0].commands == [f"whitelist {action} {player_name}"]
+    assert fake_rcon.instances[0].commands == [
+        "whitelist list",
+        f"whitelist {action} {player_name}",
+    ]
     assert fake_rcon.instances[0].closed
 
 
@@ -376,6 +446,7 @@ def test_whitelist_write_executes_once_and_returns_server_reply(
 def test_remove_absent_player_is_successful_without_retry(
     configured_client, fake_rcon, player_name, reply
 ):
+    fake_rcon.precheck = _precheck("remove", player_name)
     fake_rcon.response = reply
     for attempt in range(2):
         response = configured_client.post(
@@ -386,17 +457,21 @@ def test_remove_absent_player_is_successful_without_retry(
         assert response.status_code == 200
         assert response.json == {
             "code": 0,
-            "message": "玩家不在白名单中或已被移除",
+            "message": f"{player_name} 不在白名单中，无需移除",
             "data": {
                 "player_name": player_name,
                 "whitelisted": False,
+                "changed": False,
                 "response": reply,
             },
         }
         assert response.headers["Cache-Control"] == "no-store"
         assert response.headers["X-Trace-ID"] == f"remove-absent-{attempt}"
         assert len(fake_rcon.instances) == attempt + 1
-        assert fake_rcon.instances[-1].commands == [f"whitelist remove {player_name}"]
+        assert fake_rcon.instances[-1].commands == [
+            "whitelist list",
+            f"whitelist remove {player_name}",
+        ]
         assert fake_rcon.instances[-1].closed
 
 
@@ -444,6 +519,7 @@ def test_whitelist_write_login_failure_never_sends_command(
     configured_client, fake_rcon, action
 ):
     fake_rcon.authenticated = False
+    fake_rcon.precheck = _precheck(action)
     response = configured_client.post(
         f"/api/v1/gtnh/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
     )
@@ -468,6 +544,7 @@ def test_whitelist_write_transport_failure_has_unknown_result_and_no_retry(
     configured_client, fake_rcon, action, exception
 ):
     fake_rcon.failure = ("command", exception)
+    fake_rcon.precheck = _precheck(action)
     response = configured_client.post(
         f"/api/v1/gtnh/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
     )
@@ -477,7 +554,10 @@ def test_whitelist_write_transport_failure_has_unknown_result_and_no_retry(
     assert response.headers["Cache-Control"] == "no-store"
     assert "private upstream detail" not in response.get_data(as_text=True)
     assert len(fake_rcon.instances) == 1
-    assert fake_rcon.instances[0].commands == [f"whitelist {action} Steve"]
+    assert fake_rcon.instances[0].commands == [
+        "whitelist list",
+        f"whitelist {action} Steve",
+    ]
     assert fake_rcon.instances[0].closed
 
 
@@ -485,7 +565,6 @@ def test_whitelist_write_transport_failure_has_unknown_result_and_no_retry(
     ("action", "reply"),
     [
         ("add", "Could not add Steve to the whitelist"),
-        ("add", "Player is already whitelisted"),
         ("add", "Player is not whitelisted"),
         ("add", "You do not have permission to use this command"),
         ("remove", "You do not have permission to use this command"),
@@ -498,13 +577,17 @@ def test_whitelist_explicit_rejection_is_distinct_from_unknown_result(
     configured_client, fake_rcon, action, reply
 ):
     fake_rcon.response = reply
+    fake_rcon.precheck = _precheck(action)
     response = configured_client.post(
         f"/api/v1/gtnh/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
     )
     assert response.status_code == 502
     assert response.json["code"] == 1006
     assert len(fake_rcon.instances) == 1
-    assert fake_rcon.instances[0].commands == [f"whitelist {action} Steve"]
+    assert fake_rcon.instances[0].commands == [
+        "whitelist list",
+        f"whitelist {action} Steve",
+    ]
     assert fake_rcon.instances[0].closed
 
 
@@ -525,6 +608,7 @@ def test_unrecognized_whitelist_write_reply_is_uncertain(
     configured_client, fake_rcon, action, reply
 ):
     fake_rcon.response = reply
+    fake_rcon.precheck = _precheck(action)
     response = configured_client.post(
         f"/api/v1/gtnh/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
     )
@@ -532,7 +616,10 @@ def test_unrecognized_whitelist_write_reply_is_uncertain(
     assert response.json["code"] == 1007
     assert response.json["data"] is None
     assert len(fake_rcon.instances) == 1
-    assert fake_rcon.instances[0].commands == [f"whitelist {action} Steve"]
+    assert fake_rcon.instances[0].commands == [
+        "whitelist list",
+        f"whitelist {action} Steve",
+    ]
     assert fake_rcon.instances[0].closed
 
 
@@ -662,8 +749,8 @@ for (const pattern of input.patterns) {
         (PLAYERS_URL, "command", 504, 1004),
         ("/api/v1/gtnh/rcon/info", "login", 504, 1004),
         ("/api/v1/gtnh/rcon/whitelist/add", "login", 504, 1004),
-        ("/api/v1/gtnh/rcon/whitelist/add", "command", 502, 1007),
-        ("/api/v1/gtnh/rcon/whitelist/remove", "command", 502, 1007),
+        ("/api/v1/gtnh/rcon/whitelist/add", "command", 504, 1004),
+        ("/api/v1/gtnh/rcon/whitelist/remove", "command", 504, 1004),
     ],
 )
 def test_rcon_deadline_closes_connection_without_retry(

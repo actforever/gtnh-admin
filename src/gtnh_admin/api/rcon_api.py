@@ -170,14 +170,16 @@ def whitelist_list():
 @bp.arguments(PlayerNameQuerySchema, location="query", unknown=RAISE)
 @_rcon_response(WhitelistChangeResponseSchema)
 def whitelist_add(arguments):
-    """执行 whitelist add，添加白名单玩家。
-
-    此 POST 会修改服务端状态；结果未知时先查询名单，不要直接重试。
-    """
+    """先查询白名单，玩家已在名单中时跳过添加。changed 表示本次是否确认添加。"""
+    data = rcon_service.add_whitelist_player(
+        current_app.config["GTNH"]["rcon"], arguments["player_name"]
+    )
+    name = data["player_name"]
     return ok(
-        rcon_service.add_whitelist_player(
-            current_app.config["GTNH"]["rcon"], arguments["player_name"]
-        )
+        data,
+        message=f"已将 {name} 加入白名单"
+        if data["changed"]
+        else f"{name} 已在白名单中，无需重复添加",
     )
 
 
@@ -185,14 +187,14 @@ def whitelist_add(arguments):
 @bp.arguments(PlayerNameQuerySchema, location="query", unknown=RAISE)
 @_rcon_response(WhitelistChangeResponseSchema)
 def whitelist_remove(arguments):
-    """执行 whitelist remove，确保玩家不在白名单中。
-
-    已不存在或已移除均返回 HTTP 200、业务码 0、whitelisted=false。
-    此 POST 会修改服务端状态；结果未知时先查询名单，不要直接重试。
-    """
+    """先查询白名单，玩家不在名单中时跳过移除。changed 表示本次是否确认移除。"""
+    data = rcon_service.remove_whitelist_player(
+        current_app.config["GTNH"]["rcon"], arguments["player_name"]
+    )
+    name = data["player_name"]
     return ok(
-        rcon_service.remove_whitelist_player(
-            current_app.config["GTNH"]["rcon"], arguments["player_name"]
-        ),
-        message="玩家不在白名单中或已被移除",
+        data,
+        message=f"已将 {name} 移出白名单"
+        if data["changed"]
+        else f"{name} 不在白名单中，无需移除",
     )

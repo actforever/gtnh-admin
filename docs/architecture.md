@@ -22,7 +22,7 @@ info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 ho
 
 名单解析保留原版新旧英文格式、颜色码、逗号及 and 分隔支持；未知格式、人数不符或非法/重复名字拒绝。名字允许 1–16 位英文字母、数字、下划线，兼容历史短名字。白名单列表不代表是否开启白名单限制。写参数在 HTTP 与 Service 层都校验，不能传目标、凭据或任意命令。
 
-移除白名单以“目标成员不存在”为成功状态。已成功移除、旧版带目标名的 Could not remove ... from the whitelist、新版 Player is not whitelisted 均返回 200/0、whitelisted=false，并提示“玩家不在白名单中或已被移除”；保留原始回复，不增加查询或重试。目标名称不匹配或未知回复仍拒绝宣称成功，添加接口行为不变。
+增删白名单在同一连接和总超时内先查 whitelist list，按不区分大小写的完整玩家名判断。已满足目标时不写入，返回 changed=false 和空字符串 response，不回传预查名单。预查失败不写入。预查与写入并非原子操作，changed=true 表示预查时需要修改且写命令明确回复成功。若写入时收到 Player is already whitelisted（添加）、目标名匹配的 Could not remove ... from the whitelist 或 Player is not whitelisted（移除），返回 changed=false。保留写命令原始回复。权限错误、目标不匹配和未知结果不报成功。
 
 gtnh.rcon.timeout 限制整次连接、认证、命令操作；socket 超时使用同值。读取超时为 1004/504，写命令发出后的超时、断线或未知回复为 1007/502，须查名单或备份列表后再决定，不自动重试。所有响应 no-store；GET/HEAD 访问写路径返回 405，无副作用。
 

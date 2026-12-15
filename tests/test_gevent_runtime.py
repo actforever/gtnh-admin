@@ -83,6 +83,11 @@ def rcon_handler(connection, address):
         assert packet_type == 3 and text == "test-rcon-password"
         connection.sendall(packet(request_id, 2, ""))
         request_id, packet_type, text = read_packet(connection)
+        if mode == "write_timeout":
+            assert packet_type == 2 and text == "whitelist list"
+            empty = "There are no whitelisted players"
+            connection.sendall(packet(request_id, 0, empty))
+            request_id, packet_type, text = read_packet(connection)
         assert packet_type == 2 and text == expected_command
         commands.append(text)
         command_received.set()

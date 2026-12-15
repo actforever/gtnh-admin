@@ -41,7 +41,7 @@ gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENA
 
 1. GET /api/v1/gtnh/rcon/info 检查目标、认证和总连接耗时。
 2. GET /api/v1/gtnh/rcon/list 与实际在线玩家比较；GET /api/v1/gtnh/rcon/whitelist 与实际白名单比较。
-3. POST /api/v1/gtnh/rcon/whitelist/add?player_name=RconTestPlayer，查询确认后，再 POST remove 并查询确认。
+3. 选择原本不在白名单的测试玩家，连续两次 POST /api/v1/gtnh/rcon/whitelist/add?player_name=RconTestPlayer，再连续两次 POST remove。两组请求的 changed 均应先为 true 再为 false，核对 message 和实际名单。
 4. GET/HEAD 访问写路径应为 405 且无副作用。结果未知（1007/502）先查名单，不能自动重试。
 
 旧 /api/v1/rcon/* 和 RCON status 已移除，名字允许 1–16 位英文字母、数字或下划线。POST /api/v1/gtnh/rcon/backup/start 仅触发手动备份。当前未实现存档 /save 和性能监控。
