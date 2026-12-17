@@ -61,9 +61,9 @@ gtnh.enabled 是 GTNH 模块唯一开关：启用时校验驱动与 RCON 配置�
 | gtnh.control.driver.type | GTNH_CONTROL_DRIVER_TYPE | docker |
 | gtnh.control.driver.config.engine.url | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_URL | unix:///var/run/docker.sock |
 | gtnh.control.driver.config.engine.cert_dir | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_CERT_DIR | 空；HTTPS 时为包含 ca.pem、cert.pem、key.pem 的绝对目录 |
-| gtnh.control.driver.config.engine.timeout | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_TIMEOUT | 5，只读 status/info 查询总秒数 |
+| gtnh.control.driver.config.engine.timeout | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_TIMEOUT | 5，Engine 同步检查、按需创建或清理的总秒数 |
 
-应用工厂将 engine.timeout 作为 engine_timeout、gtnh.control.timeout 作为 control_timeout 显式传入 DockerGTNHControl，分别限制查询和后台启停；配置文件与环境变量仍使用上表名称。
+应用工厂将 engine.timeout 作为 engine_timeout、gtnh.control.timeout 作为 control_timeout 显式传入 DockerGTNHControl，分别限制同步操作（含创建和清理）和后台启停；配置文件与环境变量仍使用上表名称。
 
 Engine 支持显式 Unix socket 或 https://主机:端口 加双向 TLS，不使用 Docker CLI 的当前 context，不接受带凭据的 URL。要求 Engine API >= 1.41。
 
@@ -104,7 +104,7 @@ container_name 的非空配置优先（环境变量 > YAML）；否则读取 run
 
 字段保持 Compose 命名：cpus 转为 Docker 的 NanoCpus，restart 转为 RestartPolicy，working_dir 等字段透传给 [Docker SDK 容器创建接口](https://docker-py.readthedocs.io/en/stable/containers.html)。自定义 labels 原样传给 Docker，不附加 owner 标签。
 
-这是受限的 Compose 风格配置，**不是完整 Compose 文件**。未知键直接报错，不支持任意 Docker flags、privileged、auto_remove、端口范围、匿名卷、相对源路径或变量插值。host/none 网络不能同时配置 ports；host 网络应设置 ports: []。volumes 的源为 Engine 主机的绝对 POSIX 路径或具名卷，不是 redstinger 容器内的路径；目标必须为唯一的绝对路径。世界、配置和需要保留的文件必须正确挂载，否则 stop 删除容器时会丢弃可写层。
+这是受限的 Compose 风格配置，**不是完整 Compose 文件**。未知键直接报错，不支持任意 Docker flags、privileged、auto_remove、端口范围、匿名卷、相对源路径或变量插值。host/none 网络不能同时配置 ports；host 网络应设置 ports: []。volumes 的源为 Engine 主机的绝对 POSIX 路径或具名卷，不是 redstinger 容器内的路径；目标必须为唯一的绝对路径。世界、配置和需要保留的文件必须正确挂载，以免外部更换容器时丢失数据。
 
 环境变量中的 ENTRYPOINT、COMMAND、PORTS、VOLUMES、ENVIRONMENT、DNS、EXTRA_HOSTS、LABELS 使用 JSON；布尔值用 true/false，其他字段使用普通字符串或数值文本。例如：
 
@@ -123,9 +123,9 @@ export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_ENVIRONMENT='{"EULA":"true"}'
 
 command/entrypoint 为 null 时继承默认行为；提供 entrypoint 而 command 为 null 时清空镜像 CMD，遵循 Compose 语义。复杂参数建议使用数组。
 
-restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)，不是 redstinger 对失败 API 操作的自动重试；POST stop 仍会先停止再删除容器。处于 restarting 的容器也会先停止；stop 不覆盖容器 StopTimeout 或 Engine 默认宽限期，等待到期由 Engine 终止进程。stop 成功返回后执行删除，不追加状态确认查询；退出码和 OOM 记录不阻止清理。
+restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)，不是 redstinger 对失败 API 操作的自动重试；POST stop 保留容器。处于 restarting 的容器也会先停止；stop 不覆盖容器 StopTimeout 或 Engine 默认宽限期，等待到期由 Engine 终止进程。stop 成功后不追加状态确认查询。退出码和 OOM 记录不阻止再次启动。
 
-参数仅在创建容器时应用；修改后重启 redstinger，再通过 POST restart 重建已有容器才会生效。start 对已经运行的容器保持幂等，不原地修改它的参数。
+参数只在创建容器时应用。若需更换镜像、挂载或其他创建参数，请先备份并核对持久化数据，停止游戏并确认 stopped，调用 POST /api/v1/gtnh/control/cleanup 清理旧容器，再更新配置并重启全部 worker。新配置加载后，首次 validate、start 或 restart 会在缺失时创建实例。普通 restart 不会重建容器。
 
 ## 旧配置迁移
 

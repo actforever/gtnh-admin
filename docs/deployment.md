@@ -54,7 +54,7 @@ gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENA
 
 ## Docker 生命周期
 
-start 从 Engine 已有镜像创建并运行专用容器；stop 停止并删除；restart 删除后重新创建，ID 会改变。世界、模组配置等所有需保留的数据必须正确配置 volumes，不能依赖容器可写层。挂载源路径属于 Engine 主机，远程 Engine 亦如此。
+目标容器缺失时，validate、start 和 restart 会使用 Engine 已有镜像创建容器。validate 不会启动它。日常启停和重启复用同一容器 ID。世界、模组配置等所有需保留的数据必须正确配置 volumes，不能依赖容器可写层。挂载源路径属于 Engine 主机，远程 Engine 亦如此。
 
 先在隔离环境准备 GTNH 镜像和测试世界，验证入口能转发或处理 SIGTERM/SIGINT、保存世界并退出。循环重启 Java 的脚本须调整为能正常结束的入口。按 config.example.yaml 配置 image、container_name、entrypoint/command、network_mode、ports、volumes、environment 后，通过 gtnh.enabled 统一开启模块和控制接口。需要固定启动目录时配置 container.working_dir，例如 /server；可再配置 user、资源限制和 restart。设置 read_only 时，世界和临时文件仍需有可写挂载。修改创建参数后须重启 redstinger 并重建 GTNH 容器，已运行的容器不会因 start 再次调用而更新。
 
@@ -73,7 +73,7 @@ docker run -d --name redstinger -p 127.0.0.1:8000:8000 \
   redstinger:local
 ~~~
 
-Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API 写操作。当前 HTTP 接口公开，入口应限定可信管理员。Engine 授权代理需允许版本/info、镜像检查、目标容器检查、创建、启动、停止、删除，不需要拉取镜像或删除镜像/卷。
+Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API 写操作。当前 HTTP 接口公开，入口应限定可信管理员。Engine 授权代理需允许版本/info、镜像检查、目标容器检查、创建、启动、停止，使用 cleanup 时还需允许按 ID 删除指定容器。无需拉取或删除镜像，也无需删除卷。
 
 远程使用 GTNH_CONTROL_DRIVER_CONFIG_ENGINE_URL=https://主机:2376 和 GTNH_CONTROL_DRIVER_CONFIG_ENGINE_CERT_DIR=/run/docker-certs，目录只读挂载 ca.pem、cert.pem、key.pem，确保 UID 10001 可读。验证证书主机名，参见 [Docker Engine 访问保护](https://docs.docker.com/engine/security/protect-access/)。
 
@@ -83,23 +83,29 @@ Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API �
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| GET /api/v1/gtnh/control/info | 控制器健康及精简引擎信息 |
-| GET /api/v1/gtnh/control/status | 同步只读服务实况，不返回任务记录 |
-| POST /api/v1/gtnh/control/start | 先查状态；已运行直接提示，否则后台创建运行 |
-| POST /api/v1/gtnh/control/stop | 先查状态；不存在直接提示，否则后台停止删除 |
-| POST /api/v1/gtnh/control/restart | 停止删除后创建，失败即中止 |
+| GET /api/v1/gtnh/control/status | 查询服务状态 |
+| GET /api/v1/gtnh/control/info | 检查控制器健康和耗时，不创建容器 |
+| POST /api/v1/gtnh/control/validate | 检查并按需准备服务资源 |
+| POST /api/v1/gtnh/control/start | 启动已有实例，缺失时先创建 |
+| POST /api/v1/gtnh/control/stop | 停止服务，保留已有资源 |
+| POST /api/v1/gtnh/control/restart | 重启服务，缺失时先创建 |
+| POST /api/v1/gtnh/control/cleanup | 清理已停止服务的资源 |
 
-接口不接受参数或正文。start/stop/restart 先同步检查状态，进程运行时再执行只读 RCON list。data.state 是 starting/started/stopping/stopped 等对外阶段。运行且 ready 的 start 返回“服务已经启动”；运行但未就绪的 start 返回“服务正在启动”；已停止服务的 stop 返回“服务已经停止”：HTTP 200、code=0、accepted=false。启动已停止服务时会先清理遗留停止容器再创建新实例。
+POST validate 同步检查资源是否存在，缺失时创建，不启动服务。创建成功或已有资源时均返回 HTTP 200，data 为 null。该操作不检查游戏是否就绪。
 
-新任务返回 202、accepted=true、in_progress=true，并使用“正在启动服务”“正在停止服务”或“正在重启服务”。进程运行但就绪检查失败时 start 返回 200、“服务正在启动”、in_progress=true；已停止服务的 start 提交启动任务，已停止服务的 stop 返回“服务已经停止”。Docker 正在停止时不创建任务，返回 202、accepted=false、in_progress=true、“服务正在停止”。各启停请求独立判断，启动、停止和重启受存档维护保护。预检查失败直接返回错误。
+POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed 表示本次是否实际删除。Docker 驱动只删除名称匹配且处于 created 或 exited 的容器。容器不存在时返回 removed=false，不执行创建。服务未停止、维护锁冲突或启动结果未确认时返回 409。清理会丢弃容器可写层和本地容器日志，保留镜像、卷与挂载目录。请先核对容器名称和数据挂载。清理后可继续轮询 status。
 
-status 的 data 包含 state/running/ready/checked_at；写接口的 data 仅包含 accepted/in_progress/state；info 仅返回 healthy 与 elapsed_ms。state 为 starting、started、stopping、stopped、restarting、restoring、rolling_back、unavailable。进程运行且探测成功时为 started/ready=true；进程运行但连接失败或超时时为 starting/ready=false；已停止为 stopped。存在活跃 restore/rollback 时返回 restoring 或 rolling_back，并拒绝其他生命周期操作。RCON 失败不会丢失生命周期状态，也不向 control 响应暴露 RCON 错误细节。
+接口不接受参数或正文。start/stop/restart 先同步检查状态，进程运行时再执行只读 RCON list。data.state 是 starting/started/stopping/stopped 等对外阶段。运行且 ready 的 start 返回“服务已经启动”；运行但未就绪的 start 返回“服务正在启动”；已停止服务的 stop 返回“服务已经停止”：HTTP 200、code=0、accepted=false。validate 按准确名称检查容器，缺失时使用本地镜像创建，创建受共享维护锁和 engine.timeout 限制。start 和 restart 自动调用 validate。status 和 stop 在容器缺失时返回 stopped，不创建资源。已有容器沿用原配置，普通重启不会应用新的镜像、环境变量、端口或挂载。
 
-status/info 同步读 Engine，不创建查询任务、不等启停任务。Engine 查询受 engine.timeout 限制，进程运行时的就绪检查受 gtnh.rcon.timeout 限制。status 的 Engine 网络失败为 1101/502 或 1104/504；info 返回 healthy=false。running=true 只表示进程存在，ready=true 才表示服务端当前可用。
+新任务返回 202、accepted=true、in_progress=true，并使用“正在启动服务”“正在停止服务”或“正在重启服务”。进程运行但就绪检查失败时 start 返回 202、“服务正在启动”、in_progress=true；已停止服务的 start 提交启动任务，已停止服务的 stop 返回“服务已经停止”。Docker 正在停止时不创建任务，返回 202、accepted=false、in_progress=true、“服务正在停止”。各启停请求独立判断，启动、停止和重启受存档维护保护。预检查失败直接返回错误。
 
-[Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 不指定 timeout，使用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒）；先发送停止信号，到期仍未退出则由 Engine 发送 SIGKILL。后端在 stop 成功返回后执行删除，不追加状态确认查询，也不再用 -1 覆盖为无限等待。gtnh.control.timeout 是后台任务总时限，超时不会撤销 Engine 操作，也不触发自动重试。镜像入口应正确转发停止信号并在宽限期内保存退出，否则 Engine 终止进程可能导致未保存的数据丢失。
+status 的 data 包含 state/running/ready/checked_at；启停和重启接口的 data 仅包含 accepted/in_progress/state；info 仅返回 healthy 与 elapsed_ms。state 为 starting、started、stopping、stopped、restarting、restoring、rolling_back、unavailable。进程运行且探测成功时为 started/ready=true；进程运行但连接失败或超时时为 starting/ready=false；已停止为 stopped。存在活跃 restore/rollback 时返回 restoring 或 rolling_back，并拒绝其他生命周期操作。RCON 失败不会丢失生命周期状态，也不向 control 响应暴露 RCON 错误细节。
 
-后台错误写入服务日志，包含动作和安全业务错误。启动请求未确认时会保留保护标记。start/stop/remove 后不追加状态确认查询，完成日志只表示命令执行完成，实际运行状态由用户调用 status 查询。ControlConflict 表示名称、信号或状态冲突；TargetNotFound 表示镜像未准备；ControlUncertain 表示写入后结果未知。启动已停止服务会清理 created/exited 容器，退出码、OOM 和停止配置不阻止清理。运行中仍校验停止信号和 AutoRemove；停止/删除的 404 表示目标已不存在，按已清理处理；删除的特定 409（同一 ID 的 removal already in progress）以 INFO 提示“服务正在停止”，不再误报 ControlUncertain，也不继续本次重启的创建步骤。其他 409 仍为 ControlConflict，其他命令报错或超时后不执行后续步骤。容器已退出不代表世界已正确保存。
+status/info 同步访问 Engine，不创建查询任务、不等启停任务。Engine 查询受 engine.timeout 限制，进程运行时的就绪检查受 gtnh.rcon.timeout 限制。status 的 Engine 网络失败为 1101/502 或 1104/504；info 返回 healthy=false。running=true 只表示进程存在，ready=true 才表示服务端当前可用。
+
+[Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 不指定 timeout，使用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒）；先发送停止信号，到期仍未退出则由 Engine 发送 SIGKILL。后端在 stop 成功返回后保留容器，不追加状态确认查询，也不再用 -1 覆盖为无限等待。gtnh.control.timeout 是后台任务总时限，超时不会撤销 Engine 操作，也不触发自动重试。镜像入口应正确转发停止信号并在宽限期内保存退出，否则 Engine 终止进程可能导致未保存的数据丢失。
+
+后台错误日志包含动作和安全业务错误。启动请求未确认时保留保护标记。普通 start/stop 后不追加查询，实际状态由 status 核对。创建前检查本地镜像，启停前拒绝不安全停止信号及 AutoRemove。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。容器已退出不保证世界已保存。
 
 worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断。旧 operation.lock、operation.json、owner、owner.lock 不再使用，即使残留也不会阻止操作。升级须重启全部 worker，持久化 container_name 保留自动生成的目标名称。
 
@@ -125,16 +131,16 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 - GTNH 2.8.4 使用 ServerUtilities 2.2.2。核对模组配置的备份路径、额外探矿文件和 `only_backup_claimed_chunks=false`。仅备份认领区块时，ZIP 校验通过也不能保证世界完整。先用非生产 ZIP 检查内部确有 World/level.dat 和 visualprospecting/ 下的文件，其他目录不恢复。
 - 首次验收在隔离服触发备份，等列表返回 ready。分别验证 stopped 和 started 状态下的 restore/rollback：运行态应自动停止、切换并重新启动，control status 全程显示 restoring/rolling_back，外部启停返回 409。恢复后检查两个目录、实际进服和写入权限，再验证撤销及试运行期间的新进度仍保存在 rollback/ 下。对独立副本验证删除和轮换，切勿用唯一备份做删除测试。
 - 历史中的 operation_id 对应该操作开始前的进度。回滚把所选快照复制到 staging 后再切换，请预留一份完整存档的临时空间并核验复制后游戏用户的读写权限。每次成功及重启加载较小的保留上限时会淘汰超额快照。清理异常会记录日志，需离线核对残留目录。
-- `start-*.pending` 表示某次启动未确认。先停止相关 worker，核实控制端没有待完成的启动请求、服务确已移除且无其他写入者，再人工移走对应标记。不要仅凭一次 stopped 判断未确认请求已结束。
-- preparing 或 extracting 中断后，下一次持独占锁核对时任务标记 failed。切换中断或自动回退未完成时为 `recovery_required`，禁止启动、重启和再次切换。停止所有 worker，保留 data.db 及其日志文件、游戏目录和整个 backup/ 的副本，再离线核对 `restore_operations` 表中该任务的 id、source_id、step。前两步依次移出 World 与 visualprospecting 至 rollback/<任务 ID>，后两步从 staging/<任务 ID>（旧版撤销中断时也检查 rollback/<source_id>） 移入同名目录。进程可能在重命名和记账之间退出，以实际内容为准。先把新数据另存，成对还原原存档并验证一致性。确认安全后仅将该任务的 state 更新为 failed、step 归零并记录处理原因，再重启所有 worker。无法确认时保持停服，勿直接删除数据库或覆盖目录。
+- `start-*.pending` 表示某次启动未确认。先停止相关 worker，核实控制端没有待完成的启动请求、服务确已停止且无其他写入者，再人工移走对应标记。不要仅凭一次 stopped 判断未确认请求已结束。
+- preparing 或 extracting 中断后，下一次持独占锁核对时任务标记 failed。切换中断或自动回退未完成时为 `recovery_required`，禁止启动、重启和再次切换。停止所有 worker，保留 data.db 及其日志文件、游戏目录和整个 backup/ 的副本，再离线核对 `backup_history` 表中该任务的 id、source_id、step。前两步依次移出 World 与 visualprospecting 至 rollback/<任务 ID>，后两步从 staging/<任务 ID>（旧版撤销中断时也检查 rollback/<source_id>） 移入同名目录。进程可能在重命名和记账之间退出，以实际内容为准。先把新数据另存，成对还原原存档并验证一致性。确认安全后仅将该任务的 state 更新为 failed、step 归零并记录处理原因，再重启所有 worker。无法确认时保持停服，勿直接删除数据库或覆盖目录。
 
 ## 隔离验收
 
-1. start 后核对新容器配置、挂载、容器名称、RCON 和游戏连接；再次 start 应直接返回 200 与“服务已经启动”。
-2. stop 后确认保存日志、容器删除、挂载目录和卷仍存在；再次 stop 应直接返回 200 与“服务已经停止”，再 start 验证世界可用。
-3. restart 应改变容器 ID 并保留数据，失败不得继续下一步。
-4. 慢停止时连续三次 stop，确认同一容器的并发删除 409 记录“服务正在停止”，删除后的重复请求返回“服务已经停止”；其他 409 不得吞掉。健康检查及 status 可响应。
-5. 模拟异常退出和 OOM，确认已退出容器可清理；模拟停止超时确认不删除或继续重启。重启 worker 后，同名已有容器仍可操作。
+1. 在无目标的隔离环境调用 status 和 stop，确认均返回 stopped 且未创建容器。连续调用两次 validate，确认只创建一个未启动实例。start 后核对挂载、容器名称、RCON 和游戏连接，就绪后再次 start 应返回 200 与“服务已经启动”。
+2. stop 后核对保存日志、原 ID、挂载目录和卷，再次 stop 应返回 200 与“服务已经停止”，再 start 验证原 ID 及世界数据。
+3. restart 应保持容器 ID 不变，确认运行会话更新。停止失败不得继续启动。
+4. 慢停止时连续三次 stop，确认不发删除请求。停止完成后再次调用应返回“服务已经停止”。健康检查及 status 可响应。
+5. 模拟异常退出和 OOM，确认已退出容器可重新启动。模拟停止超时确认不继续重启。重启 worker 后，同名已有容器仍可操作。
 6. 重建 redstinger 并复用 runtime，确认自动生成的名称不变；添加显式配置后应优先使用配置的容器。
 
-本地使用真实 SDK 与模拟 Engine/回环服务验证失败、并发和响应契约。停止/删除过程中的 404、短暂 stopping 状态与其他冲突由本地集成测试覆盖。真实 RCON、完整游戏就绪、世界保存、镜像构建和证书握手仍需用户在 Linux/NAS 的隔离服务器上验收。
+本地使用真实 SDK 与模拟 Engine/回环服务验证失败、并发和响应契约。停止过程中的 404、短暂 stopping 状态与其他冲突由本地集成测试覆盖。真实 RCON、完整游戏就绪、世界保存、镜像构建和证书握手仍需用户在 Linux/NAS 的隔离服务器上验收。

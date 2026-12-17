@@ -182,11 +182,17 @@ gtnh.enabled 控制模块初始化和全部控制接口；gtnh.control.driver �
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| GET /api/v1/gtnh/control/status | 只读查询当前服务状态 |
+| GET /api/v1/gtnh/control/status | 查询服务状态 |
 | GET /api/v1/gtnh/control/info | 控制器健康状态与响应耗时 |
-| POST /api/v1/gtnh/control/start | 先查状态；已运行直接提示，否则后台创建运行 |
-| POST /api/v1/gtnh/control/stop | 先查状态；不存在直接提示，否则后台停止删除 |
-| POST /api/v1/gtnh/control/restart | 后台停止、删除，再创建运行 |
+| POST /api/v1/gtnh/control/validate | 检查并按需准备服务资源 |
+| POST /api/v1/gtnh/control/start | 启动已有实例，缺失时先创建 |
+| POST /api/v1/gtnh/control/stop | 停止服务，保留已有资源 |
+| POST /api/v1/gtnh/control/restart | 重启服务，缺失时先创建 |
+| POST /api/v1/gtnh/control/cleanup | 清理已停止服务的资源 |
+
+POST validate 同步检查资源是否存在，缺失时创建，不启动服务。创建成功或已有资源时均返回 HTTP 200，data 为 null。该操作不检查游戏是否就绪。
+
+POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed 表示本次是否实际删除。Docker 驱动只删除名称匹配且处于 created 或 exited 的容器。容器不存在时返回 removed=false，不执行创建。服务未停止、维护锁冲突或启动结果未确认时返回 409。清理会丢弃容器可写层和本地容器日志，保留镜像、卷与挂载目录。请先核对容器名称和数据挂载。清理后可继续轮询 status。
 
 接口不接受参数或正文。start/stop/restart 先同步检查 Docker 状态，并在进程运行时可执行一次 RCON list 探测用于区分阶段。返回的 data.state 是提交前阶段，不是任务结果。accepted 表示本次是否创建任务；in_progress 表示服务仍处于启动、停止或重启阶段。
 
@@ -198,15 +204,17 @@ gtnh.enabled 控制模块初始化和全部控制接口；gtnh.control.driver �
 | stop 时进程运行且 ready=true | 202 | 正在停止服务，state=started，并创建任务 |
 | stop 时进程运行且 ready=false | 202 | 服务正在停止，state=stopping，并创建任务 |
 | stop 时服务已停止 | 200 | 服务已经停止，state=stopped，不创建任务 |
-| 任一写接口遇到 stopping | 202 | 服务正在停止，accepted=false、in_progress=true；启动或重启需等待停止完成 |
+| start、stop 或 restart 遇到 stopping | 202 | 服务正在停止，accepted=false、in_progress=true；启动或重启需等待停止完成 |
 
-需要执行时 accepted=true、in_progress=true。各启停请求独立提交，启动、停止和重启受存档维护保护。重启依次停止、清理并再启动服务，失败时中止后续步骤。后台只对同一容器的删除 409 `removal of container … is already in progress` 提示“服务正在停止”；停止/删除的 404 按已停止处理。其他 409 仍为冲突，网络异常和超时仍报错。
+需要执行时 accepted=true、in_progress=true。各启停请求独立提交，启动、停止和重启受存档维护保护。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。
+
+validate 按准确名称检查容器，缺失时使用本地镜像创建，创建受共享维护锁和 engine.timeout 限制。start 和 restart 自动调用 validate。status 和 stop 在容器缺失时返回 stopped，不创建资源。已有容器沿用原配置，普通重启不会应用新的镜像、环境变量、端口或挂载。
 
 status 的 data 包含 state、running、ready、checked_at。state 使用 starting、started、stopping、stopped、restarting、restoring、rolling_back、unavailable，对外文案分别为“服务正在启动”“服务已经启动”“服务正在停止”“服务已经停止”“服务正在重启”“服务正在恢复”“服务正在回滚”“服务状态异常”。running 只表示进程存在，ready 表示当前可以处理游戏命令。RCON 探测失败时 status 仍返回生命周期快照，ready=false，不向 control 接口暴露 RCON 错误细节。写接口的 data 仅含 accepted、in_progress、state；info 的 data 仅含 healthy、elapsed_ms。
 
 runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，多个 worker 共用。启动、停止和重启共享 maintenance.lock，恢复和撤销独占。旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
 
-stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出则由 Engine 终止进程，stop 成功返回后执行删除，保留挂载目录和卷。后端任务超时不会取消 Engine 已收到的请求，也不自动重试。世界与配置仍须通过 volumes 持久化，镜像入口应能处理停止信号并及时保存，详见 [部署说明](docs/deployment.md)。
+stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出则由 Engine 终止进程，stop 成功后保留容器、挂载目录和卷。后端任务超时不会取消 Engine 已收到的请求，也不自动重试。世界与配置仍须通过 volumes 持久化，镜像入口应能处理停止信号并及时保存，详见 [部署说明](docs/deployment.md)。
 
 ## GTNH RCON
 

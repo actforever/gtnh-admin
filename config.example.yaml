@@ -40,7 +40,7 @@ gtnh:
           url: unix:///var/run/docker.sock
           # GTNH_CONTROL_DRIVER_CONFIG_ENGINE_CERT_DIR：HTTPS 双向 TLS 证书目录。
           cert_dir: ""
-          # GTNH_CONTROL_DRIVER_CONFIG_ENGINE_TIMEOUT：只读查询总秒数。
+          # GTNH_CONTROL_DRIVER_CONFIG_ENGINE_TIMEOUT：同步检查、按需创建或清理容器的总秒数。
           timeout: 5
         container:
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_IMAGE：Engine 中已准备好的镜像。

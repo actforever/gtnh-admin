@@ -56,7 +56,6 @@ def engine(monkeypatch):
         entered=Event(),
         image_missing=False,
         version="1.45",
-        ignore_stop=False,
         start_state="running",
         auto_remove=False,
         name="redstinger-gtnh",
@@ -134,6 +133,15 @@ def engine(monkeypatch):
                     },
                     "HostConfig": {"AutoRemove": state.auto_remove},
                 }
+        elif path == f"/containers/{state.id}":
+            assert request.method == "DELETE"
+            assert parse_qs(url.query) == {
+                "v": ["False"],
+                "force": ["False"],
+                "link": ["False"],
+            }
+            state.exists = False
+            result.status_code = 204
         elif path == f"/containers/{state.id}/start":
             assert request.method == "POST"
             state.status = state.start_state
@@ -142,20 +150,8 @@ def engine(monkeypatch):
             assert request.method == "POST"
             # 不覆盖 Docker 的停止等待时间，尤其不能发送 t=-1 无限等待。
             assert parse_qs(url.query) == {}
-            if not state.ignore_stop:
-                state.status = "exited"
+            state.status = "exited"
             result.status_code = 204
-        elif path == f"/containers/{state.id}" and request.method == "DELETE":
-            assert all(
-                value[0].lower() in ("false", "0")
-                for value in parse_qs(url.query).values()
-            )
-            if state.status == "running":
-                result.status_code = 409
-                payload = {"message": "Cannot remove a running container"}
-            else:
-                state.exists = False
-                result.status_code = 204
         else:
             raise AssertionError((request.method, path))
         result._content = json.dumps(payload).encode()
@@ -214,11 +210,8 @@ def test_start_creates_with_compose_options_without_pulling(engine):
     response = engine.client.post(BASE + "/start")
     assert response.status_code == 202
     assert response.json["data"]["in_progress"] is True
-    assert [path for _, path, _ in engine.calls] == [
-        "/version",
-        "/containers/redstinger-gtnh/json",
-    ]
-    assert writes(engine) == []
+    assert writes(engine) == [("POST", "/containers/create")]
+    assert engine.status == "created"
     engine.control.task.join(timeout=2)
     assert engine.control.task.value["status"] == "succeeded"
     body = engine.created_body
@@ -245,13 +238,12 @@ def test_host_network_and_overridden_entrypoint_clear_image_command(engine):
     assert engine.created_body["Cmd"] == []
 
 
-def test_stop_then_remove_keeps_mounts_and_volumes(engine):
+def test_stop_keeps_container(engine):
     existing(engine)
     old_id = engine.id
     assert finish(engine, "stop")["status"] == "succeeded"
     assert writes(engine) == [
         ("POST", f"/containers/{old_id}/stop"),
-        ("DELETE", f"/containers/{old_id}"),
     ]
     snapshot = engine.client.get(BASE + "/status").json["data"]
     assert snapshot["state"] == "stopped" and snapshot["running"] is False
@@ -259,16 +251,14 @@ def test_stop_then_remove_keeps_mounts_and_volumes(engine):
     assert set(snapshot) == {"state", "running", "ready", "checked_at"}
 
 
-def test_restart_removes_old_container_before_creating_new_one(engine):
+def test_restart_reuses_container(engine):
     existing(engine)
     old_id = engine.id
     operation = finish(engine, "restart")
-    assert operation["status"] == "succeeded" and engine.id != old_id
+    assert operation["status"] == "succeeded" and engine.id == old_id
     assert writes(engine) == [
         ("POST", f"/containers/{old_id}/stop"),
-        ("DELETE", f"/containers/{old_id}"),
-        ("POST", "/containers/create"),
-        ("POST", f"/containers/{engine.id}/start"),
+        ("POST", f"/containers/{old_id}/start"),
     ]
 
 
@@ -277,14 +267,8 @@ def test_operations_do_not_query_state_after_commands(engine, action):
     if action != "start":
         existing(engine)
     assert finish(engine, action) == {"status": "succeeded"}
-    for index, (method, path, _) in enumerate(engine.calls):
-        if method == "POST" and path.endswith("/stop"):
-            assert engine.calls[index + 1][:2] == ("DELETE", path.removesuffix("/stop"))
-    method, path, _ = engine.calls[-1]
-    if action == "stop":
-        assert (method, path) == ("DELETE", f"/containers/{engine.id}")
-    else:
-        assert (method, path) == ("POST", f"/containers/{engine.id}/start")
+    command = "stop" if action == "stop" else "start"
+    assert engine.calls[-1][:2] == ("POST", f"/containers/{engine.id}/{command}")
 
 
 def test_start_result_is_not_a_running_state_snapshot(engine):
@@ -293,21 +277,43 @@ def test_start_result_is_not_a_running_state_snapshot(engine):
     assert engine.client.get(BASE + "/status").json["data"]["state"] == "stopped"
 
 
-def test_engine_remove_rejection_stops_restart_without_forcing(engine):
-    existing(engine)
-    engine.ignore_stop = True
-    assert finish(engine, "restart") == {"status": "failed", "error": "ControlConflict"}
-    assert writes(engine) == [
-        ("POST", f"/containers/{engine.id}/stop"),
-        ("DELETE", f"/containers/{engine.id}"),
-    ]
-    assert engine.exists and engine.created == 0
+@pytest.mark.parametrize("action", ["status", "stop"])
+def test_missing_service_is_stopped_without_creation(engine, action):
+    engine.image_missing = True
+    for _ in range(2):
+        result = engine.client.open(
+            BASE + "/" + action, method="GET" if action == "status" else "POST"
+        )
+        assert result.status_code == 200
+        assert result.json["data"]["state"] == "stopped"
+    assert writes(engine) == []
+    assert not engine.exists and engine.control.task is None
+
+
+def test_validate_creates_once_without_starting(engine):
+    for _ in range(2):
+        result = engine.client.post(BASE + "/validate")
+        assert result.status_code == 200
+        assert result.json == {"code": 0, "message": "服务资源已准备", "data": None}
+    assert writes(engine) == [("POST", "/containers/create")]
+    assert engine.status == "created"
+    assert engine.control.task is None
+
+
+def test_maintenance_and_info_do_not_create(engine):
+    from gtnh_admin.service.maintenance import maintenance_lock
+
+    assert engine.control.maintenance_service_state() == "stopped"
+    assert engine.client.get(BASE + "/info").status_code == 200
+    with maintenance_lock(engine.control.workspace):
+        assert engine.client.get(BASE + "/status").status_code == 200
+        assert engine.client.post(BASE + "/validate").status_code == 409
+    assert writes(engine) == []
 
 
 @pytest.mark.parametrize("action", ["start", "stop"])
 def test_already_in_target_state_does_not_write(engine, action):
-    if action == "start":
-        existing(engine)
+    existing(engine, "running" if action == "start" else "exited")
     expected_message = "服务已经启动" if action == "start" else "服务已经停止"
     for _ in range(2):
         result = engine.client.post(BASE + "/" + action)
@@ -380,14 +386,12 @@ def test_stop_reports_existing_stopped_container_without_removal(engine, status)
 
 
 @pytest.mark.parametrize("status", ["created", "exited"])
-def test_start_cleans_existing_stopped_container(engine, status):
+def test_start_reuses_existing_stopped_container(engine, status):
     existing(engine, status=status)
     old_id = engine.id
     assert finish(engine, "start")["status"] == "succeeded"
     assert writes(engine) == [
-        ("DELETE", f"/containers/{old_id}"),
-        ("POST", "/containers/create"),
-        ("POST", f"/containers/{engine.id}/start"),
+        ("POST", f"/containers/{old_id}/start"),
     ]
 
 
@@ -396,7 +400,7 @@ def test_start_cleans_existing_stopped_container(engine, status):
     [("stop", "running"), ("restart", "exited"), ("restart", "running")],
 )
 @pytest.mark.parametrize("exit_code,oom", [(1, False), (137, True)])
-def test_stop_cleanup_does_not_depend_on_exit_reason(
+def test_stop_restart_do_not_depend_on_exit_reason(
     engine, action, initial_state, exit_code, oom
 ):
     existing(engine, status=initial_state)
@@ -406,14 +410,19 @@ def test_stop_cleanup_does_not_depend_on_exit_reason(
     expected = []
     if initial_state == "running":
         expected.append(("POST", f"/containers/{old_id}/stop"))
-    expected.append(("DELETE", f"/containers/{old_id}"))
     if action == "restart":
-        expected += [
-            ("POST", "/containers/create"),
-            ("POST", f"/containers/{engine.id}/start"),
-        ]
+        expected.append(("POST", f"/containers/{old_id}/start"))
     assert writes(engine) == expected
-    assert engine.exists == (action == "restart")
+    assert engine.exists and engine.id == old_id
+
+
+@pytest.mark.parametrize("field,value", [("signal", "SIGKILL"), ("auto_remove", True)])
+@pytest.mark.parametrize("action", ["start", "restart"])
+def test_unsafe_existing_container_cannot_be_started(engine, field, value, action):
+    existing(engine, "exited")
+    setattr(engine, field, value)
+    assert finish(engine, action)["error"] == "ControlConflict"
+    assert writes(engine) == []
 
 
 @pytest.mark.parametrize("status", ["created", "exited"])
@@ -484,8 +493,7 @@ def test_preflight_does_not_block_other_workers(engine):
 
 @pytest.mark.parametrize("action", ["start", "stop", "restart"])
 def test_background_task_rechecks_exact_name_after_preflight(engine, action):
-    if action != "start":
-        existing(engine)
+    existing(engine, "exited" if action == "start" else "running")
     result = engine.client.post(BASE + "/" + action)
     assert result.status_code == 202 and writes(engine) == []
     engine.exists = True
@@ -510,7 +518,7 @@ def test_configured_name_controls_existing_container_without_owner(
         assert writes(engine) == []
     else:
         assert finish(engine, action)["status"] == "succeeded"
-        assert ("DELETE", "/containers/" + "a" * 64) in writes(engine)
+        assert ("POST", "/containers/" + "a" * 64 + "/stop") in writes(engine)
 
 
 def test_new_controller_stops_container_from_previous_start_by_name(engine):
@@ -525,7 +533,6 @@ def test_new_controller_stops_container_from_previous_start_by_name(engine):
     assert finish(engine, "stop")["status"] == "succeeded"
     assert writes(engine) == [
         ("POST", f"/containers/{previous_id}/stop"),
-        ("DELETE", f"/containers/{previous_id}"),
     ]
 
 
@@ -556,21 +563,22 @@ def test_failed_stop_never_removes_or_starts(engine, field, value, error):
     assert "private" not in json.dumps(operation)
 
 
-@pytest.mark.parametrize("action", ["start", "restart"])
+@pytest.mark.parametrize("action", ["start", "restart", "validate"])
 def test_missing_image_does_not_create_or_pull(engine, action):
     engine.image_missing = True
-    assert finish(engine, action)["error"] == "TargetNotFound"
+    assert engine.client.post(BASE + "/" + action).status_code == 404
+    assert engine.control.task is None
     assert writes(engine) == []
 
 
-def test_failed_start_retains_created_container_for_explicit_cleanup(engine):
+def test_failed_start_reuses_created_container_on_next_request(engine):
     engine.fail = "/containers/" + "1" * 64 + "/start"
     assert finish(engine, "start")["status"] == "uncertain"
     assert engine.exists and engine.status == "created"
     assert not any(method == "DELETE" for method, _ in writes(engine))
     engine.fail = None
     assert finish(engine, "restart")["status"] == "succeeded"
-    assert any(method == "DELETE" for method, _ in writes(engine))
+    assert engine.created == 1
     assert engine.exists
 
 
@@ -592,16 +600,15 @@ def test_stop_timeout_does_not_block_later_explicit_requests(engine, caplog):
     assert result.status_code == 200 and result.json["message"] == "服务已经启动"
     assert len(writes(engine)) == 1
     assert finish(engine, "stop")["status"] == "succeeded"
-    assert not engine.exists
+    assert engine.exists and engine.status == "exited"
 
 
 @pytest.mark.parametrize("action", ["start", "stop", "restart"])
 @pytest.mark.parametrize("other_worker", [False, True])
 def test_repeated_operations_are_submitted_independently(engine, action, other_worker):
-    if action != "start":
-        existing(engine)
-    engine.delay = (
-        "/containers/create" if action == "start" else f"/containers/{engine.id}/stop"
+    existing(engine, "exited" if action == "start" else "running")
+    engine.delay = f"/containers/{engine.id}/" + (
+        "start" if action == "start" else "stop"
     )
     first = engine.client.post(BASE + "/" + action)
     first_task = engine.control.task
@@ -657,7 +664,65 @@ def test_info_is_minimal_and_engine_failure_reports_unhealthy(engine):
     assert engine.client.get(BASE + "/status").status_code == 502
 
 
-@pytest.mark.parametrize("action", ["start", "stop", "restart"])
+@pytest.mark.parametrize("status", ["created", "exited"])
+def test_cleanup_removes_once_then_start_creates_new_instance(engine, status):
+    existing(engine, status)
+    original = engine.id
+    result = engine.client.post(BASE + "/cleanup", headers={"X-Trace-ID": "cleanup-1"})
+    assert result.status_code == 200
+    assert result.headers["X-Trace-ID"] == "cleanup-1"
+    assert result.headers["Cache-Control"] == "no-store"
+    assert result.json["data"] == {"removed": True}
+    assert not engine.exists
+    again = engine.client.post(BASE + "/cleanup")
+    assert again.status_code == 200 and again.json["data"] == {"removed": False}
+    assert writes(engine) == [("DELETE", f"/containers/{original}")]
+    assert finish(engine, "start")["status"] == "succeeded"
+    assert engine.id != original
+
+
+@pytest.mark.parametrize(
+    "status", ["running", "restarting", "paused", "dead", "removing"]
+)
+def test_cleanup_requires_stopped_service(engine, status):
+    existing(engine, status)
+    assert engine.client.post(BASE + "/cleanup").status_code == 409
+    assert writes(engine) == []
+
+
+@pytest.mark.parametrize("code,expected", [(404, 200), (409, 409), (500, 502)])
+def test_cleanup_does_not_retry_or_change_target(engine, code, expected):
+    existing(engine, "exited")
+    request = ("DELETE", f"/containers/{engine.id}")
+    engine.replies[request] = code, "private engine details"
+    result = engine.client.post(BASE + "/cleanup")
+    assert result.status_code == expected
+    assert b"private" not in result.data
+    if code == 404:
+        assert result.json["data"] == {"removed": False}
+    assert writes(engine) == [request]
+
+
+def test_cleanup_blocked_by_maintenance_or_unconfirmed_start(engine, monkeypatch):
+    existing(engine, "exited")
+    with engine.control.exclusive_maintenance():
+        assert engine.client.post(BASE + "/cleanup").status_code == 409
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "unsafe_restore", lambda workspace: True)
+        assert engine.client.post(BASE + "/cleanup").status_code == 409
+    (engine.control.workspace / "start-test.pending").touch()
+    assert engine.client.post(BASE + "/cleanup").status_code == 409
+    assert engine.calls == []
+
+
+def test_cleanup_rejects_wrong_name(engine):
+    existing(engine, "exited")
+    engine.name = "other"
+    assert engine.client.post(BASE + "/cleanup").status_code == 409
+    assert writes(engine) == []
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "restart", "validate", "cleanup"])
 @pytest.mark.parametrize("method", ["GET", "HEAD", "PUT"])
 def test_wrong_write_methods_have_no_side_effects(engine, action, method):
     response = engine.client.open(BASE + "/" + action, method=method)
@@ -666,11 +731,17 @@ def test_wrong_write_methods_have_no_side_effects(engine, action, method):
 
 
 def test_parameters_are_rejected_and_docs_match_new_routes(engine):
+    assert engine.client.post(BASE + "/validate?container=other").status_code == 400
+    assert engine.client.post(BASE + "/cleanup?container=other").status_code == 400
+    assert (
+        engine.client.post(BASE + "/cleanup", json={"force": True}).status_code == 400
+    )
     assert engine.client.post(BASE + "/start?container=other").status_code == 400
     assert engine.client.post(BASE + "/stop", json={"force": True}).status_code == 400
     assert engine.calls == []
     spec = engine.client.get("/api/v1/openapi.json").json
-    for action in ("start", "stop", "restart", "status", "info"):
+    assert spec["paths"][BASE + "/status"]["get"]["summary"] == "查询服务状态"
+    for action in ("start", "stop", "restart", "validate", "cleanup", "status", "info"):
         method = "get" if action in ("status", "info") else "post"
         assert method in spec["paths"][BASE + "/" + action]
         assert engine.client.get("/api/v1/gtnh/" + action).status_code == 404
@@ -704,7 +775,7 @@ def test_disabling_gtnh_skips_driver_validation_and_initialization(monkeypatch):
     client = app.test_client()
     assert client.get("/api/v1/gtnh/rcon/list").status_code == 404
     paths = client.get("/api/v1/openapi.json").json["paths"]
-    for action in ("status", "info", "start", "stop", "restart"):
+    for action in ("status", "info", "start", "stop", "restart", "validate", "cleanup"):
         method = "GET" if action in ("status", "info") else "POST"
         assert client.open(BASE + "/" + action, method=method).status_code == 404
         assert BASE + "/" + action not in paths
@@ -784,6 +855,7 @@ def test_dispatch_failure_does_not_write_to_engine(engine, monkeypatch):
     def fail_to_spawn(*args):
         raise RuntimeError("simulated dispatch failure")
 
+    existing(engine, "created")
     monkeypatch.setattr(service.gevent, "spawn", fail_to_spawn)
     with pytest.raises(RuntimeError):
         engine.control.start()
@@ -791,9 +863,9 @@ def test_dispatch_failure_does_not_write_to_engine(engine, monkeypatch):
     assert not (engine.control.workspace / "operation.lock").exists()
 
 
-def test_failed_delete_never_creates_replacement(engine):
+def test_failed_restart_keeps_stopped_instance(engine):
     existing(engine)
-    engine.fail = "/containers/" + engine.id
+    engine.fail = "/containers/" + engine.id + "/start"
     operation = finish(engine, "restart")
     assert operation["status"] == "uncertain"
     assert engine.exists and engine.status == "exited"
@@ -866,7 +938,7 @@ def test_control_follows_only_gtnh_switch(
     assert ("gtnh_control" in app.extensions) is expected
     assert (runtime.RUNTIME_PATH / "gtnh").exists() is expected
     paths = app.test_client().get("/api/v1/openapi.json").json["paths"]
-    for action in ("status", "info", "start", "stop", "restart"):
+    for action in ("status", "info", "start", "stop", "restart", "validate", "cleanup"):
         assert (BASE + "/" + action in paths) is expected
 
 
@@ -951,7 +1023,6 @@ def test_stop_can_stop_a_container_in_restart_loop(engine):
     assert finish(engine, "stop")["status"] == "succeeded"
     assert writes(engine) == [
         ("POST", f"/containers/{engine.id}/stop"),
-        ("DELETE", f"/containers/{engine.id}"),
     ]
 
 
@@ -1330,8 +1401,7 @@ def test_removing_is_reported_without_a_new_task(engine, action):
 
 @pytest.mark.parametrize("action", ["start", "stop", "restart"])
 def test_background_detects_removing_after_submission(engine, action, caplog):
-    if action != "start":
-        existing(engine)
+    existing(engine, "exited" if action == "start" else "running")
     result = engine.client.post(BASE + "/" + action)
     assert result.status_code == 202 and result.json["data"]["accepted"]
     existing(engine, "removing")
@@ -1341,46 +1411,18 @@ def test_background_detects_removing_after_submission(engine, action, caplog):
     assert writes(engine) == []
 
 
-@pytest.mark.parametrize("stage", ["stop", "remove"])
 @pytest.mark.parametrize("action", ["stop", "restart"])
-def test_missing_container_during_cleanup_is_idempotent(engine, stage, action, caplog):
+@pytest.mark.parametrize("status", [404, 409])
+def test_stop_error_never_starts_a_replacement(engine, action, status):
     existing(engine)
-    target = f"/containers/{engine.id}"
-    key = ("POST", target + "/stop") if stage == "stop" else ("DELETE", target)
-    engine.replies[key] = (404, "No such container")
-    assert finish(engine, action)["status"] == "succeeded"
-    assert "服务不存在" in caplog.text
-    assert "ControlUncertain" not in caplog.text
-    if stage == "stop":
-        assert ("DELETE", target) not in writes(engine)
-    assert engine.created == (1 if action == "restart" else 0)
-    assert engine.calls[-1][0] != "GET"  # 不增加事后状态确认或重试。
-
-
-@pytest.mark.parametrize(
-    "message",
-    [
-        "Cannot remove a running container",
-        "removal of container another-container is already in progress",
-    ],
-)
-def test_other_remove_conflicts_are_not_treated_as_progress(engine, message, caplog):
-    existing(engine)
-    engine.replies["DELETE", f"/containers/{engine.id}"] = (409, message)
-    assert finish(engine, "restart") == {"status": "failed", "error": "ControlConflict"}
-    assert engine.created == 0 and "ControlConflict" in caplog.text
-
-
-def test_restart_does_not_create_while_removal_is_in_progress(engine, caplog):
-    existing(engine)
-    engine.replies["DELETE", f"/containers/{engine.id}"] = (
-        409,
-        f"removal of container {engine.id} is already in progress",
-    )
-    result = finish(engine, "restart")
-    assert result["status"] == "in_progress"
-    assert "未执行" in result["message"]
-    assert engine.created == 0 and "ControlUncertain" not in caplog.text
+    target = f"/containers/{engine.id}/stop"
+    engine.replies["POST", target] = (status, "unavailable")
+    result = finish(engine, action)
+    if action == "stop" and status == 404:
+        assert result == {"status": "succeeded"}
+    else:
+        assert result["error"] == "ControlConflict"
+    assert writes(engine) == [("POST", target)]
 
 
 def test_start_missing_container_is_not_reported_as_success(engine, caplog):
@@ -1392,85 +1434,71 @@ def test_start_missing_container_is_not_reported_as_success(engine, caplog):
     assert "服务不存在，启动失败" in caplog.text
 
 
-@pytest.mark.parametrize("other_workers", [False, True])
-def test_three_stops_handle_concurrent_removal_without_uncertain_errors(
-    engine, monkeypatch, caplog, other_workers
-):
-    existing(engine)
-    target = f"/containers/{engine.id}"
-    engine.delay = target + "/stop"
-    original = docker.APIClient.send
-    removing, release = Event(), Event()
-    deletes = []
-
-    def send(self, request, **kwargs):
-        path = urlsplit(request.url).path.removeprefix("/v" + engine.version)
-        if request.method == "DELETE" and path == target:
-            deletes.append(path)
-            if len(deletes) == 1:
-                removing.set()
-                release.wait()
-            else:
-                engine.calls.append(("DELETE", path, {}))
-                response = Response()
-                response.status_code = 409
-                response.url = request.url
-                response._content = json.dumps(
-                    {
-                        "message": (
-                            f"removal of container {engine.id} is already in progress"
-                        )
-                    }
-                ).encode()
-                return response
-        return original(self, request, **kwargs)
-
-    monkeypatch.setattr(docker.APIClient, "send", send)
-    apps = [engine.app] + [
-        create_app() if other_workers else engine.app for _ in range(2)
-    ]
-    tasks = []
+def test_create_conflict_rechecks_name_once(engine):
+    engine.replies["POST", "/containers/create"] = (409, "name in use")
+    engine.delay = "/containers/create"
+    request = gevent.spawn(engine.client.post, BASE + "/validate")
     try:
-        for app in apps:
-            assert app.test_client().post(BASE + "/stop").status_code == 202
-            tasks.append(app.extensions["gtnh_control"].task)
-        gevent.sleep(0)
-        assert sum(path == target + "/stop" for _, path, _ in engine.calls) == 3
-        engine.gate.set()
-        assert removing.wait(timeout=1)
-        gevent.sleep(0)
-        assert len(deletes) == 3
+        assert engine.entered.wait(timeout=1)
+        existing(engine, "created")
     finally:
         engine.gate.set()
-        release.set()
-        gevent.joinall(tasks, timeout=2)
-    assert all(task.ready() for task in tasks)
-    assert sorted(task.value["status"] for task in tasks) == [
-        "in_progress",
-        "in_progress",
-        "succeeded",
-    ]
-    assert "服务正在停止，忽略" in caplog.text and "ControlUncertain" not in caplog.text
-    assert engine.client.get(BASE + "/status").json["data"]["state"] == "stopped"
+    assert request.get(timeout=2).status_code == 200
+    assert writes(engine) == [("POST", "/containers/create")]
+    assert engine.calls[-1][1] == "/containers/redstinger-gtnh/json"
 
 
-@pytest.mark.parametrize("action", ["start", "restart"])
-def test_image_lookup_failure_distinguishes_prior_container_writes(engine, action):
-    if action == "restart":
-        existing(engine)
-    old_id = engine.id
+def test_create_conflict_without_matching_container_fails(engine):
+    engine.replies["POST", "/containers/create"] = (409, "conflict")
+    assert engine.client.post(BASE + "/start").status_code == 409
+    assert writes(engine) == [("POST", "/containers/create")]
+    assert engine.control.task is None
+
+
+def test_start_stop_restart_share_id_without_image_lookup(engine):
+    assert engine.client.post(BASE + "/validate").status_code == 200
+    original = engine.id
     engine.fail = "/images/gtnh:local/json"
-    result = finish(engine, action)
-    if action == "start":
-        assert result == {"status": "failed", "error": "EngineUnavailable"}
-        assert writes(engine) == []
-    else:
-        assert result == {"status": "uncertain", "error": "ControlUncertain"}
-        assert writes(engine) == [
-            ("POST", f"/containers/{old_id}/stop"),
-            ("DELETE", f"/containers/{old_id}"),
-        ]
-    assert engine.created == 0
+    for action in ("start", "stop", "restart", "restart"):
+        assert finish(engine, action)["status"] == "succeeded"
+        assert engine.id == original and engine.created == 1
+    assert engine.status == "running"
+
+
+def test_maintenance_cycle_reuses_same_container(engine):
+    existing(engine)
+    original = engine.id
+    with engine.control.exclusive_maintenance():
+        engine.control.stop_for_maintenance()
+        assert engine.control.maintenance_service_state() == "stopped"
+        engine.control.start_for_maintenance()
+        assert engine.control.maintenance_service_state() == "started"
+    assert writes(engine) == [
+        ("POST", f"/containers/{original}/stop"),
+        ("POST", f"/containers/{original}/start"),
+    ]
+
+
+@pytest.mark.parametrize("action", ["validate", "start", "restart"])
+def test_create_failure_does_not_dispatch_or_retry(engine, action):
+    engine.replies["POST", "/containers/create"] = (500, "private failure")
+    response = engine.client.post(BASE + "/" + action)
+    assert response.status_code == 502 and "private" not in response.text
+    assert writes(engine) == [("POST", "/containers/create")]
+    assert engine.control.task is None
+
+
+def test_preflight_rejects_id_lookup_with_different_name(engine):
+    existing(engine)
+    engine.name = "unrelated"
+    assert engine.client.get(BASE + "/status").status_code == 409
+    assert writes(engine) == []
+
+
+def test_image_lookup_failure_does_not_accept_task(engine):
+    engine.fail = "/images/gtnh:local/json"
+    assert engine.client.post(BASE + "/start").status_code == 502
+    assert writes(engine) == [] and engine.control.task is None
 
 
 def test_app_passes_configured_timeouts_to_controller(engine, monkeypatch):
@@ -1504,7 +1532,7 @@ def test_stop_can_outlast_engine_timeout(engine):
         engine.gate.set()
         control.task.join(timeout=2)
     assert control.task.value == {"status": "succeeded"}
-    assert not engine.exists
+    assert engine.exists and engine.status == "exited"
 
 
 @pytest.mark.parametrize(
@@ -1621,6 +1649,7 @@ def test_unsupported_states_report_snapshot_and_reject_operations(
 
 
 def test_background_start_handles_concurrent_running_and_exited_states(engine):
+    existing(engine, "created")
     response = engine.client.post(BASE + "/start")
     assert response.status_code == 202
     existing(engine, status="running")
@@ -1628,7 +1657,7 @@ def test_background_start_handles_concurrent_running_and_exited_states(engine):
     assert engine.control.task.value == {"status": "succeeded"}
     assert writes(engine) == []
 
-    engine.exists = False
+    existing(engine, "created")
     old_id = engine.id
     response = engine.client.post(BASE + "/start")
     assert response.status_code == 202
@@ -1636,9 +1665,7 @@ def test_background_start_handles_concurrent_running_and_exited_states(engine):
     engine.control.task.join(timeout=2)
     assert engine.control.task.value == {"status": "succeeded"}
     assert writes(engine) == [
-        ("DELETE", f"/containers/{old_id}"),
-        ("POST", "/containers/create"),
-        ("POST", f"/containers/{engine.id}/start"),
+        ("POST", f"/containers/{old_id}/start"),
     ]
 
 
@@ -1647,6 +1674,7 @@ def test_queued_start_holds_shared_maintenance_lock(engine, action):
     from gtnh_admin.service.maintenance import maintenance_lock
 
     assert engine.client.post(BASE + "/" + action).status_code == 202
+    assert engine.client.post(BASE + "/cleanup").status_code == 409
     with pytest.raises(portalocker.exceptions.AlreadyLocked):
         with maintenance_lock(engine.control.workspace):
             pytest.fail("已提交的启动任务应阻止恢复")
@@ -1677,8 +1705,8 @@ def test_queued_stop_holds_shared_maintenance_lock(engine):
 
 
 def test_direct_maintenance_lifecycle_helpers(engine, monkeypatch):
-    running = service.RunningState(SimpleNamespace(status="running"))
-    states = iter([running, service.AbsentState()])
+    running = service.ContainerState(SimpleNamespace(status="running"))
+    states = iter([running, service.ContainerState()])
     monkeypatch.setattr(engine.control, "_state", lambda: next(states))
     monkeypatch.setattr(engine.control, "_run_stop", lambda: {"status": "succeeded"})
     engine.control.stop_for_maintenance()

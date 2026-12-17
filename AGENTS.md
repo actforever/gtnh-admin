@@ -97,23 +97,24 @@ Co-authored-by: Codex <codex@openai.com>
 - app.docs.enabled / APP_DOCS_ENABLED 同时控制 /docs 和 /api/v1/openapi.json；业务 Blueprint 统一 /api/v1，健康检查 /api/v1/health。
 - gtnh_admin 使用 `api/`、`service/` 子包，当前包含生命周期控制（`control_api.py`、`control_service.py`）、资源文件备份恢复（`backup_api.py`、`backup_service.py`）与 RCON（`rcon_api.py`、`rcon_service.py`）。初始化和全部 GTNH 接口跟随 gtnh.enabled；启动只初始化本地工作区，不连接 Engine。
 - runtime/ 启动时创建并被 Git 忽略；GTNH 使用 runtime/gtnh/。Docker 中 /app/runtime 为 UID 10001 可写目录，所有 worker 共享目录与配置。
-- 路径 /api/v1/gtnh/control/*：GET status/info，POST start/stop/restart；不接受外部参数，不提供任意目标接口。
+- 路径 /api/v1/gtnh/control/*：GET status/info，POST start/stop/restart/validate/cleanup；不接受外部参数，不提供任意目标接口。
 - driver 为对象，type=docker，config.engine/container 声明引擎与受限 Compose 风格参数。只使用 Engine 已有镜像，不拉取；未知配置项拒绝。
 - container_name 可省略、null 或空字符串。有效配置值优先；未配置时读取 runtime/gtnh/container_name，不存在才生成 redstinger-gtnh-<UUID>，在独立 container_name.lock 内原子持久化；已有名称直接读取，名称锁不用于启停。配置值不覆盖已有备用名称文件；生成文件损坏时拒绝重新生成，显式配置可覆盖。
 - 容器仅通过准确名称选择，后续写操作固定 ID；允许管理已有同名容器，不校验 owner 标签，不创建或读取 operation.lock/owner/owner.lock/operation.json，不继承历史 unconfirmed_stop。自定义 labels 原样传入。
 - 常用容器参数同时覆盖 YAML/环境变量校验和 SDK 映射；cpus 转 nano_cpus，restart 转 restart_policy，可选 null 不传给 Engine。配置加载器不得导入 Docker，保持停用模块依赖隔离。
 - DockerGTNHControl 构造时显式传入 engine_timeout、control_timeout；应用工厂分别从 engine.timeout、gtnh.control.timeout 读取。查询与后台任务使用各自的 timeout，不使用 write 布尔开关选择超时。
 - DockerGTNHControl 的 start/stop/restart 各自包含预检查、后台任务和返回逻辑，不通过 action 字符串统一分派；只复用连接、镜像校验、底层命令和错误处理。
-- start 创建并运行；stop 命令成功返回后执行删除；restart 停止、删除后重建。保持挂载数据与卷，删除使用 force=False、v=False，不删除卷。
+- GTNHControl.validate 是抽象方法，由各驱动负责检查并按需准备资源，不启动服务。DockerGTNHControl.validate 按准确名称检查容器，缺失时使用本地镜像创建，创建受共享维护锁和 engine.timeout 限制。start 和 restart 自动调用 validate。status 和 stop 在容器缺失时返回 stopped，不创建资源。已有容器沿用原配置，普通重启不会应用新的镜像、环境变量、端口或挂载。 存档任务期间 status 仅读取实况，info 和 maintenance_service_state 不创建容器。应用初始化不访问 Engine。
 - GTNH 的 message 简洁描述当前阶段、提交动作或直接错误，对外统一以“服务”表述，不暴露“容器”“Docker”“镜像”“RCON”等底层实现细节；保留“未确认”“未执行”等必要区别。阶段文案使用“服务正在启动/已经启动/正在停止/已经停止/正在重启”，详细语义写入文档。
-- start/stop/restart 先同步检查 Docker，进程运行时再通过 RCON list 判断阶段。对外 state 为 starting/started/stopping/stopped/restarting/unavailable。start 对运行且 ready 返回“服务已经启动”，运行但未就绪返回“服务正在启动”，已停止时提交启动任务；stop 对已停止返回“服务已经停止”，运行服务提交停止任务；restart 依次停止、清理并再启动。响应文案不得暴露 RCON、Docker 或容器细节。
-- 需要执行时派发 gevent greenlet，返回 202、accepted=true、in_progress=true 与提交的具体动作。各启停请求不相互串行或去重，启动和重启须与存档切换互斥。in_progress 表示本次已提交任务或 Docker 正在移除。写接口不返回 operation 快照。
+- start/stop/restart 先同步检查 Docker，进程运行时再通过 RCON list 判断阶段。对外 state 为 starting/started/stopping/stopped/restarting/unavailable。start 对运行且 ready 返回“服务已经启动”，运行但未就绪返回“服务正在启动”，已停止时提交启动任务；stop 对已停止返回“服务已经停止”，运行服务提交停止任务；restart 停止并重新启动同一 ID，已停止时直接启动。响应文案不得暴露 RCON、Docker 或容器细节。
+- cleanup 同步独占维护锁，不调用 validate。仅对名称匹配的 created/exited 容器按固定 ID 执行 remove(force=False, v=False)，不存在时返回 removed=false。拒绝未确认启动或存档维护。API 摘要仅描述服务行为，驱动细节写入部署文档。
+- 启停需要执行时派发 gevent greenlet，返回 202、accepted=true、in_progress=true 与提交的具体动作。各启停请求不相互串行或去重，启动和重启须与存档切换互斥。in_progress 表示本次已提交任务或 Docker 正在移除。写接口不返回 operation 快照。
 - 后台执行前再次检查准确名称与当前状态，随后固定容器 ID 操作。并发请求由 Engine 处理冲突，后端不串行化多步操作，不承诺 start/stop/restart 组合原子性。
 - status 优先读取共享存档任务状态，存在活跃 restore/rollback 时返回 restoring/rolling_back。否则读取 Engine，data 返回 state/running/ready/checked_at（不暴露 container_id）。进程 running 时由 rcon_service 执行只读 list，成功返回 started/ready=true；连接失败或超时返回 starting/ready=false 和“服务正在启动”。已停止为 stopped，stopping 为“服务正在停止”。Engine 检查受 engine.timeout 限制，RCON 检查受 gtnh.rcon.timeout 限制。
 - info 仅返回控制器 healthy 与 elapsed_ms，异常说明放顶层 message，不暴露 url、驱动类型、Engine/宿主机信息、凭据或证书；URL 配置仍只允许 Unix socket 或 HTTPS 双向 TLS。
-- 支持停止 restarting 容器；stop 不传 timeout，沿用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒），到期由 Engine 发送 SIGKILL；禁止覆盖为无限等待。gtnh.control.timeout 仅限制后台任务总时长，客户端超时不取消 Engine 操作。启动已停止服务时清理 created/exited 容器，不按退出码、OOM 或停止配置拦截；运行前仍校验停止信号和 AutoRemove，stop 成功返回后直接 remove。start/stop/remove 后不再额外查询或确认状态，实际状态由用户调用 status 查询。停止/删除的 404 按已停止处理；只识别删除同一容器时的 removal already in progress 409，提示“服务正在停止”，不报成功完成、不继续本次重启创建。其他 409 为 ControlConflict，其他命令异常或超时中止后续步骤。失败记录安全日志，不自动重试；下一次显式调用重新检查 Docker 实况，不受旧文件阻止。
+- 支持停止 restarting 容器。stop 不传 timeout，沿用 StopTimeout 或 Engine 默认宽限期，禁止无限等待。后台任务受 gtnh.control.timeout 限制，超时不取消 Engine 操作。复用 created/exited，不按退出码或 OOM 拦截。实际启停前校验停止信号及 AutoRemove，常规启停禁止删除容器或卷。普通 start/stop 后不追加查询。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。失败记录安全日志，不自动重试。
 - worker 退出不自动恢复任务；后续请求重新判断状态。名称生成锁随进程退出释放，文件可保留。升级须重启所有 worker，旧文件残留无需清理。
-- 本地用真实 SDK 加模拟 HTTP 验证停止、删除、失败和并发；覆盖重复请求独立提交、旧操作锁忽略、容器名跨进程复用与配置优先级。真实 Linux/Gunicorn/Engine/GTNH 验收由用户完成，见 docs/deployment.md。
+- 本地用真实 SDK 加模拟 HTTP 验证缺失时创建、启停复用、失败和并发；覆盖重复请求独立提交、旧操作锁忽略、容器名跨进程复用与配置优先级。真实 Linux/Gunicorn/Engine/GTNH 验收由用户完成，见 docs/deployment.md。
 
 # Ponytail, lazy senior dev mode
 

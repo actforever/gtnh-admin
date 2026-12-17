@@ -1,8 +1,15 @@
-"""启动和重启共享维护锁，恢复和撤销独占。"""
+"""启停共享维护锁，恢复、撤销和资源清理独占。"""
 
 from pathlib import Path
 
 import portalocker
+
+
+def has_pending_start(workspace: Path) -> bool:
+    return any(
+        p.name.startswith("start-") and p.suffix == ".pending"
+        for p in workspace.iterdir()
+    )
 
 
 def maintenance_lock(workspace: Path, *, shared=False):

@@ -1,4 +1,4 @@
-"""GTNH Controller：固定目标的容器生命周期接口。"""
+"""GTNH Controller：服务生命周期接口。"""
 
 from http import HTTPStatus
 
@@ -8,6 +8,7 @@ from flask_smorest import Blueprint
 from common.http import api_response as response
 from common.http.schemas import TRACE_ID_HEADERS, TRACE_PARAMETERS, ApiResponseSchema
 from gtnh_admin.schemas import (
+    ControlCleanupResponseSchema,
     ControlInfoResponseSchema,
     ControlOperationResponseSchema,
     ControlResponseSchema,
@@ -76,7 +77,7 @@ def _control():
 @bp.route("/gtnh/control/status", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlResponseSchema)
 def status():
-    """同步查询当前服务状态，不返回任务记录、不等待启停任务。"""
+    """查询服务状态"""
     result = _control().status()
     return response.ok(result, message=result.pop("message"))
 
@@ -84,7 +85,7 @@ def status():
 @bp.route("/gtnh/control/info", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlInfoResponseSchema)
 def info():
-    """检查服务控制器健康状态与响应耗时。"""
+    """检查服务控制器健康状态"""
     result = _control().info()
     return response.ok(result, message=result.pop("message"))
 
@@ -94,28 +95,38 @@ def _operation_response(result):
     return response.ok(result, message=result.pop("message")), http
 
 
+@bp.route("/gtnh/control/validate", methods=["POST"], parameters=TRACE_PARAMETERS)
+@_control_response(ApiResponseSchema)
+def validate():
+    """检查并按需准备服务资源"""
+    _control().validate()
+    return response.ok(message="服务资源已准备")
+
+
 @bp.route("/gtnh/control/start", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
 def start():
-    """同步检查服务状态，已运行时直接提示“服务已启动”。
-
-    正在移除时直接提示；需要创建运行时提交后台任务。
-    """
+    """启动服务"""
     return _operation_response(_control().start())
 
 
 @bp.route("/gtnh/control/stop", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
 def stop():
-    """同步检查服务状态，服务不存在时直接提示“服务不存在”。
-
-    正在移除时直接提示；其他情况提交停止并移除任务，保留持久化数据。
-    """
+    """停止服务"""
     return _operation_response(_control().stop())
 
 
 @bp.route("/gtnh/control/restart", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED)
 def restart():
-    """提交停止、移除后重新创建运行的任务；任一步失败即中止。"""
+    """重启服务"""
     return _operation_response(_control().restart())
+
+
+@bp.route("/gtnh/control/cleanup", methods=["POST"], parameters=TRACE_PARAMETERS)
+@_control_response(ControlCleanupResponseSchema)
+def cleanup():
+    """清理已停止服务的资源"""
+    result = _control().cleanup()
+    return response.ok(result, message=result.pop("message"))

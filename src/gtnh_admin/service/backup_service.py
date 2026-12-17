@@ -31,7 +31,7 @@ from gtnh_admin.service.backup_points import (
     snapshot_path,
 )
 from gtnh_admin.service.control_service import GTNHControl
-from gtnh_admin.service.maintenance import maintenance_lock
+from gtnh_admin.service.maintenance import has_pending_start, maintenance_lock
 from utils.log import log
 
 
@@ -273,10 +273,7 @@ class GTNHBackupService:
             return self._operation(row)
 
     def _check_pending_start(self):
-        if any(
-            p.name.startswith("start-") and p.suffix == ".pending"
-            for p in self.workspace.iterdir()
-        ):
+        if has_pending_start(self.workspace):
             raise BackupConflict("服务启动结果未确认，暂不能切换存档")
 
     def _service_restart_after(self):

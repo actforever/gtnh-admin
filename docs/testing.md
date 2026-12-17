@@ -16,9 +16,10 @@ uv run ruff format --check .
 - RCON：每次连接配置与关闭、info 健康/认证/耗时及隐藏目标地址、固定命令、新旧英文名单、颜色和分隔符、未知/重复/非法名字；写接口使用 POST，GET/HEAD 无副作用，参数仍为查询字符串。验证移除不存在成员的新旧回复、重复调用、大小写及早期短名；错误目标名、权限失败及未知回复仍不作为成功。所有业务错误保留独立 HTTP 映射，不重试。实际 OpenAPI 名字正则在本机 Node.js 可用时额外验证 JavaScript 兼容性。
 - 生命周期就绪：进程运行时执行 RCON list，成功返回 state=started、ready=true；连接失败或超时返回 state=starting、ready=false 和“服务正在启动”。start/stop/restart 使用同一阶段模型，备份触发要求 ready，恢复和撤销继续要求 state=stopped。
 - 并发：隔离 Python 子进程先 gevent patch，再启动回环 HTTP/RCON 假服务，覆盖 gevent WSGIServer 与 Werkzeug threaded 服务。验证慢请求期间健康响应、总时限不被分段数据重置、写入后超时未知、trace 不串用，不污染 pytest 主进程。
-- Docker 控制：Flask + 真实 Docker SDK，只有 HTTP 传输被替换。验证已有镜像检查、创建参数、host 网络、启动、停止后删除、重启改变 ID、保留卷、不拉取；检查真实 SDK 发出的 stop 请求不带 t 参数，沿用容器/Engine 宽限期；同名已有容器直接管理、新控制器清理上次启动的容器；非零退出码/OOM 不阻止已退出容器清理，created/exited 不校验停止配置。运行中不安全信号/不支持状态、镜像缺失、创建失败、停止超时仍不删除或继续启动。
+- cleanup 覆盖按固定 ID 非强制删除、保留卷、重复调用、后续启动重建、名称不符、非停止状态、维护互斥、未确认启动与删除失败。
+- Docker 控制使用 Flask 和真实 SDK，仅模拟 HTTP 传输。检查 status 和 stop 在资源缺失时不创建、validate 重复调用只创建一次且不启动、准确名称、启动和重启按需创建、创建冲突复查、既有实例免镜像查询、启停及存档维护前后 ID 不变、常规启停无删除和拉取请求。验证 stop 不传 t，支持 restarting，非零退出码或 OOM 不阻止复用。覆盖不安全信号、AutoRemove、不支持状态、镜像缺失、创建失败和停止超时。
 - 容器参数：使用 YAML 加载并检查 SDK 实际创建请求的 WorkingDir/User/Hostname、布尔选项、资源限制、DNS/ExtraHosts、标签与 RestartPolicy；验证所有新增字段的环境覆盖、严格类型、单位换算、自定义标签透传及 restarting 容器停止。
-- 后台任务：派发前查询实况，无需执行返回 200；检查失败或派发异常不写 Engine。覆盖同 worker/跨 worker 重复启停独立提交、后台执行前再次检查名称、已退出容器清理、超时后显式调用重新查状态；验证 stop 后紧接 remove，start/remove 后不追加状态查询，后台不生成状态快照，Engine 拒绝删除时不继续重启；旧任务和 owner 文件即使损坏也不影响请求，旧 operation.lock 被其他进程持有也不阻止启停。
+- 后台任务覆盖同 worker 与跨 worker 重复请求独立提交、后台再次核对名称、超时后显式调用重新查状态、停止失败不继续启动、普通启停后不追加查询。预检查允许创建未启动实例，派发失败不会启动服务。旧任务、owner 文件与旧 operation.lock 不阻塞新操作。
 - 容器名称：配置可省略/null/空字符串，环境优先；验证首次生成使用独立名称锁、跨进程一致、已有名称不等待锁、重启复用、配置覆盖后恢复备用名、无效持久名称拒绝，以及创建/查询实际使用解析后的名称。
 - 文档与路由：GTNH control 的 GET 查询/POST 写，/api/v1/gtnh/rcon 的查询及 POST 白名单写，旧 /api/v1/rcon 路径 404，GET/HEAD 写路径 405，OPTIONS 不执行写操作；运行时数据对照 Marshmallow Schema。
 - 部署配置：Gunicorn gevent/2 worker/64 连接/preload_app=False，健康探针跟随监听配置；Werkzeug 入口在不同工作目录下读取相同应用配置，保持 gevent patch 且不启用调试器/重载。镜像提供非 root 可写 runtime，不把本地 runtime 打包。

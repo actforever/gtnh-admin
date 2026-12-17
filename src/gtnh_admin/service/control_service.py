@@ -19,7 +19,7 @@ from requests.exceptions import RequestException
 
 from gtnh_admin.model import active_operation, unsafe_restore
 from gtnh_admin.service import rcon_service
-from gtnh_admin.service.maintenance import maintenance_lock
+from gtnh_admin.service.maintenance import has_pending_start, maintenance_lock
 from utils.config import CONTAINER_NAME_PATTERN, port_bindings
 from utils.log import log
 
@@ -49,126 +49,23 @@ class ControlUncertain(ControlError):
 
 
 _SAFE_STOP_SIGNALS = ("SIGTERM", "SIGINT", "15", "2")
-_STATE_MESSAGES = {
-    "absent": "服务不存在",
-    "created": "服务已创建",
-    "running": "服务正在运行",
-    "paused": "服务已暂停",
-    "restarting": "服务正在重启",
-    "removing": "正在移除服务",
-    "exited": "服务已停止",
-    "dead": "服务状态异常",
-}
-
-
-def _remove_container(container) -> bool:
-    """移除已停止容器；返回 False 表示其他请求正在移除。"""
-    try:
-        container.remove(v=False, force=False)
-    except docker.errors.NotFound:
-        log.info("服务不存在，忽略移除命令")
-    except docker.errors.APIError as ex:
-        # 只识别同一容器的并发删除；其他 409 仍是操作冲突。
-        if ex.status_code == HTTPStatus.CONFLICT and ex.explanation == (
-            f"removal of container {container.id} is already in progress"
-        ):
-            return False
-        raise
-    return True
-
-
-def _stop_and_remove(container) -> bool:
-    """停止活动中的容器并移除；返回 False 表示其他请求正在移除。"""
-    try:
-        # 沿用容器/Engine 的停止宽限期，避免覆盖为无限等待。
-        container.stop()
-    except docker.errors.NotFound:
-        log.info("服务不存在，忽略停止命令")
-        return True
-    return _remove_container(container)
 
 
 class ContainerState:
-    """容器生命周期状态基类；默认拒绝启动与清理，供 paused/dead/未知状态复用。"""
-
-    running = False
-    in_progress = False
-    stop_message = "已提交停止操作"
-    writes_on_cleanup = False
-
     def __init__(self, container=None):
         self.container = container
         self.name = container.status if container else "absent"
-        self.message = _STATE_MESSAGES.get(self.name, "服务状态未知")
+        self.running = self.name == "running"
+        self.in_progress = self.name == "removing"
 
-    def start(self) -> str | None:
-        raise ControlConflict(f"{self.message}，无法启动")
-
-    def stop(self) -> str | None:
-        return self.stop_message
-
-    def cleanup(self) -> bool:
-        raise ControlConflict()
-
-
-class AbsentState(ContainerState):
-    def start(self) -> str | None:
-        return None
-
-    def stop(self) -> str | None:
-        return None
-
-    def cleanup(self) -> bool:
-        return True
-
-
-class ActiveState(ContainerState):
-    writes_on_cleanup = True
-
-    def cleanup(self) -> bool:
+    def validate(self):
+        if self.name not in ("running", "restarting", "created", "exited"):
+            raise ControlConflict("服务状态异常，无法执行操作")
         signal = self.container.attrs["Config"].get("StopSignal") or "SIGTERM"
         if signal not in _SAFE_STOP_SIGNALS or self.container.attrs["HostConfig"].get(
             "AutoRemove"
         ):
             raise ControlConflict()
-        return _stop_and_remove(self.container)
-
-
-class RunningState(ActiveState):
-    running = True
-
-    def start(self) -> str | None:
-        return "服务已启动"
-
-
-class StoppedState(ContainerState):
-    stop_message = "已提交移除操作"
-    writes_on_cleanup = True
-
-    def cleanup(self) -> bool:
-        return _remove_container(self.container)
-
-
-class RemovingState(ContainerState):
-    in_progress = True
-
-    def start(self) -> str | None:
-        return self.message
-
-    def stop(self) -> str | None:
-        return None
-
-    def cleanup(self) -> bool:
-        return False
-
-
-_STATE_CLASSES = {
-    "running": RunningState,
-    "restarting": ActiveState,
-    "created": StoppedState,
-    "exited": StoppedState,
-    "removing": RemovingState,
-}
 
 
 def _now():
@@ -177,12 +74,16 @@ def _now():
 
 class GTNHControl(ABC):
     @abstractmethod
+    def validate(self):
+        """检查并按需准备服务资源，不启动服务。"""
+
+    @abstractmethod
     def start(self) -> dict:
-        """同步确认状态后提交创建运行任务；已运行时直接返回。"""
+        """同步确认状态后提交启动任务；已运行时直接返回。"""
 
     @abstractmethod
     def stop(self) -> dict:
-        """同步确认状态后提交停止移除任务；已不存在时直接返回。"""
+        """同步确认状态后提交停止任务；已停止时直接返回。"""
 
     @abstractmethod
     def status(self) -> dict:
@@ -190,11 +91,15 @@ class GTNHControl(ABC):
 
     @abstractmethod
     def info(self) -> dict:
-        """返回控制器类型及健康信息。"""
+        """返回控制器健康状态与响应耗时。"""
 
     @abstractmethod
     def restart(self) -> dict:
-        """同一个后台任务内先停止并移除，再创建运行。"""
+        """同一个后台任务内停止并重新启动已有服务。"""
+
+    @abstractmethod
+    def cleanup(self) -> dict:
+        """同步清理已停止服务的资源。"""
 
     @abstractmethod
     def stop_for_maintenance(self) -> None:
@@ -326,20 +231,41 @@ class DockerGTNHControl(GTNHControl):
     def _state(self, client=None) -> ContainerState:
         if client is None:
             with self._client(timeout=self.engine_timeout) as session:
-                container = self._container(session)
-        else:
-            container = self._container(client)
-        # 每次按 Engine 实况构造，不缓存，避免多 worker 或并发下读到过期状态。
-        if container is None:
-            return AbsentState()
-        return _STATE_CLASSES.get(container.status, ContainerState)(container)
+                return ContainerState(self._container(session))
+        return ContainerState(self._container(client))
+
+    def validate(self) -> ContainerState:
+        """预检查时仅在准确名称不存在时创建，已有实例沿用原配置。"""
+        with self._client(timeout=self.engine_timeout) as client:
+            state = self._state(client)
+            if state.container is not None:
+                return state
+            try:
+                with maintenance_lock(self.workspace, shared=True):
+                    image = self._image(client)
+                    try:
+                        container = client.containers.create(
+                            image.id, **self._create_options()
+                        )
+                    except docker.errors.APIError as ex:
+                        if ex.status_code != HTTPStatus.CONFLICT:
+                            raise
+                        # 另一 worker 可能刚创建了同名实例，只重新读取，不重试创建。
+                        container = self._container(client)
+                        if container is None:
+                            raise ControlConflict() from ex
+                    if container.name != self.container_name:
+                        raise ControlConflict()
+                    return ContainerState(container)
+            except portalocker.LockException as ex:
+                raise ControlConflict("存档维护中，暂时无法创建服务") from ex
 
     @staticmethod
     def _submission(
         state: ContainerState,
         *,
         accepted=False,
-        message=None,
+        message,
         state_override=None,
         in_progress=None,
     ) -> dict:
@@ -349,7 +275,7 @@ class DockerGTNHControl(GTNHControl):
                 accepted or state.in_progress if in_progress is None else in_progress
             ),
             "state": state_override or state.name,
-            "message": state.message if message is None else message,
+            "message": message,
         }
 
     def _readiness(self):
@@ -412,7 +338,7 @@ class DockerGTNHControl(GTNHControl):
         }
 
     def start(self):
-        state = self._state()
+        state = self.validate()
         if state.running:
             ready = self._readiness()
             if ready:
@@ -425,7 +351,7 @@ class DockerGTNHControl(GTNHControl):
                 state_override="starting",
                 in_progress=True,
             )
-        if state.name in ("absent", "created", "exited"):
+        if state.name in ("created", "exited"):
             self._submit_with_maintenance_lock(self._run_start)
             return self._submission(
                 state,
@@ -468,7 +394,7 @@ class DockerGTNHControl(GTNHControl):
         raise ControlConflict("服务状态异常，无法停止")
 
     def restart(self):
-        state = self._state()
+        state = self.validate()
         if state.name == "removing":
             return self._submission(
                 state, message="服务正在停止", state_override="stopping"
@@ -480,7 +406,7 @@ class DockerGTNHControl(GTNHControl):
                 state_override="restarting",
                 in_progress=True,
             )
-        if state.name in ("absent", "created", "exited"):
+        if state.name in ("created", "exited"):
             self._submit_with_maintenance_lock(self._run_restart)
             return self._submission(
                 state,
@@ -494,6 +420,28 @@ class DockerGTNHControl(GTNHControl):
                 state, accepted=True, message="正在重启服务", state_override="started"
             )
         raise ControlConflict("服务状态异常，无法重启")
+
+    def cleanup(self):
+        with self.exclusive_maintenance():
+            try:
+                if unsafe_restore(self.workspace) or active_operation(self.workspace):
+                    raise ControlConflict("存档维护未完成，暂不能清理服务资源")
+            except sqlite3.Error as ex:
+                raise ControlConflict("存档状态无法确认，暂不能清理服务资源") from ex
+            if has_pending_start(self.workspace):
+                raise ControlConflict("服务启动结果未确认，暂不能清理服务资源")
+            with self._client(timeout=self.engine_timeout) as client:
+                state = self._state(client)
+                if state.container is not None:
+                    if state.name not in ("created", "exited"):
+                        raise ControlConflict("请先停止服务并等待服务停止完成")
+                    try:
+                        state.container.remove(force=False, v=False)
+                    except docker.errors.NotFound:
+                        pass
+                    else:
+                        return {"removed": True, "message": "服务资源已清理"}
+                return {"removed": False, "message": "无需清理服务资源"}
 
     def stop_for_maintenance(self):
         state = self._state()
@@ -581,21 +529,13 @@ class DockerGTNHControl(GTNHControl):
                         "status": "in_progress",
                         "message": "服务正在停止，启动未执行",
                     }
-                if state.name in ("created", "exited"):
-                    written = state.writes_on_cleanup
-                    if not state.cleanup():
-                        return {
-                            "status": "in_progress",
-                            "message": "服务正在停止",
-                        }
-                    state = AbsentState()
                 if state.running:
                     return {"status": "succeeded"}
-                if state.name != "absent":
+                if state.name not in ("created", "exited"):
                     raise ControlConflict("服务状态异常，无法启动")
-                image = self._image(client)
+                state.validate()
                 written = True
-                self._create_and_start(client, image.id)
+                self._start_container(state.container)
             log.info("启动命令执行完成")
             return {"status": "succeeded"}
         except Exception as ex:
@@ -606,11 +546,17 @@ class DockerGTNHControl(GTNHControl):
         try:
             with self._client(timeout=self.control_timeout) as client:
                 state = self._state(client)
-                written = state.writes_on_cleanup
-                removed = state.cleanup()
-            if not removed:
-                log.info("服务正在停止，忽略停止命令")
-                return {"status": "in_progress", "message": "服务正在停止"}
+                if state.in_progress:
+                    log.info("服务正在停止，忽略停止命令")
+                    return {"status": "in_progress", "message": "服务正在停止"}
+                if state.name in ("absent", "created", "exited"):
+                    return {"status": "succeeded"}
+                state.validate()
+                written = True
+                try:
+                    state.container.stop()
+                except docker.errors.NotFound:
+                    log.info("服务不存在，忽略停止命令")
             log.info("停止命令执行完成")
             return {"status": "succeeded"}
         except Exception as ex:
@@ -621,23 +567,26 @@ class DockerGTNHControl(GTNHControl):
         try:
             with self._client(timeout=self.control_timeout) as client:
                 state = self._state(client)
-                written = state.writes_on_cleanup
-                if not state.cleanup():
+                if state.in_progress:
                     log.info("服务正在停止，忽略重启命令")
                     return {
                         "status": "in_progress",
                         "message": "服务正在停止，重启未执行",
                     }
-                image = self._image(client)
+                state.validate()
                 written = True
-                self._create_and_start(client, image.id)
+                if state.running or state.name == "restarting":
+                    try:
+                        state.container.stop()
+                    except docker.errors.NotFound as ex:
+                        raise ControlConflict("服务不存在，重启未执行") from ex
+                self._start_container(state.container)
             log.info("重启命令执行完成")
             return {"status": "succeeded"}
         except Exception as ex:
             return self._operation_failed("重启", ex, written)
 
-    def _create_and_start(self, client, image_id: str):
-        container = client.containers.create(image_id, **self._create_options())
+    def _start_container(self, container):
         # 请求已发出后即使 worker 退出，服务仍有可能启动。仅阻止存档切换。
         pending = self.workspace / f"start-{uuid4().hex}.pending"
         pending.touch(exist_ok=False)

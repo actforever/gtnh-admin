@@ -614,7 +614,9 @@ def test_failed_compensation_blocks_launch_and_further_writes(site, monkeypatch)
     assert result["step"] == 1
     assert submit(site).status_code == 409
     monkeypatch.setattr(
-        control.DockerGTNHControl, "_state", lambda self: control.AbsentState()
+        control.DockerGTNHControl,
+        "validate",
+        lambda self: control.ContainerState(SimpleNamespace(status="exited")),
     )
     client = create_app().test_client()
     for action in ("start", "restart"):
@@ -666,7 +668,12 @@ def test_crc_failure_and_disk_full(site, monkeypatch):
 
 def test_active_restore_excludes_start_and_delete_across_apps(site, monkeypatch):
     monkeypatch.setattr(
-        control.DockerGTNHControl, "_state", lambda self: control.AbsentState()
+        control.DockerGTNHControl, "_state", lambda self: control.ContainerState()
+    )
+    monkeypatch.setattr(
+        control.DockerGTNHControl,
+        "validate",
+        lambda self: control.ContainerState(SimpleNamespace(status="exited")),
     )
     assert submit(site).status_code == 202
     other = create_app().test_client()
@@ -756,7 +763,9 @@ backup.task.get(timeout=5)
     )
     assert result.returncode == 23, result.stderr
     monkeypatch.setattr(
-        control.DockerGTNHControl, "_state", lambda self: control.AbsentState()
+        control.DockerGTNHControl,
+        "validate",
+        lambda self: control.ContainerState(SimpleNamespace(status="exited")),
     )
     other = create_app().test_client()
     assert other.get(BASE + "/status").json["data"]["state"] == "recovery_required"

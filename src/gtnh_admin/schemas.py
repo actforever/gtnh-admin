@@ -157,6 +157,16 @@ class ControlOperationResponseSchema(ApiResponseSchema):
     data = fields.Nested(SubmissionSchema, required=True)
 
 
+class ControlCleanupSchema(Schema):
+    removed = fields.Boolean(
+        required=True, metadata={"description": "本次是否删除了服务资源"}
+    )
+
+
+class ControlCleanupResponseSchema(ApiResponseSchema):
+    data = fields.Nested(ControlCleanupSchema, required=True)
+
+
 class ControlInfoSchema(Schema):
     healthy = fields.Boolean(required=True)
     elapsed_ms = fields.Float(required=True)

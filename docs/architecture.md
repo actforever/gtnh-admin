@@ -28,19 +28,21 @@ gtnh.rcon.timeout 限制整次连接、认证、命令操作；socket 超时使�
 
 ## GTNH 生命周期
 
-gtnh_admin 将 api 与 service 拆为同名子包，包含生命周期控制（control_api.py/control_service.py）、资源文件备份恢复（backup_api.py/backup_service.py）和 RCON（rcon_api.py/rcon_service.py）；GTNHControl 提供 start、stop、restart、status、info。DockerGTNHControl 的 start/stop/restart 分别编排自己的预检查、后台任务和返回值，API 直接调用对应方法；连接、镜像校验、底层停止删除和错误处理共用。应用工厂构造控制器时显式传入 engine_timeout 和 control_timeout，查询使用前者，后台启停使用后者；_client 接收明确的 timeout，不再根据 write 选择。每个后台任务使用独立 SDK 会话和一次总超时，restart 的停止与重建在同一个任务内完成。Docker 启动配置通过受限字段白名单校验；cpus/restart 转为 SDK 参数，其他常用字段按配置传递，labels 不附加归属标签。
+gtnh_admin 将 api 与 service 拆为同名子包，包含生命周期控制（control_api.py/control_service.py）、资源文件备份恢复（backup_api.py/backup_service.py）和 RCON（rcon_api.py/rcon_service.py）；GTNHControl 提供 start、stop、restart、status、info、validate、cleanup。validate 是抽象方法，各驱动自行检查并按需准备资源，不启动服务。DockerGTNHControl 的 start/stop/restart 分别编排自己的预检查、后台任务和返回值，API 直接调用对应方法；连接、镜像校验、底层启停和错误处理共用。应用工厂构造控制器时显式传入 engine_timeout 和 control_timeout，查询使用前者，后台启停使用后者；_client 接收明确的 timeout，不再根据 write 选择。每个后台任务使用独立 SDK 会话和一次总超时，restart 的停止与启动在同一个任务内完成。Docker 启动配置通过受限字段白名单校验；cpus/restart 转为 SDK 参数，其他常用字段按配置传递，labels 不附加归属标签。
 
 容器按准确名称识别。有效配置 container_name 优先，否则读取 runtime/gtnh/container_name；首次生成 UUID 名称，在 container_name.lock 内通过临时文件、fsync、原子替换持久化，保证多个 worker 共用同一名称。名称锁只用于首次生成，已有文件直接读取；无效文件不自动重置。配置名称不覆盖备用名称文件，取消配置后可复用原生成名称。
 
-POST start/stop/restart 同步查 Docker 实况，进程运行时再执行 RCON list 判断阶段。对外 state 使用 starting、started、stopping、stopped、restarting、unavailable，不暴露 Docker 原始状态。start 对运行且 ready 的服务返回“服务已经启动”，对运行但未就绪返回“服务正在启动”，对已停止服务提交启动任务。stop 对已停止服务返回“服务已经停止”，对运行服务提交停止任务。restart 依次停止、清理并再启动。需要执行的请求派发独立 gevent greenlet，返回 202、accepted=true、in_progress=true 和阶段文案。各启停请求不去重，启动、停止和重启遵循维护锁。
+POST start/stop/restart 同步查 Docker 实况，进程运行时再执行 RCON list 判断阶段。对外 state 使用 starting、started、stopping、stopped、restarting、unavailable，不暴露 Docker 原始状态。start 对运行且 ready 的服务返回“服务已经启动”，对运行但未就绪返回“服务正在启动”，对已停止服务提交启动任务。stop 对已停止服务返回“服务已经停止”，对运行服务提交停止任务。restart 依次停止并启动同一实例。需要执行的请求派发独立 gevent greenlet，返回 202、accepted=true、in_progress=true 和阶段文案。各启停请求不去重，启动、停止和重启遵循维护锁。
 
-各请求使用独立 SDK 会话，再次查询名称与状态，随后固定容器 ID 操作。Engine 处理并发冲突，后端不串行化这些操作，也不把多步调用视为事务。start 创建并运行；stop 停止并删除；restart 在一个后台任务中停止删除后重建。已存在但未运行的容器需先 stop 清理。
+validate 按准确名称检查容器，缺失时使用本地镜像创建，创建受共享维护锁和 engine.timeout 限制。start 和 restart 自动调用 validate。status 和 stop 在容器缺失时返回 stopped，不创建资源。已有容器沿用原配置，普通重启不会应用新的镜像、环境变量、端口或挂载。 多 worker 不串行化启停。后台重新核对名称和状态后固定 ID，restart 的两步不保证原子性。info 和存档维护内的状态检查始终只读。
 
-stop 对 running/restarting 不传 timeout，遵循容器 StopTimeout 或 Engine 默认宽限期；Engine 到期可发送 SIGKILL，stop 成功返回后直接以 force=False、v=False 删除；已有 created/exited 直接删除，不检查退出码、OOM 或停止配置。运行中仍拒绝 AutoRemove 和不安全停止信号，执行前发现其他不支持的状态则拒绝操作。停止/删除返回 404 视为已不存在；仅删除返回同一容器的 removal already in progress 409 视为正在移除，记录 INFO 并中止本次后续创建，不标记为已完成。其他 409 映射 ControlConflict，其他命令异常或超时中止后续步骤。失败仅记录安全日志，不自动重试，之后的显式请求重新根据 Docker 状态判断。
+POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed 表示本次是否实际删除。Docker 驱动只删除名称匹配且处于 created 或 exited 的容器。容器不存在时返回 removed=false，不执行创建。服务未停止、维护锁冲突或启动结果未确认时返回 409。清理全程持有独占维护锁，使用 engine.timeout 限制同步调用。检查名称后按固定 ID 删除，不强制停止，不删除卷。
 
-不维护 operation.lock、operation.json、owner 或 owner.lock；旧文件不读取、不修改。后台不再对 start/stop/remove 追加 inspect 或 reload，也不生成结果状态快照；只记录命令执行结果，服务状态由用户调用 status 查询。任务结果仅存于当前 greenlet，进程退出不恢复执行；后续请求重新读实况，不受历史任务影响。所有 worker 使用相同配置与 runtime，以复用持久化容器名。
+stop 对 running/restarting 不传 timeout，遵循容器 StopTimeout 或 Engine 默认宽限期，到期可由 Engine 发送 SIGKILL。启动和停止前检查 AutoRemove 及停止信号。created/exited 可直接启动，退出码和 OOM 不阻止复用。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。失败仅记录安全日志，不自动重试。
 
-GET status 是有界的只读检查，data 含 state/running/ready/checked_at（不暴露 container_id）。存在活跃存档任务时优先从共享维护状态返回 restoring 或 rolling_back，不执行应用探测。其他情况下 Docker 负责进程实况，running 时 rcon_service 执行一次只读 list。成功返回 state=started、ready=true；连接不可用或超时返回 state=starting、ready=false 和“服务正在启动”。停止中的容器返回 stopping，已停止返回 stopped，不支持状态返回 unavailable。后台 409 不缓存、不回写已发出的 HTTP 响应。GET info 仅返回 healthy 与 elapsed_ms，异常说明放顶层 message，不输出底层驱动、URL、宿主机、环境、凭据或证书内容。
+不维护 operation.lock、operation.json、owner 或 owner.lock；旧文件不读取、不修改。后台不再对 start/stop 追加 inspect 或 reload，也不生成结果状态快照；只记录命令执行结果，服务状态由用户调用 status 查询。任务结果仅存于当前 greenlet，进程退出不恢复执行；后续请求重新读实况，不受历史任务影响。所有 worker 使用相同配置与 runtime，以复用持久化容器名。
+
+GET status 仅读取状态，data 含 state/running/ready/checked_at（不暴露 container_id）。存在活跃存档任务时优先从共享维护状态返回 restoring 或 rolling_back，不执行应用探测。其他情况下 Docker 负责进程实况，running 时 rcon_service 执行一次只读 list。成功返回 state=started、ready=true；连接不可用或超时返回 state=starting、ready=false 和“服务正在启动”。停止中的容器返回 stopping，已停止返回 stopped，不支持状态返回 unavailable。后台 409 不缓存、不回写已发出的 HTTP 响应。GET info 仅返回 healthy 与 elapsed_ms，异常说明放顶层 message，不输出底层驱动、URL、宿主机、环境、凭据或证书内容。
 
 ## 备份文件与撤销
 
@@ -50,7 +52,7 @@ SQLite 的 `backup` 表存储文件索引与展示元数据，`backup_history` �
 
 模组直接写入 ZIP，首次扫描及文件变化时检查中央目录、内部路径和所需文件，检查前后比较元数据。无法读取的包在修改后 30 秒内标记 pending，超过后为 invalid。恢复时重新验证文件身份，逐项解压选中的两个目录并校验 CRC。只接受普通文件和目录，拒绝链接、路径穿越、加密、重复目标和危险文件名。解压总量上限 256 GiB，并预留 64 MiB 空间。
 
-启动、停止和重启在派发前获取 maintenance.lock 共享锁，任务结束后释放。删除也需共享锁。restore 和 rollback 在 stopped 或 started 终态下独占该锁，记录 restart_after 后后台执行。服务运行时先解压和校验，再通过 control 的直接维护方法停止到 stopped、切换、重新启动并等待 started。生命周期接口无法插入该窗口。手动备份触发也在独占窗口内完成就绪检查与命令提交。ZIP 解压至运行目录后，先移出两份旧目录，再移入两份新目录。每步记录进度，失败反序还原。回滚将指定操作前的存档复制到 staging，当前进度成为新任务的回滚点。切换成功后重新启动失败记录 succeeded_start_failed 或 rolled_back_start_failed，世界不回退。成功状态和超额点过期标记在 SQLite 中记录，再校验并清理过期目录。数据库记录和目录重命名无法组成单个事务，进程异常退出后的处理见[部署说明](deployment.md#备份部署与故障处理)。
+启动、停止和重启在派发前获取 maintenance.lock 共享锁，任务结束后释放。删除备份也需共享锁。restore 和 rollback 在 stopped 或 started 终态下独占该锁，记录 restart_after 后后台执行。服务运行时先解压和校验，再通过 control 的直接维护方法停止到 stopped、切换、重新启动并等待 started。生命周期接口无法插入该窗口。手动备份触发也在独占窗口内完成就绪检查与命令提交。ZIP 解压至运行目录后，先移出两份旧目录，再移入两份新目录。每步记录进度，失败反序还原。回滚将指定操作前的存档复制到 staging，当前进度成为新任务的回滚点。切换成功后重新启动失败记录 succeeded_start_failed 或 rolled_back_start_failed，世界不回退。成功状态和超额点过期标记在 SQLite 中记录，再校验并清理过期目录。数据库记录和目录重命名无法组成单个事务，进程异常退出后的处理见[部署说明](deployment.md#备份部署与故障处理)。
 
 ## 配置与日志
 
