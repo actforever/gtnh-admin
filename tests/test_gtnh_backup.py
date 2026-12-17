@@ -2,6 +2,7 @@
 
 import errno
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -279,7 +280,7 @@ def test_reject_filename_duplicate_and_poisoned_database(site, action):
         == 404
     )
     with model.database(site.workspace) as db:
-        db.execute("UPDATE backups SET filename='../outside.zip'")
+        db.execute("UPDATE backup SET filename='../outside.zip'")
     target = site.server / "outside.zip"
     site.path.rename(target)
     assert submit(site, action, backup_id=site.id).status_code == 409
@@ -447,11 +448,45 @@ def test_retention_configuration(config_file, monkeypatch):
     assert load_config()["gtnh"] == {"enabled": False}
 
 
+def test_table_migration_preserves_metadata_and_usable_history(site):
+    site.service.update_metadata(
+        site.id, {"display_name": "升级前", "description": "保留"}
+    )
+    op = finish(site)["operation_id"]
+    with model.database(site.workspace) as db:
+        db.execute("ALTER TABLE backup RENAME TO backups")
+        db.execute("ALTER TABLE backup_history RENAME TO restore_operations")
+    model.init_database(site.workspace)
+    model.init_database(site.workspace)
+    item = site.service.list_backups()["backups"][0]
+    assert (item["id"], item["display_name"], item["description"]) == (
+        site.id,
+        "升级前",
+        "保留",
+    )
+    assert site.service.status(op)["can_rollback"]
+    assert finish(site, "rollback", operation_id=op)["state"] == "rolled_back"
+    check_world(site.server, b"old")
+
+
+def test_table_migration_conflict_rolls_back(site):
+    with model.database(site.workspace) as db:
+        db.execute("ALTER TABLE backup RENAME TO backups")
+        db.execute("CREATE TABLE restore_operations (id TEXT)")
+    with pytest.raises(sqlite3.DatabaseError, match="同时存在"):
+        model.init_database(site.workspace)
+    with model.database(site.workspace) as db:
+        assert db.execute("SELECT id FROM backups").fetchone()[0] == site.id
+        assert not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='backup'"
+        ).fetchone()
+
+
 def test_legacy_history_and_smaller_limit_on_restart(site, monkeypatch):
     first, second = (finish(site)["operation_id"] for _ in range(2))
     with model.database(site.workspace) as db:
         for column in ("created_at", "snapshot_key", "expired"):
-            db.execute(f"ALTER TABLE restore_operations DROP COLUMN {column}")
+            db.execute(f"ALTER TABLE backup_history DROP COLUMN {column}")
     monkeypatch.setenv("GTNH_BACKUP_MAX_ROLLBACK_POINTS", "1")
     restarted = create_app().extensions["gtnh_backup"]
     rows = restarted.history()["operations"]
@@ -770,7 +805,7 @@ def test_pre_switch_interruption_does_not_block_server(site):
     op = str(uuid4())
     with model.database(site.workspace) as db:
         db.execute(
-            """INSERT INTO restore_operations (id, server_dir, backup_id, state)
+            """INSERT INTO backup_history (id, server_dir, backup_id, state)
                VALUES (?, ?, ?, 'extracting')""",
             (op, str(site.server), site.id),
         )
@@ -786,7 +821,7 @@ def test_interrupted_post_switch_start_is_reported_without_recovery_requirement(
     op = str(uuid4())
     with model.database(site.workspace) as db:
         db.execute(
-            """INSERT INTO restore_operations
+            """INSERT INTO backup_history
                (id, server_dir, backup_id, state, restart_after)
                VALUES (?, ?, ?, 'starting_service', 1)""",
             (op, str(site.server), site.id),
@@ -794,7 +829,7 @@ def test_interrupted_post_switch_start_is_reported_without_recovery_requirement(
     model.mark_interrupted(site.workspace)
     with model.database(site.workspace) as db:
         row = db.execute(
-            "SELECT state, error, restart_after FROM restore_operations WHERE id=?",
+            "SELECT state, error, restart_after FROM backup_history WHERE id=?",
             (op,),
         ).fetchone()
     assert row["state"] == "succeeded_start_failed"

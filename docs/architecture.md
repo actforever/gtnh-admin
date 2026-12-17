@@ -44,6 +44,8 @@ GET status 是有界的只读检查，data 含 state/running/ready/checked_at（
 
 ## 备份文件与撤销
 
+SQLite 的 `backup` 表存储文件索引与展示元数据，`backup_history` 表存储恢复和回滚任务。启动时以 BEGIN IMMEDIATE 串行迁移旧表并补齐字段。即使未配置游戏目录，已有数据库仍需迁移，供启停控制检查存档状态。
+
 应用工厂把 GTNHControl 实例注入 GTNHBackupService。备份依赖 control 与 RCON，control 依赖 RCON 做应用可用性检查。手动备份在 control 独占维护窗口内确认 ready 后发送 RCON 命令。文件服务独立扫描 backups/，无需连接游戏。列表、元数据更新与删除通过 backup-index.lock 串行更新索引，文件身份由设备、文件编号、时间和大小确定。文件变化或重新出现时发新 UUID。display_name 与 description 绑定备份 UUID；扫描使用保留元数据的 UPSERT，文件身份变化时清空旧展示元数据。每次 SQLite 事务使用独立连接，扫描和解压交给 gevent 线程池，事务不跨网络调用或解压。
 
 模组直接写入 ZIP，首次扫描及文件变化时检查中央目录、内部路径和所需文件，检查前后比较元数据。无法读取的包在修改后 30 秒内标记 pending，超过后为 invalid。恢复时重新验证文件身份，逐项解压选中的两个目录并校验 CRC。只接受普通文件和目录，拒绝链接、路径穿越、加密、重复目标和危险文件名。解压总量上限 256 GiB，并预留 64 MiB 空间。

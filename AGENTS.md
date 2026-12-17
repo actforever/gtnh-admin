@@ -86,7 +86,7 @@ Co-authored-by: Codex <codex@openai.com>
 
 - POST /api/v1/gtnh/rcon/backup/start 随 gtnh.enabled 注册，无参数。在 control 独占维护窗口内确认 status.ready 后固定执行 ServerUtilities 的 backup start；202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
 - /api/v1/gtnh/backup 的 GET list/status/history、POST delete/restore/rollback 随 gtnh.enabled。备份模块依赖 control 与 RCON。restore/rollback 只接受服务终态 started 或 stopped，其他阶段返回 409。gtnh.backup.server_dir（GTNH_BACKUP_SERVER_DIR）为后端可见的绝对路径，留空时文件接口返回 1201/503。
-- 以 backups/ 文件为准，SQLite 放 runtime/gtnh/data.db。filename 始终来自 ServerUtilities 且只读；display_name（默认 filename）和 description 绑定 backup_id，可通过 metadata 接口更新，文件身份变化后不得继承旧元数据。写操作只认 UUID，重新校验文件身份，拒绝链接、穿越、写入中或无效的 ZIP。扫描和解压交给 gevent 线程池。
+- 以 backups/ 文件为准，SQLite 放 runtime/gtnh/data.db，backup 表保存 ZIP 索引，backup_history 表保存恢复与回滚任务。初始化在同一事务中迁移旧表名 backups、restore_operations，遇新旧表并存须中止，不得覆盖。filename 始终来自 ServerUtilities 且只读；display_name（默认 filename）和 description 绑定 backup_id，可通过 metadata 接口更新，文件身份变化后不得继承旧元数据。写操作只认 UUID，重新校验文件身份，拒绝链接、穿越、写入中或无效的 ZIP。扫描和解压交给 gevent 线程池。
 - restore/rollback 记录 restart_after，持有独占 maintenance.lock 到任务结束。服务 started 时先校验和解压，再直接停止到 stopped、切换，最后启动并等待 started；服务 stopped 时结束后保持停止。外部生命周期接口无法插入该窗口，control status 返回 restoring/rolling_back。
 - 禁止原地覆盖、跨挂载复制删除。只切换 World/ 与 visualprospecting/。runtime/gtnh/backup/{staging,rollback}/<任务 UUID> 保留解压与撤销数据，须与存档共用可重命名的挂载。回滚须传 operation_id，复制该操作前存档至 staging，每次成功恢复/回滚均产生独立回滚点。按 gtnh.backup.max_rollback_points（默认 5）淘汰超额点，保留操作历史。
 - 切换成功但重新启动失败记录 succeeded_start_failed 或 rolled_back_start_failed，世界不得回退，服务保持停止。maintenance.lock 由启动、停止和重启从派发前共享持有到任务结束，restore/rollback 与手动备份独占。SQLite 记录目录切换和停服/启动进度，失败逆序还原，切换中断或补偿失败须阻止启动并人工核对。

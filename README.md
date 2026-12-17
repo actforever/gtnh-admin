@@ -271,6 +271,6 @@ restore 和 rollback 也接受 `state=started`。服务启动中、停止中、�
 
 每个游戏目录默认保留最近 5 个成功操作的回滚点，由 `gtnh.backup.max_rollback_points` 配置。点在保留期内可重复选择。超出上限时清理最旧点的存档目录，历史记录仍可查询。失败任务不占名额。
 
-SQLite 使用 `runtime/gtnh/data.db`。切换范围为 `World/` 和 `visualprospecting/`，两者与 `runtime/gtnh/backup/` 须支持同一挂载内重命名。
+SQLite 使用 `runtime/gtnh/data.db`，表 `backup` 保存 ZIP 索引，`backup_history` 保存恢复和回滚任务。升级前停止所有旧 worker 并备份运行目录，启动时自动迁移旧表名，详见[部署说明](docs/deployment.md#备份部署与故障处理)。切换范围为 `World/` 和 `visualprospecting/`，两者与 `runtime/gtnh/backup/` 须支持同一挂载内重命名。
 
 业务码 1202/404 表示备份或任务不存在，1203/409 表示状态冲突，1204/503 表示存储不可用。控制器异常沿用 110x 业务码。

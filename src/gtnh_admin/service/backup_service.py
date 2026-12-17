@@ -89,8 +89,9 @@ class GTNHBackupService:
         self.server = Path(server_dir) if server_dir else None
         self.task = None
         self.max_rollback_points = max_rollback_points
-        if self.server:
+        if self.server or (workspace / "data.db").exists():
             model.init_database(workspace)
+        if self.server:
             self._check_interrupted(startup=True)
 
     def _check_interrupted(self, startup=False):
@@ -138,7 +139,7 @@ class GTNHBackupService:
             _file_io(scan, self.workspace, self.server)
             with model.database(self.workspace) as db:
                 row = db.execute(
-                    "SELECT * FROM backups WHERE id=?", (backup_id,)
+                    "SELECT * FROM backup WHERE id=?", (backup_id,)
                 ).fetchone()
                 if not row or row["status"] == "missing":
                     raise BackupNotFound("备份不存在，请刷新列表")
@@ -146,12 +147,12 @@ class GTNHBackupService:
                     name for name in ("display_name", "description") if name in changes
                 ]
                 db.execute(
-                    f"UPDATE backups SET {', '.join(f'{name}=?' for name in columns)} "
+                    f"UPDATE backup SET {', '.join(f'{name}=?' for name in columns)} "
                     "WHERE id=?",
                     (*(changes[name] for name in columns), backup_id),
                 )
                 row = db.execute(
-                    "SELECT * FROM backups WHERE id=?", (backup_id,)
+                    "SELECT * FROM backup WHERE id=?", (backup_id,)
                 ).fetchone()
         return self._backup_item(row)
 
@@ -167,7 +168,7 @@ class GTNHBackupService:
             path.unlink()
             with model.database(self.workspace) as db:
                 db.execute(
-                    "UPDATE backups SET status='missing' WHERE id=?", (backup_id,)
+                    "UPDATE backup SET status='missing' WHERE id=?", (backup_id,)
                 )
         log.info("已删除备份 %s", backup_id)
 
@@ -185,10 +186,10 @@ class GTNHBackupService:
         with model.database(self.workspace) as db:
             # 旧版本会在成功撤销时移走来源目录，不能重新认领该点。
             legacy = db.execute(
-                """SELECT id FROM restore_operations WHERE server_dir=?
+                """SELECT id FROM backup_history WHERE server_dir=?
                    AND created_at IS NULL AND expired=0 AND snapshot_key IS NULL
                    AND state IN ('succeeded','rolled_back')
-                   AND id NOT IN (SELECT source_id FROM restore_operations
+                   AND id NOT IN (SELECT source_id FROM backup_history
                      WHERE state='rolled_back' AND source_id IS NOT NULL
                      AND created_at IS NULL)""",
                 (str(self.server),),
@@ -199,7 +200,7 @@ class GTNHBackupService:
                 except (BackupError, OSError):
                     continue
                 db.execute(
-                    "UPDATE restore_operations SET snapshot_key=? WHERE id=?",
+                    "UPDATE backup_history SET snapshot_key=? WHERE id=?",
                     (key, row["id"]),
                 )
             model.expire_points(db, str(self.server), self.max_rollback_points)
@@ -208,7 +209,7 @@ class GTNHBackupService:
     def _clean_expired(self):
         with model.database(self.workspace) as db:
             rows = db.execute(
-                """SELECT id, snapshot_key FROM restore_operations WHERE server_dir=?
+                """SELECT id, snapshot_key FROM backup_history WHERE server_dir=?
                    AND expired=1 AND snapshot_key IS NOT NULL
                    AND state IN (
                      'succeeded', 'rolled_back',
@@ -225,7 +226,7 @@ class GTNHBackupService:
                     _file_io(delete_snapshot, path, row["snapshot_key"])
                 with model.database(self.workspace) as db:
                     db.execute(
-                        "UPDATE restore_operations SET snapshot_key=NULL WHERE id=?",
+                        "UPDATE backup_history SET snapshot_key=NULL WHERE id=?",
                         (row["id"],),
                     )
             except (BackupError, OSError, sqlite3.Error):
@@ -251,7 +252,7 @@ class GTNHBackupService:
             self._check_interrupted()
             with model.database(self.workspace) as db:
                 rows = db.execute(
-                    """SELECT * FROM restore_operations WHERE server_dir=?
+                    """SELECT * FROM backup_history WHERE server_dir=?
                        ORDER BY rowid DESC""",
                     (str(self.server),),
                 ).fetchall()
@@ -263,7 +264,7 @@ class GTNHBackupService:
             self._check_interrupted()
             with model.database(self.workspace) as db:
                 row = db.execute(
-                    """SELECT * FROM restore_operations WHERE server_dir=?
+                    """SELECT * FROM backup_history WHERE server_dir=?
                        AND (? IS NULL OR id=?) ORDER BY rowid DESC LIMIT 1""",
                     (str(self.server), operation_id, operation_id),
                 ).fetchone()
@@ -311,7 +312,7 @@ class GTNHBackupService:
                 if source_id is not None:
                     with model.database(self.workspace) as db:
                         point = db.execute(
-                            """SELECT * FROM restore_operations
+                            """SELECT * FROM backup_history
                                WHERE server_dir=? AND id=?""",
                             (str(self.server), source_id),
                         ).fetchone()
@@ -326,7 +327,7 @@ class GTNHBackupService:
                 operation_id = str(uuid4())
                 with model.database(self.workspace) as db:
                     db.execute(
-                        """INSERT INTO restore_operations
+                        """INSERT INTO backup_history
                            (id, server_dir, backup_id, source_id, state,
                             created_at, restart_after)
                            VALUES (?, ?, ?, ?, 'preparing', ?, ?)""",
@@ -400,7 +401,7 @@ class GTNHBackupService:
                     else ("rolled_back" if source_id else "succeeded")
                 )
                 result = db.execute(
-                    """UPDATE restore_operations SET state=?, step=4, snapshot_key=?
+                    """UPDATE backup_history SET state=?, step=4, snapshot_key=?
                        WHERE id=?""",
                     (
                         result_state,

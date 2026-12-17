@@ -107,7 +107,7 @@ def scan(workspace, server):
     with database(workspace) as db:
         old = {
             r["filename"]: r
-            for r in db.execute("SELECT * FROM backups WHERE status!='missing'")
+            for r in db.execute("SELECT * FROM backup WHERE status!='missing'")
         }
     records = []
     for path in folder.iterdir():
@@ -136,11 +136,11 @@ def scan(workspace, server):
         )
     with database(workspace) as db:
         db.executemany(
-            "UPDATE backups SET status='missing' WHERE id=?",
+            "UPDATE backup SET status='missing' WHERE id=?",
             [(r["id"],) for r in old.values()],
         )
         db.executemany(
-            """INSERT INTO backups
+            """INSERT INTO backup
                (id, filename, identity, size, mtime_ns, status)
                VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT DO UPDATE SET
@@ -150,23 +150,23 @@ def scan(workspace, server):
                  size=excluded.size,
                  mtime_ns=excluded.mtime_ns,
                  status=excluded.status,
-                 display_name=CASE WHEN backups.id=excluded.id
-                   THEN backups.display_name ELSE NULL END,
-                 description=CASE WHEN backups.id=excluded.id
-                   THEN backups.description ELSE NULL END""",
+                 display_name=CASE WHEN backup.id=excluded.id
+                   THEN backup.display_name ELSE NULL END,
+                 description=CASE WHEN backup.id=excluded.id
+                   THEN backup.description ELSE NULL END""",
             records,
         )
         return db.execute(
             """SELECT id, filename, size, mtime_ns, status,
                       display_name, description
-               FROM backups
+               FROM backup
                WHERE status!='missing' ORDER BY mtime_ns DESC, filename DESC"""
         ).fetchall()
 
 
 def backup_file(workspace, server, backup_id):
     with database(workspace) as db:
-        row = db.execute("SELECT * FROM backups WHERE id=?", (backup_id,)).fetchone()
+        row = db.execute("SELECT * FROM backup WHERE id=?", (backup_id,)).fetchone()
     if not row or row["status"] == "missing":
         raise BackupNotFound("备份不存在，请刷新列表")
     if row["status"] != "ready":

@@ -1561,7 +1561,7 @@ def test_status_reports_active_archive_operation(engine, source_id, state, messa
     model.init_database(engine.control.workspace)
     with model.database(engine.control.workspace) as db:
         db.execute(
-            """INSERT INTO restore_operations
+            """INSERT INTO backup_history
                (id, server_dir, backup_id, source_id, state)
                VALUES (?, ?, ?, ?, 'switching')""",
             (str(uuid4()), str(engine.control.workspace), str(uuid4()), source_id),
@@ -1578,7 +1578,7 @@ def test_active_archive_status_does_not_require_engine_access(engine, monkeypatc
     model.init_database(engine.control.workspace)
     with model.database(engine.control.workspace) as db:
         db.execute(
-            """INSERT INTO restore_operations
+            """INSERT INTO backup_history
                (id, server_dir, backup_id, state)
                VALUES (?, ?, ?, 'switching')""",
             (str(uuid4()), str(engine.control.workspace), str(uuid4())),

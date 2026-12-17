@@ -14,8 +14,23 @@ def database(workspace: Path):
 
 def init_database(workspace: Path):
     with database(workspace) as db:
-        db.executescript("""
-            CREATE TABLE IF NOT EXISTS backups (
+        db.execute("BEGIN IMMEDIATE")
+        tables = {
+            r["name"]
+            for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        for old, new in (
+            ("backups", "backup"),
+            ("restore_operations", "backup_history"),
+        ):
+            if old in tables:
+                if new in tables:
+                    raise sqlite3.DatabaseError(
+                        f"新旧表 {old} 和 {new} 同时存在，请人工核对"
+                    )
+                db.execute(f"ALTER TABLE {old} RENAME TO {new}")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS backup (
                 id TEXT PRIMARY KEY,
                 filename TEXT NOT NULL UNIQUE,
                 identity TEXT NOT NULL,
@@ -24,8 +39,9 @@ def init_database(workspace: Path):
                 status TEXT NOT NULL,
                 display_name TEXT,
                 description TEXT
-            );
-            CREATE TABLE IF NOT EXISTS restore_operations (
+            )""")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS backup_history (
                 id TEXT PRIMARY KEY,
                 server_dir TEXT NOT NULL,
                 backup_id TEXT NOT NULL,
@@ -36,27 +52,26 @@ def init_database(workspace: Path):
                 restart_after INTEGER NOT NULL DEFAULT 0
             );
         """)
-        db.execute("BEGIN IMMEDIATE")
         if "created_at" not in {
-            r["name"] for r in db.execute("PRAGMA table_info(restore_operations)")
+            r["name"] for r in db.execute("PRAGMA table_info(backup_history)")
         }:
-            db.execute("ALTER TABLE restore_operations ADD COLUMN created_at TEXT")
-            db.execute("ALTER TABLE restore_operations ADD COLUMN snapshot_key TEXT")
+            db.execute("ALTER TABLE backup_history ADD COLUMN created_at TEXT")
+            db.execute("ALTER TABLE backup_history ADD COLUMN snapshot_key TEXT")
             db.execute(
-                "ALTER TABLE restore_operations ADD COLUMN expired "
+                "ALTER TABLE backup_history ADD COLUMN expired "
                 "INTEGER NOT NULL DEFAULT 0"
             )
-        backup_columns = {r["name"] for r in db.execute("PRAGMA table_info(backups)")}
+        backup_columns = {r["name"] for r in db.execute("PRAGMA table_info(backup)")}
         if "display_name" not in backup_columns:
-            db.execute("ALTER TABLE backups ADD COLUMN display_name TEXT")
+            db.execute("ALTER TABLE backup ADD COLUMN display_name TEXT")
         if "description" not in backup_columns:
-            db.execute("ALTER TABLE backups ADD COLUMN description TEXT")
+            db.execute("ALTER TABLE backup ADD COLUMN description TEXT")
         operation_columns = {
-            r["name"] for r in db.execute("PRAGMA table_info(restore_operations)")
+            r["name"] for r in db.execute("PRAGMA table_info(backup_history)")
         }
         if "restart_after" not in operation_columns:
             db.execute(
-                "ALTER TABLE restore_operations ADD COLUMN restart_after "
+                "ALTER TABLE backup_history ADD COLUMN restart_after "
                 "INTEGER NOT NULL DEFAULT 0"
             )
 
@@ -66,7 +81,7 @@ def unsafe_restore(workspace: Path) -> bool:
         return False
     with database(workspace) as db:
         row = db.execute(
-            """SELECT 1 FROM restore_operations
+            """SELECT 1 FROM backup_history
                WHERE state IN ('switching', 'rolling_back', 'recovery_required')"""
         ).fetchone()
         return row is not None
@@ -77,7 +92,7 @@ def active_operation(workspace: Path):
         return None
     with database(workspace) as db:
         return db.execute(
-            """SELECT id, source_id, state FROM restore_operations
+            """SELECT id, source_id, state FROM backup_history
                WHERE state IN (
                  'preparing', 'extracting', 'stopping_service',
                  'switching', 'rolling_back', 'starting_service'
@@ -90,21 +105,21 @@ def mark_interrupted(workspace: Path):
     """仅在持有独占锁时调用，其他 worker 的活跃任务不会被误判为中断。"""
     with database(workspace) as db:
         db.execute("""
-            UPDATE restore_operations SET state='failed', error='任务中断，原存档未修改'
+            UPDATE backup_history SET state='failed', error='任务中断，原存档未修改'
             WHERE state IN ('preparing', 'extracting')
         """)
         db.execute("""
-            UPDATE restore_operations SET state='recovery_required',
+            UPDATE backup_history SET state='recovery_required',
                 error='切换中断，请人工核对存档'
             WHERE state IN ('switching', 'rolling_back')
         """)
         db.execute("""
-            UPDATE restore_operations SET state='failed',
+            UPDATE backup_history SET state='failed',
                 error='停服中断，存档未切换'
             WHERE state='stopping_service'
         """)
         db.execute("""
-            UPDATE restore_operations SET
+            UPDATE backup_history SET
                 state=CASE WHEN source_id IS NULL
                   THEN 'succeeded_start_failed'
                   ELSE 'rolled_back_start_failed' END,
@@ -116,7 +131,7 @@ def mark_interrupted(workspace: Path):
 def record_step(workspace: Path, operation_id: str, state: str, step=0, error=None):
     with database(workspace) as db:
         result = db.execute(
-            "UPDATE restore_operations SET state=?, step=?, error=? WHERE id=?",
+            "UPDATE backup_history SET state=?, step=?, error=? WHERE id=?",
             (state, step, error, operation_id),
         )
         if result.rowcount != 1:
@@ -125,8 +140,8 @@ def record_step(workspace: Path, operation_id: str, state: str, step=0, error=No
 
 def expire_points(db, server_dir, limit):
     db.execute(
-        """UPDATE restore_operations SET expired=1 WHERE id IN (
-             SELECT id FROM restore_operations WHERE server_dir=? AND expired=0
+        """UPDATE backup_history SET expired=1 WHERE id IN (
+             SELECT id FROM backup_history WHERE server_dir=? AND expired=0
              AND snapshot_key IS NOT NULL ORDER BY rowid DESC LIMIT -1 OFFSET ?)""",
         (server_dir, min(limit, 2**63 - 1)),
     )
