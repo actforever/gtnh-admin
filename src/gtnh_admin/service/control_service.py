@@ -552,7 +552,9 @@ class DockerGTNHControl(GTNHControl):
             self.task = gevent.spawn(guarded)
         except (portalocker.LockException, sqlite3.Error, OSError) as ex:
             lock.release()
-            raise ControlConflict("存档维护中或状态无法确认，禁止启动服务") from ex
+            raise ControlConflict(
+                "存档维护中或状态无法确认，暂时无法执行此操作"
+            ) from ex
         except BaseException:
             lock.release()
             raise

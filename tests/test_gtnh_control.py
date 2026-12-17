@@ -1662,6 +1662,10 @@ def test_queued_stop_holds_shared_maintenance_lock(engine):
     from gtnh_admin.service.maintenance import maintenance_lock
 
     existing(engine)
+    with maintenance_lock(engine.control.workspace):
+        blocked = engine.client.post(BASE + "/stop")
+        assert blocked.status_code == 409
+        assert blocked.json["message"] == "存档维护中或状态无法确认，暂时无法执行此操作"
     engine.delay = f"/containers/{engine.id}/stop"
     assert engine.client.post(BASE + "/stop").status_code == 202
     with pytest.raises(portalocker.exceptions.AlreadyLocked):
