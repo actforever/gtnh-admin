@@ -1,6 +1,5 @@
 **
-!docker/
-!docker/Dockerfile
+!Dockerfile
 !deploy/
 !deploy/gunicorn.conf.py
 !deploy/run_gunicorn.sh

@@ -14,21 +14,26 @@ GUNICORN_CONFIG = Path(__file__).resolve().parents[1] / "deploy" / "gunicorn.con
 
 def test_compose_builds_from_root_without_host_engine_access():
     root = GUNICORN_CONFIG.parents[1]
-    compose = root / "docker" / "compose.yml"
+    compose = root / "compose.yml"
     service = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"][
         "redstinger"
     ]
     build = service["build"]
     context = (compose.parent / build["context"]).resolve()
     assert context == root
-    assert (context / build["dockerfile"]).is_file()
+    assert context / build["dockerfile"] == root / "Dockerfile"
+    assert (root / "Dockerfile").is_file()
     assert "group_add" not in service and not service.get("privileged")
     assert "docker.sock" not in str(service)
-    assert all(port.startswith("127.0.0.1:") for port in service["ports"])
-    config = next(v for v in service["volumes"] if isinstance(v, dict))
-    assert config["target"] == "/app/config.yaml" and config["read_only"]
-    assert config["bind"]["create_host_path"] is False
-    assert (compose.parent / config["source"]).resolve() == root / "config.yaml"
+    assert service["ports"] == ["127.0.0.1:8000:8000"]
+    mounts = {v["target"]: v for v in service["volumes"]}
+    for mount in mounts.values():
+        assert mount["type"] == "bind" and not mount["bind"]["create_host_path"]
+    config = mounts["/app/config.yaml"]
+    assert config["source"] == "./config.yaml" and config["read_only"]
+    runtime = mounts["/app/runtime"]
+    assert runtime["source"] == "${REDSTINGER_RUNTIME:-./runtime}"
+    assert not runtime.get("read_only")
 
 
 def test_gunicorn_uses_bounded_gevent_workers_without_preloading(monkeypatch):

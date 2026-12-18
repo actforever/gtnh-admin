@@ -33,7 +33,7 @@ def submit_tool_result(arguments): ...
 - 业务日志统一使用 `from utils.log import log`，默认控制台输出，`LOG_DIR` 非空才启用文件；应用工厂初始化日志，Flask 异常日志共享 trace ID。不重复捕获并记录同一未处理异常，不记录密钥或敏感请求体。日志配置改变时同步更新 `docs/configuration.md`、`docs/logging.md` 和 `.env.example`。
 - 应用配置由 `utils/config.py` 按环境变量 > 根目录 `config.yaml` 合并后校验，变量名使用大写下划线（`APP_*`、`GTNH_*`、`GTNH_RCON_*`、`HEALTH_CHECK_*`）。文件路径不能依赖当前工作目录。真实 `config.yaml` 由 Git 忽略；仓库维护带注释的 `config.example.yaml`，Docker 只复制示例为容器默认配置。Flask、本地启动、Gunicorn 和健康探针共用配置。新增字段同步覆盖规则、校验、文档和测试，测试不得依赖开发机真实配置。
 - 缓存代码归 `common/cache.py`，未来使用 Redis；通用工具归 `utils`，第三方 API 封装归 `clients`。
-- 脚本、部署资源、文档分别归根目录 `scripts/`、`deploy/`、`docs/`；Dockerfile 与构建脚本位于 `docker/`，Gunicorn 配置和两种启动脚本位于 `deploy/`。
+- 脚本、部署资源、文档分别归根目录 `scripts/`、`deploy/`、`docs/`；Dockerfile 和 compose.yml 位于项目根目录，Gunicorn 配置和两种启动脚本位于 `deploy/`。
 
 ## 开发与验证
 
@@ -45,8 +45,8 @@ def submit_tool_result(arguments): ...
 - 针对行为变化添加必要验证；破坏性操作必须有失败和集成测试。
 - gevent 并发测试在 Windows 本地隔离子进程中执行，使用回环假 RCON 与真实 gevent HTTP 请求，避免 monkey patch 污染 pytest 主进程；Linux Gunicorn、Docker 和真实 GTNH 仍由用户验收。
 - 容器使用 Docker Hub 官方 Python 基础镜像，通过 pip 安装固定版本 uv，不引用 GHCR 镜像。
-- Linux/NAS 代理构建入口为 `sh docker/build.sh`，先填写脚本内的 `PROXY_HOST`。代理通过预定义 build args 传入，不写入 Dockerfile 的 ENV。
-- `docker/compose.yml` 从项目根目录构建，默认只发布回环端口，只读挂载根目录配置，持久化 /app/runtime。宿主机 Docker socket 和对应 group_add 必须默认注释，由部署者显式启用。
+- Linux/NAS 代理通过预定义 build args 传入，不写入 Dockerfile 的 ENV。
+- 根目录 `compose.yml` 默认只发布回环端口，只读挂载 ./config.yaml，将 ./runtime 挂载到 /app/runtime。宿主机 Docker socket 和对应 group_add 必须默认注释，由部署者显式启用。
 - 本地不调用 Docker（包括 config）。镜像构建和 Linux/NAS/GTNH 验收由用户在部署环境完成；准确记录未验证内容。
 - `health_check.enabled=false` 时健康接口为 404，Docker 部署必须禁用镜像探针（`--no-healthcheck`）；独立探针检测到模块关闭后明确失败且不发送 HTTP，不伪装健康。
 - 不提交虚拟环境、密钥、环境文件、缓存、日志或 IDE 状态。按当前用户要求，HTTP 接口暂不鉴权，未来统一实现；不设置独立 GTNH API token，不提供通用 shell、任意 RCON 命令或任意路径接口。
