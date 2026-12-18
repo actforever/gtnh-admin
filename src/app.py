@@ -82,40 +82,45 @@ def create_app() -> Flask:
         api.register_blueprint(health_check_bp, url_prefix="/api/v1")
     if config["gtnh"]["enabled"]:
         app.config["GTNH"] = config["gtnh"]
-        from gtnh_admin.api.backup_api import bp as backup_bp
         from gtnh_admin.api.control_api import bp as control_bp
         from gtnh_admin.api.rcon_api import bp as rcon_bp
-        from gtnh_admin.service.backup_service import GTNHBackupService
+        from gtnh_admin.api.snapshot_api import bp as snapshot_bp
         from gtnh_admin.service.control_service import DockerGTNHControl
+        from gtnh_admin.service.snapshot_service import GTNHSnapshotService
 
         control = config["gtnh"]["control"]
         app.extensions["gtnh_control"] = DockerGTNHControl(
             control,
             runtime / "gtnh",
-            rcon_settings=config["gtnh"]["rcon"],
             engine_timeout=control["driver"]["config"]["engine"]["timeout"],
             control_timeout=control["timeout"],
         )
-        app.extensions["gtnh_backup"] = GTNHBackupService(
+        app.extensions["gtnh_snapshot"] = GTNHSnapshotService(
             app.extensions["gtnh_control"],
-            config["gtnh"]["backup"]["server_dir"],
+            config["gtnh"]["snapshot"]["server_dir"],
             runtime / "gtnh",
-            config["gtnh"]["backup"]["max_rollback_points"],
+            config["gtnh"]["snapshot"]["max_pre_restore"],
         )
         from gevent import monkey, spawn
 
-        from gtnh_admin.service.backup_events import BackupMonitor
+        from gtnh_admin.service.lifecycle_events import LifecycleHandler
+        from gtnh_admin.service.snapshot_events import SnapshotHandler
+        from gtnh_admin.service.stdout import EventBus, StdoutListener
 
-        backup = app.extensions["gtnh_backup"]
-        if backup.server:
-            backup.monitor = BackupMonitor(
-                backup, config["gtnh"]["backup"]["max_concurrent"]
+        controller = app.extensions["gtnh_control"]
+        bus = app.extensions["gtnh_events"] = EventBus()
+        listener = app.extensions["gtnh_stdout"] = StdoutListener(controller, bus)
+        LifecycleHandler(controller.workspace, bus)
+        snapshot = app.extensions["gtnh_snapshot"]
+        if snapshot.server:
+            snapshot.monitor = SnapshotHandler(
+                snapshot, config["gtnh"]["snapshot"]["max_concurrent"], listener
             )
-            backup.control.backup_guard = backup.monitor.guard
-            if monkey.is_module_patched("socket"):
-                spawn(backup.monitor.watch)
+            controller.snapshot_guard = snapshot.monitor.guard
+        if monkey.is_module_patched("socket"):
+            spawn(listener.watch)
         api.register_blueprint(control_bp, url_prefix="/api/v1")
-        api.register_blueprint(backup_bp, url_prefix="/api/v1")
+        api.register_blueprint(snapshot_bp, url_prefix="/api/v1")
         api.register_blueprint(rcon_bp, url_prefix="/api/v1/gtnh")
 
     @app.after_request

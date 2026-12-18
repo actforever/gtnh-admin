@@ -1,4 +1,4 @@
-"""GTNH 备份文件管理与保持服务终态的恢复。"""
+"""GTNH 快照文件管理与保持服务终态的恢复。"""
 
 import errno
 import os
@@ -13,30 +13,30 @@ import gevent
 import portalocker
 
 from gtnh_admin import model
-from gtnh_admin.service.backup_files import (
+from gtnh_admin.service.control_service import GTNHControl
+from gtnh_admin.service.maintenance import has_pending_start, maintenance_lock
+from gtnh_admin.service.snapshot_files import (
     ROOTS,
-    BackupConflict,
-    BackupError,
-    BackupNotFound,
-    BackupStorageError,
-    backup_file,
+    SnapshotConflict,
+    SnapshotError,
+    SnapshotNotFound,
+    SnapshotStorageError,
     extract,
     require_directory,
     scan,
+    snapshot_file,
 )
-from gtnh_admin.service.backup_points import (
+from gtnh_admin.service.snapshot_points import (
     copy_snapshot,
     delete_snapshot,
     snapshot_key,
     snapshot_path,
 )
-from gtnh_admin.service.control_service import GTNHControl
-from gtnh_admin.service.maintenance import has_pending_start, maintenance_lock
 from utils.log import log
 
 
-class BackupNotConfigured(BackupError):
-    """未配置备份目录。"""
+class SnapshotNotConfigured(SnapshotError):
+    """未配置快照目录。"""
 
 
 @contextmanager
@@ -44,9 +44,9 @@ def _storage():
     try:
         yield
     except portalocker.exceptions.AlreadyLocked as ex:
-        raise BackupConflict("服务正在启停或存档正在维护，请稍后再试") from ex
+        raise SnapshotConflict("服务正在启停或存档正在维护，请稍后再试") from ex
     except (OSError, sqlite3.Error, portalocker.LockException) as ex:
-        raise BackupStorageError("备份存储不可用，请检查目录、权限和磁盘空间") from ex
+        raise SnapshotStorageError("快照存储不可用，请检查目录、权限和磁盘空间") from ex
 
 
 def _file_io(func, *args):
@@ -54,7 +54,7 @@ def _file_io(func, *args):
     def run():
         try:
             return func(*args)
-        except (OSError, sqlite3.Error, BackupError) as ex:
+        except (OSError, sqlite3.Error, SnapshotError) as ex:
             return ex
 
     result = gevent.get_hub().threadpool.apply(run)
@@ -73,32 +73,31 @@ def point_info(path):
 def _move(src, dst):
     require_directory(src)
     if os.path.lexists(dst):
-        raise BackupConflict("目标目录已存在，已中止切换")
+        raise SnapshotConflict("目标目录已存在，已中止切换")
     try:
         src.rename(dst)
     except OSError as ex:
         if ex.errno == errno.EXDEV:
-            raise BackupStorageError("存档与恢复工作区需要位于同一挂载") from ex
+            raise SnapshotStorageError("存档与恢复工作区需要位于同一挂载") from ex
         raise
 
 
-class GTNHBackupService:
+class GTNHSnapshotService:
     def __init__(
         self,
         control: GTNHControl,
         server_dir: str,
         workspace: Path,
-        max_rollback_points: int,
+        max_pre_restore: int,
     ):
         self.control = control
         self.monitor = None
         self.workspace = workspace
-        self.root = workspace / "backup"
+        self.root = workspace / "snapshot"
         self.server = Path(server_dir) if server_dir else None
         self.task = None
-        self.max_rollback_points = max_rollback_points
-        if self.server or (workspace / "data.db").exists():
-            model.init_database(workspace)
+        self.max_pre_restore = max_pre_restore
+        model.init_database(workspace)
         if self.server:
             self._check_interrupted(startup=True)
 
@@ -107,23 +106,38 @@ class GTNHBackupService:
             with maintenance_lock(self.workspace):
                 model.mark_interrupted(self.workspace)
                 if startup and not model.unsafe_restore(self.workspace):
-                    self._prepare_history()
+                    self._migrate_storage()
+                    self._prepare_directories()
         except portalocker.exceptions.AlreadyLocked:
             pass  # 其他 worker 正在执行，不抢占任务。
 
+    def _migrate_storage(self):
+        if os.path.lexists(self.root):
+            require_directory(self.root)
+        for old, new in (
+            (self.workspace / "backup", self.root),
+            (self.root / "rollback", self.root / "directories"),
+        ):
+            if os.path.lexists(old):
+                require_directory(old)
+                if os.path.lexists(new):
+                    raise SnapshotStorageError("新旧快照目录同时存在，请人工核对")
+                old.rename(new)
+
     def _configured(self):
         if self.server is None:
-            raise BackupNotConfigured("尚未配置 GTNH 备份目录")
+            raise SnapshotNotConfigured("尚未配置 GTNH 快照目录")
 
     def _index_lock(self):
         return portalocker.Lock(
-            self.workspace / "backup-index.lock", mode="a", timeout=0
+            self.workspace / "snapshot-index.lock", mode="a", timeout=0
         )
 
     @staticmethod
-    def _backup_item(row):
+    def _snapshot_item(row):
         return {
             "id": row["id"],
+            "kind": row["kind"],
             "filename": row["filename"],
             "display_name": row["display_name"] or row["filename"],
             "description": row["description"],
@@ -132,62 +146,61 @@ class GTNHBackupService:
             "status": row["status"],
         }
 
-    def list_backups(self):
+    def sync_archives(self):
         self._configured()
         with _storage(), self._index_lock():
             require_directory(self.server)
             rows = _file_io(scan, self.workspace, self.server)
-        backups = [self._backup_item(row) for row in rows]
-        return {"count": len(backups), "backups": backups}
+        return [self._snapshot_item(row) for row in rows]
 
     def list_snapshots(self):
-        items = [dict(item, kind="zip") for item in self.list_backups()["backups"]]
+        items = self.sync_archives()
         with _storage(), model.database(self.workspace) as db:
             rows = db.execute(
                 """SELECT s.*, h.snapshot_key, h.expired FROM snapshot s
-                JOIN backup_history h ON h.id=s.id
+                JOIN snapshot_restore h ON h.id=s.id
                 WHERE h.server_dir=? AND s.kind='directory'
                 AND s.status='ready' AND h.expired=0""",
                 (str(self.server),),
             ).fetchall()
             for row in rows:
                 if self._snapshot_available(row):
-                    items.append(dict(self._backup_item(row), kind="directory"))
+                    items.append(self._snapshot_item(row))
         items.sort(key=lambda item: item["created_at"], reverse=True)
         return {"count": len(items), "snapshots": items}
 
-    def update_metadata(self, backup_id, changes):
+    def update_metadata(self, snapshot_id, changes):
         self._configured()
         with _storage(), self._index_lock():
             require_directory(self.server)
             _file_io(scan, self.workspace, self.server)
             with model.database(self.workspace) as db:
                 row = db.execute(
-                    "SELECT * FROM snapshot WHERE id=?", (backup_id,)
+                    "SELECT * FROM snapshot WHERE id=?", (snapshot_id,)
                 ).fetchone()
                 if row and row["kind"] == "directory":
                     point = db.execute(
-                        "SELECT * FROM backup_history WHERE id=? AND server_dir=?",
-                        (backup_id, str(self.server)),
+                        "SELECT * FROM snapshot_restore WHERE id=? AND server_dir=?",
+                        (snapshot_id, str(self.server)),
                     ).fetchone()
                     if not self._snapshot_available(point):
-                        raise BackupNotFound("快照不存在")
+                        raise SnapshotNotFound("快照不存在")
                 if not row or row["status"] == "missing":
-                    raise BackupNotFound("备份不存在，请刷新列表")
+                    raise SnapshotNotFound("快照不存在，请刷新列表")
                 columns = [
                     name for name in ("display_name", "description") if name in changes
                 ]
                 db.execute(
                     f"UPDATE snapshot SET {', '.join(f'{name}=?' for name in columns)} "
                     "WHERE id=?",
-                    (*(changes[name] for name in columns), backup_id),
+                    (*(changes[name] for name in columns), snapshot_id),
                 )
                 row = db.execute(
-                    "SELECT * FROM snapshot WHERE id=?", (backup_id,)
+                    "SELECT * FROM snapshot WHERE id=?", (snapshot_id,)
                 ).fetchone()
-        return self._backup_item(row)
+        return self._snapshot_item(row)
 
-    def delete(self, backup_id):
+    def delete(self, snapshot_id):
         self._configured()
         with (
             _storage(),
@@ -197,33 +210,36 @@ class GTNHBackupService:
             if self.monitor:
                 self.monitor.guard()
             with self._index_lock():
-                self._delete_locked(backup_id)
-        log.info("已删除快照 %s", backup_id)
+                self._delete_locked(snapshot_id)
+        log.info("已删除快照 %s", snapshot_id)
 
-    def _delete_locked(self, backup_id):
+    def _delete_locked(self, snapshot_id):
         with model.database(self.workspace) as db:
             point = db.execute(
-                """SELECT h.* FROM backup_history h JOIN snapshot s ON s.id=h.id
+                """SELECT h.* FROM snapshot_restore h JOIN snapshot s ON s.id=h.id
                     WHERE h.server_dir=? AND h.id=? AND s.kind='directory'""",
-                (str(self.server), backup_id),
+                (str(self.server), snapshot_id),
             ).fetchone()
         if point:
             if not self._snapshot_available(point):
-                raise BackupNotFound("快照不存在")
-            path = snapshot_path(self.root, backup_id)
+                raise SnapshotNotFound("快照不存在")
+            path = snapshot_path(self.root, snapshot_id)
             if self.server.resolve().is_relative_to(path.resolve()):
-                raise BackupConflict("游戏目录位于快照内")
+                raise SnapshotConflict("游戏目录位于快照内")
             _file_io(delete_snapshot, path, point["snapshot_key"])
         else:
-            path, _ = backup_file(self.workspace, self.server, backup_id)
+            path, _ = snapshot_file(self.workspace, self.server, snapshot_id)
             path.unlink()
         with model.database(self.workspace) as db:
             if point:
                 db.execute(
-                    "UPDATE backup_history SET expired=1, snapshot_key=NULL WHERE id=?",
-                    (backup_id,),
+                    "UPDATE snapshot_restore SET expired=1, snapshot_key=NULL "
+                    "WHERE id=?",
+                    (snapshot_id,),
                 )
-            db.execute("UPDATE snapshot SET status='missing' WHERE id=?", (backup_id,))
+            db.execute(
+                "UPDATE snapshot SET status='missing' WHERE id=?", (snapshot_id,)
+            )
 
     def _snapshot_available(self, row):
         if not row or row["expired"] or not row["snapshot_key"]:
@@ -232,17 +248,17 @@ class GTNHBackupService:
             return (
                 snapshot_key(snapshot_path(self.root, row["id"])) == row["snapshot_key"]
             )
-        except (OSError, BackupError):
+        except (OSError, SnapshotError):
             return False
 
-    def _prepare_history(self):
+    def _prepare_directories(self):
         with model.database(self.workspace) as db:
             # 旧版本会在成功撤销时移走来源目录，不能重新认领该点。
             legacy = db.execute(
-                """SELECT id FROM backup_history WHERE server_dir=?
+                """SELECT id FROM snapshot_restore WHERE server_dir=?
                    AND created_at IS NULL AND expired=0 AND snapshot_key IS NULL
                    AND state IN ('succeeded','rolled_back')
-                   AND id NOT IN (SELECT source_id FROM backup_history
+                   AND id NOT IN (SELECT source_id FROM snapshot_restore
                      WHERE state='rolled_back' AND source_id IS NOT NULL
                      AND created_at IS NULL)""",
                 (str(self.server),),
@@ -250,18 +266,18 @@ class GTNHBackupService:
             for row in legacy:
                 try:
                     key = snapshot_key(snapshot_path(self.root, row["id"]))
-                except (BackupError, OSError):
+                except (SnapshotError, OSError):
                     continue
                 db.execute(
-                    "UPDATE backup_history SET snapshot_key=? WHERE id=?",
+                    "UPDATE snapshot_restore SET snapshot_key=? WHERE id=?",
                     (key, row["id"]),
                 )
-            model.expire_points(db, str(self.server), self.max_rollback_points)
+            model.expire_points(db, str(self.server), self.max_pre_restore)
         self._clean_expired()
 
         with model.database(self.workspace) as db:
             rows = db.execute(
-                """SELECT * FROM backup_history WHERE server_dir=? AND expired=0
+                """SELECT * FROM snapshot_restore WHERE server_dir=? AND expired=0
               AND snapshot_key IS NOT NULL AND id NOT IN (SELECT id FROM snapshot)""",
                 (str(self.server),),
             ).fetchall()
@@ -279,7 +295,7 @@ class GTNHBackupService:
     def _clean_expired(self):
         with model.database(self.workspace) as db:
             rows = db.execute(
-                """SELECT id, snapshot_key FROM backup_history WHERE server_dir=?
+                """SELECT id, snapshot_key FROM snapshot_restore WHERE server_dir=?
                    AND expired=1 AND snapshot_key IS NOT NULL
                    AND state IN (
                      'succeeded', 'rolled_back',
@@ -291,42 +307,31 @@ class GTNHBackupService:
             try:
                 path = snapshot_path(self.root, row["id"])
                 if self.server.resolve().is_relative_to(path.resolve()):
-                    raise BackupConflict("游戏目录位于回滚点内")
+                    raise SnapshotConflict("游戏目录位于目录快照内")
                 if os.path.lexists(path):
                     _file_io(delete_snapshot, path, row["snapshot_key"])
                 with model.database(self.workspace) as db:
                     db.execute(
-                        "UPDATE backup_history SET snapshot_key=NULL WHERE id=?",
+                        "UPDATE snapshot_restore SET snapshot_key=NULL WHERE id=?",
                         (row["id"],),
                     )
-            except (BackupError, OSError, sqlite3.Error):
-                log.warning("过期回滚点 %s 清理未完成，请核对目录", row["id"])
+            except (SnapshotError, OSError, sqlite3.Error):
+                log.warning("过期目录快照 %s 清理未完成，请核对目录", row["id"])
 
-    def _operation(self, row):
+    @staticmethod
+    def _operation(row):
+        state = row["state"] if row else "idle"
+        if state.startswith("rolled_back"):
+            state = state.replace("rolled_back", "succeeded", 1)
         return {
             "operation_id": row["id"] if row else None,
-            "backup_id": row["backup_id"] if row else None,
-            "state": row["state"] if row else "idle",
-            "action": ("rollback" if row["source_id"] else "restore") if row else None,
+            "snapshot_id": row["snapshot_id"] if row else None,
+            "state": state,
             "step": row["step"] if row else 0,
             "error": row["error"] if row else None,
-            "source_operation_id": row["source_id"] if row else None,
             "created_at": row["created_at"] if row else None,
             "restart_after": bool(row["restart_after"]) if row else False,
-            "can_rollback": self._snapshot_available(row),
         }
-
-    def history(self):
-        self._configured()
-        with _storage():
-            self._check_interrupted()
-            with model.database(self.workspace) as db:
-                rows = db.execute(
-                    """SELECT * FROM backup_history WHERE server_dir=?
-                       ORDER BY rowid DESC""",
-                    (str(self.server),),
-                ).fetchall()
-            return {"operations": [self._operation(row) for row in rows]}
 
     def status(self, operation_id=None):
         self._configured()
@@ -334,31 +339,31 @@ class GTNHBackupService:
             self._check_interrupted()
             with model.database(self.workspace) as db:
                 row = db.execute(
-                    """SELECT * FROM backup_history WHERE server_dir=?
+                    """SELECT * FROM snapshot_restore WHERE server_dir=?
                        AND (? IS NULL OR id=?) ORDER BY rowid DESC LIMIT 1""",
                     (str(self.server), operation_id, operation_id),
                 ).fetchone()
             if operation_id and not row:
-                raise BackupNotFound("恢复任务不存在")
+                raise SnapshotNotFound("恢复任务不存在")
             return self._operation(row)
 
     def _check_pending_start(self):
         if has_pending_start(self.workspace):
-            raise BackupConflict("服务启动结果未确认，暂不能切换存档")
+            raise SnapshotConflict("服务启动结果未确认，暂不能切换存档")
 
     def _service_restart_after(self):
         self._check_pending_start()
         state = self.control.maintenance_service_state()
         if state not in ("started", "stopped"):
-            raise BackupConflict("服务正在启动、停止或重启，暂不能切换存档")
+            raise SnapshotConflict("服务正在启动、停止或重启，暂不能切换存档")
         return state == "started"
 
     def _check_stopped(self):
         self._check_pending_start()
         if self.control.maintenance_service_state() != "stopped":
-            raise BackupConflict("请先停止服务并等待服务停止完成")
+            raise SnapshotConflict("请先停止服务并等待服务停止完成")
 
-    def restore(self, backup_id):
+    def restore(self, snapshot_id):
         self._configured()
         lock = maintenance_lock(self.workspace)
         with _storage():
@@ -368,43 +373,36 @@ class GTNHBackupService:
                     self.monitor.guard()
                 model.mark_interrupted(self.workspace)
                 if model.unsafe_restore(self.workspace):
-                    raise BackupConflict("存档切换未确认，请先人工核对")
+                    raise SnapshotConflict("存档切换未确认，请先人工核对")
                 require_directory(self.server)
-                self._prepare_history()
+                self._migrate_storage()
+                self._prepare_directories()
                 key = None
                 with model.database(self.workspace) as db:
-                    directory = db.execute(
-                        "SELECT id FROM snapshot WHERE kind='directory' AND id=?",
-                        (backup_id,),
+                    point = db.execute(
+                        """SELECT r.* FROM snapshot_restore r
+                        JOIN snapshot s ON s.id=r.id
+                        WHERE s.kind='directory' AND r.server_dir=? AND r.id=?""",
+                        (str(self.server), snapshot_id),
                     ).fetchone()
-                source_id = backup_id if directory else None
-                if source_id is not None:
-                    with model.database(self.workspace) as db:
-                        point = db.execute(
-                            """SELECT * FROM backup_history
-                               WHERE server_dir=? AND id=?""",
-                            (str(self.server), source_id),
-                        ).fetchone()
-                    if not point:
-                        raise BackupNotFound("指定操作不存在")
+                if point:
                     if not self._snapshot_available(point):
-                        raise BackupConflict("该操作的回滚点不可用")
+                        raise SnapshotConflict("目录快照不可用")
                     key = point["snapshot_key"]
                 else:
-                    backup_file(self.workspace, self.server, backup_id)
+                    snapshot_file(self.workspace, self.server, snapshot_id)
                 restart_after = self._service_restart_after()
                 operation_id = str(uuid4())
                 with model.database(self.workspace) as db:
                     db.execute(
-                        """INSERT INTO backup_history
-                           (id, server_dir, backup_id, source_id, state,
+                        """INSERT INTO snapshot_restore
+                           (id, server_dir, snapshot_id, state,
                             created_at, restart_after)
-                           VALUES (?, ?, ?, ?, 'preparing', ?, ?)""",
+                           VALUES (?, ?, ?, 'preparing', ?, ?)""",
                         (
                             operation_id,
                             str(self.server),
-                            backup_id,
-                            None,
+                            snapshot_id,
                             datetime.now(timezone.utc).isoformat(),
                             int(restart_after),
                         ),
@@ -413,8 +411,7 @@ class GTNHBackupService:
                     self._run,
                     lock,
                     operation_id,
-                    backup_id,
-                    source_id,
+                    snapshot_id,
                     key,
                     restart_after,
                 )
@@ -423,11 +420,11 @@ class GTNHBackupService:
                 raise
         return {"operation_id": operation_id, "accepted": True, "in_progress": True}
 
-    def _run(self, lock, op, backup_id, source_id, key, restart_after):
+    def _run(self, lock, op, snapshot_id, key, restart_after):
         moved = []
         created_staging = False
         staging = self.root / "staging" / op
-        saved = self.root / "rollback" / op
+        saved = self.root / "directories" / op
         try:
             for path in (self.root, staging.parent, saved.parent):
                 path.mkdir(exist_ok=True)
@@ -437,18 +434,18 @@ class GTNHBackupService:
                 path = self.server / name
                 require_directory(path)
                 if path.stat().st_dev != self.root.stat().st_dev:
-                    raise BackupStorageError("存档与工作区须位于同一文件系统")
+                    raise SnapshotStorageError("存档与工作区须位于同一文件系统")
             staging.mkdir()
             created_staging = True
-            if source_id:
+            if key is not None:
                 _file_io(
-                    copy_snapshot, snapshot_path(self.root, source_id), key, staging
+                    copy_snapshot, snapshot_path(self.root, snapshot_id), key, staging
                 )
             else:
                 model.record_step(self.workspace, op, "extracting")
-                path, identity = backup_file(self.workspace, self.server, backup_id)
+                path, identity = snapshot_file(self.workspace, self.server, snapshot_id)
                 _file_io(extract, path, identity, staging)
-                backup_file(self.workspace, self.server, backup_id)
+                snapshot_file(self.workspace, self.server, snapshot_id)
             for name in ROOTS:
                 require_directory(staging / name)
             saved.mkdir()
@@ -469,7 +466,7 @@ class GTNHBackupService:
                 model.index_point(db, op, key, size, stamp)
                 result_state = "starting_service" if restart_after else "succeeded"
                 result = db.execute(
-                    """UPDATE backup_history SET state=?, step=4, snapshot_key=?
+                    """UPDATE snapshot_restore SET state=?, step=4, snapshot_key=?
                        WHERE id=?""",
                     (
                         result_state,
@@ -479,7 +476,7 @@ class GTNHBackupService:
                 )
                 if result.rowcount != 1:
                     raise sqlite3.DatabaseError("恢复任务记录缺失")
-                model.expire_points(db, str(self.server), self.max_rollback_points)
+                model.expire_points(db, str(self.server), self.max_pre_restore)
         except Exception as ex:
             self._compensate(op, moved, ex)
         else:
@@ -526,8 +523,8 @@ class GTNHBackupService:
                 src, dst = moved[-1]
                 _move(dst, src)
                 moved.pop()
-                model.record_step(self.workspace, op, "rolling_back", len(moved))
-        except (BackupError, OSError, sqlite3.Error):
+                model.record_step(self.workspace, op, "compensating", len(moved))
+        except (SnapshotError, OSError, sqlite3.Error):
             log.error("存档任务 %s 回退未完成，请人工核对", op)
             model.record_step(
                 self.workspace,
@@ -539,7 +536,7 @@ class GTNHBackupService:
             return
         reason = (
             str(error)
-            if isinstance(error, BackupError)
+            if isinstance(error, SnapshotError)
             else "恢复失败，原存档未修改或已还原"
         )
         model.record_step(self.workspace, op, "failed", error=reason)

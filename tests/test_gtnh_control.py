@@ -28,12 +28,6 @@ from utils.config import ConfigError, load_config
 
 BASE = "/api/v1/gtnh/control"
 PREFIX = "GTNH_CONTROL_DRIVER_CONFIG_"
-RCON_SETTINGS = {
-    "host": "127.0.0.1",
-    "port": 25575,
-    "password": "test-rcon-password",
-    "timeout": 5,
-}
 
 
 @pytest.fixture
@@ -57,6 +51,7 @@ def engine(monkeypatch):
         image_missing=False,
         version="1.45",
         start_state="running",
+        started_at="2026-12-18T07:34:40Z",
         auto_remove=False,
         name="redstinger-gtnh",
         lookup_name="redstinger-gtnh",
@@ -123,6 +118,7 @@ def engine(monkeypatch):
                     "Name": "/" + state.name,
                     "State": {
                         "Status": state.status,
+                        "StartedAt": state.started_at,
                         "ExitCode": state.exit_code,
                         "OOMKilled": state.oom,
                     },
@@ -160,8 +156,10 @@ def engine(monkeypatch):
     monkeypatch.setattr(docker.APIClient, "send", send)
     monkeypatch.setattr(docker.api.client.config, "load_general_config", lambda: {})
     monkeypatch.setattr(docker.api.client.auth, "load_config", lambda **kwargs: {})
-    monkeypatch.setattr(service.rcon_service, "probe_server", lambda settings: None)
     state.app = create_app()
+    state.app.extensions["gtnh_events"].publish(
+        "service.started", "2026-12-18T07:36:28.528247599Z"
+    )
     state.client = state.app.test_client()
     state.control = state.app.extensions["gtnh_control"]
     assert state.calls == []  # 初始化只创建本地工作区，不访问 Engine。
@@ -382,10 +380,7 @@ def test_already_in_target_state_does_not_write(engine, action):
 def test_start_reports_starting_without_exposing_rcon(engine, monkeypatch):
     existing(engine)
 
-    def unavailable(settings):
-        raise service.rcon_service.RconConnectionError("private")
-
-    monkeypatch.setattr(service.rcon_service, "probe_server", unavailable)
+    engine.started_at = "2026-12-18T07:40:00Z"
     result = engine.client.post(BASE + "/start")
     assert result.status_code == 202
     assert result.json["data"] == {
@@ -400,10 +395,7 @@ def test_start_reports_starting_without_exposing_rcon(engine, monkeypatch):
 def test_stop_reports_stopping_without_exposing_rcon(engine, monkeypatch):
     existing(engine)
 
-    def unavailable(settings):
-        raise service.rcon_service.RconTimeoutError("private")
-
-    monkeypatch.setattr(service.rcon_service, "probe_server", unavailable)
+    engine.started_at = "2026-12-18T07:40:00Z"
     result = engine.client.post(BASE + "/stop")
     assert result.status_code == 202
     assert result.json["data"] == {
@@ -1233,7 +1225,6 @@ def test_missing_container_name_is_persisted_and_reused(engine, value):
     first = service.DockerGTNHControl(
         settings,
         workspace,
-        rcon_settings=engine.control.rcon_settings,
         engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
         control_timeout=settings["timeout"],
     )
@@ -1245,7 +1236,6 @@ def test_missing_container_name_is_persisted_and_reused(engine, value):
         second = service.DockerGTNHControl(
             settings,
             workspace,
-            rcon_settings=engine.control.rcon_settings,
             engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
             control_timeout=settings["timeout"],
         )
@@ -1265,7 +1255,6 @@ def test_configured_name_overrides_persisted_name_without_changing_it(engine):
     generated = service.DockerGTNHControl(
         settings,
         workspace,
-        rcon_settings=engine.control.rcon_settings,
         engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
         control_timeout=settings["timeout"],
     ).container_name
@@ -1273,7 +1262,6 @@ def test_configured_name_overrides_persisted_name_without_changing_it(engine):
     configured = service.DockerGTNHControl(
         settings,
         workspace,
-        rcon_settings=engine.control.rcon_settings,
         engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
         control_timeout=settings["timeout"],
     )
@@ -1284,7 +1272,6 @@ def test_configured_name_overrides_persisted_name_without_changing_it(engine):
         service.DockerGTNHControl(
             settings,
             workspace,
-            rcon_settings=engine.control.rcon_settings,
             engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
             control_timeout=settings["timeout"],
         ).container_name
@@ -1298,7 +1285,6 @@ def test_generated_name_is_used_for_inspection_and_creation(engine):
     control = service.DockerGTNHControl(
         settings,
         engine.control.workspace,
-        rcon_settings=engine.control.rcon_settings,
         engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
         control_timeout=settings["timeout"],
     )
@@ -1324,12 +1310,6 @@ settings = json.loads(sys.argv[1])
 control = DockerGTNHControl(
     settings,
     Path(sys.argv[2]),
-    rcon_settings={
-        "host": "127.0.0.1",
-        "port": 25575,
-        "password": "test-rcon-password",
-        "timeout": 5,
-    },
     engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
     control_timeout=settings["timeout"],
 )
@@ -1371,7 +1351,6 @@ def test_invalid_saved_name_is_rejected_but_explicit_config_takes_priority(
         service.DockerGTNHControl(
             settings,
             workspace,
-            rcon_settings=engine.control.rcon_settings,
             engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
             control_timeout=settings["timeout"],
         ).container_name
@@ -1382,7 +1361,6 @@ def test_invalid_saved_name_is_rejected_but_explicit_config_takes_priority(
         service.DockerGTNHControl(
             settings,
             workspace,
-            rcon_settings=engine.control.rcon_settings,
             engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
             control_timeout=settings["timeout"],
         )
@@ -1564,7 +1542,6 @@ def test_stop_can_outlast_engine_timeout(engine):
     control = service.DockerGTNHControl(
         engine.control.settings,
         engine.control.workspace,
-        rcon_settings=engine.control.rcon_settings,
         engine_timeout=0.02,
         control_timeout=1,
     )
@@ -1609,15 +1586,10 @@ def test_status_messages_describe_service_without_container_jargon(
     assert "RCON" not in response.json["message"]
 
 
-def test_status_reports_unavailable_rcon_without_losing_lifecycle_state(
-    engine, monkeypatch
-):
+def test_status_ignores_previous_startup_marker(engine, monkeypatch):
     existing(engine)
 
-    def unavailable(settings):
-        raise service.rcon_service.RconConnectionError("RCON 不可用")
-
-    monkeypatch.setattr(service.rcon_service, "probe_server", unavailable)
+    engine.started_at = "2026-12-18T07:40:00Z"
     response = engine.client.get(BASE + "/status")
     assert response.status_code == 200
     assert response.json["data"]["state"] == "starting"
@@ -1630,7 +1602,7 @@ def test_status_reports_unavailable_rcon_without_losing_lifecycle_state(
     ("source_id", "state", "message"),
     [
         (None, "restoring", "服务正在恢复"),
-        (str(uuid4()), "rolling_back", "服务正在回滚"),
+        (str(uuid4()), "restoring", "服务正在恢复"),
     ],
 )
 def test_status_reports_active_archive_operation(engine, source_id, state, message):
@@ -1638,8 +1610,8 @@ def test_status_reports_active_archive_operation(engine, source_id, state, messa
     model.init_database(engine.control.workspace)
     with model.database(engine.control.workspace) as db:
         db.execute(
-            """INSERT INTO backup_history
-               (id, server_dir, backup_id, source_id, state)
+            """INSERT INTO snapshot_restore
+               (id, server_dir, snapshot_id, source_id, state)
                VALUES (?, ?, ?, ?, 'switching')""",
             (str(uuid4()), str(engine.control.workspace), str(uuid4()), source_id),
         )
@@ -1655,8 +1627,8 @@ def test_active_archive_status_does_not_require_engine_access(engine, monkeypatc
     model.init_database(engine.control.workspace)
     with model.database(engine.control.workspace) as db:
         db.execute(
-            """INSERT INTO backup_history
-               (id, server_dir, backup_id, state)
+            """INSERT INTO snapshot_restore
+               (id, server_dir, snapshot_id, state)
                VALUES (?, ?, ?, 'switching')""",
             (str(uuid4()), str(engine.control.workspace), str(uuid4())),
         )
@@ -1762,7 +1734,7 @@ def test_direct_maintenance_lifecycle_helpers(engine, monkeypatch):
 
     monkeypatch.setattr(engine.control, "_run_start", lambda: {"status": "succeeded"})
     monkeypatch.setattr(engine.control, "_state", lambda: running)
-    monkeypatch.setattr(engine.control, "_readiness", lambda: True)
+    monkeypatch.setattr(engine.control, "_running_phase", lambda state: "started")
     engine.control.start_for_maintenance()
 
 
@@ -1770,3 +1742,61 @@ def test_unconfirmed_start_leaves_restore_guard(engine):
     engine.fail = "/containers/" + "1" * 64 + "/start"
     assert finish(engine, "start")["status"] == "uncertain"
     assert len(list(engine.control.workspace.glob("start-*.pending"))) == 1
+
+
+def test_lifecycle_markers_are_scoped_to_current_run(engine, monkeypatch):
+    existing(engine)
+    engine.started_at = "2026-12-18T08:00:00.000000001Z"
+    listener = engine.app.extensions["gtnh_stdout"]
+    lines = []
+    monkeypatch.setattr(engine.control, "iter_stdout", lambda since: iter(lines))
+    other = create_app().extensions["gtnh_control"]
+    done = 'Done (5.167s)! For help, type "help" or "?"'
+
+    def emit(index, text, thread="Server thread"):
+        lines.append(
+            (
+                f"2026-12-18T08:00:0{index}.000000002Z",
+                f"[08:00:00] [{thread}/INFO]: " + text,
+            )
+        )
+        listener.sync()
+        return other.status()["state"]
+
+    assert emit(1, "Starting minecraft server version 1.7.10") == "starting"
+    assert emit(2, "<Steve> " + done) == "starting"
+    assert emit(3, done, "Other") == "starting"
+    assert emit(4, "\x1b[32m" + done + "\x1b[0m") == "started"
+    assert other.maintenance_service_state() == "started"
+    assert emit(5, "Stopping server", "Server Shutdown Thread") == "stopping"
+    assert not other.status()["ready"]
+    for action in ("start", "stop", "restart"):
+        result = engine.client.post(BASE + "/" + action).json["data"]
+        assert not result["accepted"] and result["state"] == "stopping"
+    assert writes(engine) == []
+    assert other.maintenance_service_state() == "stopping"
+    engine.status = "exited"
+    assert other.status()["state"] == "stopped"
+    engine.status = "running"
+    engine.started_at = "2026-12-18T08:01:00Z"
+    assert other.status()["state"] == "starting"
+
+
+def test_follow_releases_stream_and_outlives_query_timeout(engine, monkeypatch):
+    existing(engine)
+    engine.control.engine_timeout = 0.05
+    closed = Event()
+
+    def logs(container, **kwargs):
+        assert kwargs["follow"] and kwargs["stream"]
+        try:
+            gevent.sleep(0.1)
+            yield b"2026-12-18T08:00:00.111111111Z hello\n"
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(docker.models.containers.Container, "logs", logs)
+    stream = engine.control.iter_stdout("", follow=True)
+    assert next(stream)[1] == "hello"
+    stream.close()
+    assert closed.is_set()

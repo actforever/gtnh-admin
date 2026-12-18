@@ -19,9 +19,7 @@ from common.http.api_response import (
     ok,
 )
 from common.http.schemas import TRACE_ID_HEADERS, TRACE_PARAMETERS, ApiResponseSchema
-from gtnh_admin.api.control_api import handle_control_error
 from gtnh_admin.schemas import (
-    BackupStartResponseSchema,
     OnlinePlayersResponseSchema,
     PlayerNameQuerySchema,
     RconInfoResponseSchema,
@@ -29,10 +27,8 @@ from gtnh_admin.schemas import (
     WhitelistResponseSchema,
 )
 from gtnh_admin.service import rcon_service
-from gtnh_admin.service.control_service import ControlConflict, ControlError
 
 bp = Blueprint("gtnh_rcon", __name__, description="GTNH RCON 命令")
-bp.register_error_handler(ControlError, handle_control_error)
 _ERROR_RESPONSES = {
     rcon_service.RconNotConfiguredError: (
         CODE_RCON_NOT_CONFIGURED,
@@ -114,39 +110,6 @@ def _rcon_response(schema, http=HTTPStatus.OK):
         return view
 
     return decorate
-
-
-@bp.route("/rcon/backup/start", methods=["POST"], parameters=TRACE_PARAMETERS)
-@_rcon_response(BackupStartResponseSchema, HTTPStatus.ACCEPTED)
-@bp.alt_response(
-    HTTPStatus.BAD_REQUEST, schema=ApiResponseSchema, headers=TRACE_ID_HEADERS
-)
-@bp.alt_response(
-    HTTPStatus.CONFLICT, schema=ApiResponseSchema, headers=TRACE_ID_HEADERS
-)
-def backup_start():
-    """申请创建快照，完成后自动入库。"""
-    if request.args or request.stream.read(1):
-        return fail("接口不接受参数或请求体")
-    control = current_app.extensions["gtnh_control"]
-    with control.exclusive_maintenance():
-        status = control.status()
-        if not status["ready"]:
-            raise ControlConflict(status["message"])
-        monitor = current_app.extensions["gtnh_backup"].monitor
-        if monitor is None:
-            from common.http.api_response import CODE_BACKUP_NOT_CONFIGURED
-
-            return fail(
-                "尚未配置 GTNH 备份目录",
-                code=CODE_BACKUP_NOT_CONFIGURED,
-                http=HTTPStatus.SERVICE_UNAVAILABLE,
-            )
-        data = monitor.submit(
-            lambda: rcon_service.start_backup(current_app.config["GTNH"]["rcon"])
-        )
-    message = "已提交备份操作" if data["accepted"] else "正在备份"
-    return ok(data, message=message), HTTPStatus.ACCEPTED
 
 
 @bp.route("/rcon/list", methods=["GET"], parameters=TRACE_PARAMETERS)

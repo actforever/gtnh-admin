@@ -75,7 +75,9 @@ def fake_rcon(monkeypatch):
 @pytest.fixture
 def configured_client(app, settings):
     app.config["GTNH"]["rcon"] = settings
-    app.extensions["gtnh_backup"].monitor = SimpleNamespace(submit=lambda send: send())
+    app.extensions["gtnh_snapshot"].monitor = SimpleNamespace(
+        submit=lambda send: send()
+    )
     app.extensions["gtnh_control"] = SimpleNamespace(
         status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},
         exclusive_maintenance=nullcontext,
@@ -116,12 +118,6 @@ def test_list_response_is_structured(settings, fake_rcon, response, players, max
     assert connection.passwords == ["private-rcon-password"]
     assert connection.commands == ["list"]
     assert connection.closed
-
-
-def test_probe_server_executes_read_only_list(settings, fake_rcon):
-    assert rcon_service.probe_server(settings) is None
-    assert fake_rcon.instances[0].commands == ["list"]
-    assert fake_rcon.instances[0].closed
 
 
 @pytest.mark.parametrize(
@@ -798,7 +794,7 @@ def test_rcon_info_matches_schema_and_hides_target_details(
         assert configured_client.get(path).status_code == 404
 
 
-BACKUP_URL = "/api/v1/gtnh/rcon/backup/start"
+SNAPSHOT_URL = "/api/v1/gtnh/snapshot/create"
 
 
 @pytest.mark.parametrize(
@@ -813,11 +809,11 @@ BACKUP_URL = "/api/v1/gtnh/rcon/backup/start"
         (None, 502, 1007, None),
     ],
 )
-def test_backup_start(configured_client, fake_rcon, reply, status, code, accepted):
+def test_snapshot_create(configured_client, fake_rcon, reply, status, code, accepted):
     fake_rcon.response = reply
     if reply is None:
         fake_rcon.failure = ("command", TimeoutError())
-    result = configured_client.post(BACKUP_URL)
+    result = configured_client.post(SNAPSHOT_URL)
     assert result.status_code == status
     assert result.json["code"] == code
     assert result.json["data"] == ({"accepted": accepted} if code == 0 else None)
@@ -828,19 +824,20 @@ def test_backup_start(configured_client, fake_rcon, reply, status, code, accepte
     assert fake_rcon.instances[0].closed
 
 
-def test_backup_start_rejects_external_commands(configured_client, fake_rcon):
+def test_snapshot_create_rejects_external_commands(configured_client, fake_rcon):
     for method in ("GET", "HEAD"):
-        assert configured_client.open(BACKUP_URL, method=method).status_code == 405
-    assert configured_client.post(BACKUP_URL + "?name=evil").status_code == 400
+        assert configured_client.open(SNAPSHOT_URL, method=method).status_code == 405
+    assert configured_client.post(SNAPSHOT_URL + "?name=evil").status_code == 400
     assert (
-        configured_client.post(BACKUP_URL, json={"command": "stop"}).status_code == 400
+        configured_client.post(SNAPSHOT_URL, json={"command": "stop"}).status_code
+        == 400
     )
     assert not fake_rcon.instances
     configured_client.application.extensions["gtnh_control"].status = lambda: {
         "ready": False,
         "message": "服务进程正在运行，但RCON 不可用",
     }
-    result = configured_client.post(BACKUP_URL)
+    result = configured_client.post(SNAPSHOT_URL)
     assert result.status_code == 409 and result.json["code"] == 1103
     assert not fake_rcon.instances
     configured_client.application.extensions["gtnh_control"].status = lambda: {
@@ -848,11 +845,11 @@ def test_backup_start_rejects_external_commands(configured_client, fake_rcon):
         "message": "服务运行且 RCON 可用",
     }
     fake_rcon.failure = ("login", TimeoutError())
-    result = configured_client.post(BACKUP_URL)
+    result = configured_client.post(SNAPSHOT_URL)
     assert result.status_code == 504 and not fake_rcon.instances[0].commands
 
 
-def test_backup_start_waits_for_lifecycle_maintenance(configured_client, fake_rcon):
+def test_snapshot_create_waits_for_lifecycle_maintenance(configured_client, fake_rcon):
     @contextmanager
     def locked():
         raise ControlConflict("服务生命周期正在维护，请稍后再试")
@@ -861,6 +858,6 @@ def test_backup_start_waits_for_lifecycle_maintenance(configured_client, fake_rc
     configured_client.application.extensions[
         "gtnh_control"
     ].exclusive_maintenance = locked
-    result = configured_client.post(BACKUP_URL)
+    result = configured_client.post(SNAPSHOT_URL)
     assert result.status_code == 409 and result.json["code"] == 1103
     assert not fake_rcon.instances

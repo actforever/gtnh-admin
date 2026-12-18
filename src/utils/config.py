@@ -310,12 +310,12 @@ def _server_dir(value):
         raise ValidationError("server_dir 须为本机绝对路径或空字符串")
 
 
-class _BackupSchema(Schema):
+class _SnapshotSchema(Schema):
     max_concurrent = fields.Integer(
         strict=True, load_default=1, validate=validate.Range(min=1)
     )
     server_dir = fields.String(load_default="", validate=_server_dir)
-    max_rollback_points = fields.Integer(
+    max_pre_restore = fields.Integer(
         load_default=5, strict=True, validate=validate.Range(min=1)
     )
 
@@ -333,7 +333,7 @@ class _RconSchema(Schema):
 
 class _GtnhSchema(_EnabledSchema):
     control = fields.Dict(required=True)
-    backup = fields.Nested(_BackupSchema, required=True)
+    snapshot = fields.Nested(_SnapshotSchema, required=True)
     rcon = fields.Nested(_RconSchema, required=True, unknown=RAISE)
 
 
@@ -469,12 +469,33 @@ def load_config():
                 "GTNH_RCON",
                 integers=("port", "timeout"),
             )
-            backup = _mapping(data["gtnh"], "backup", "gtnh.backup")
+            gtnh = data["gtnh"]
+            if "backup" in gtnh:
+                if "snapshot" in gtnh:
+                    raise ConfigError("gtnh.backup 和 gtnh.snapshot 不能同时配置")
+                gtnh["snapshot"] = gtnh.pop("backup")
+            snapshot = _mapping(gtnh, "snapshot", "gtnh.snapshot")
+            if "max_rollback_points" in snapshot:
+                if "max_pre_restore" in snapshot:
+                    raise ConfigError("快照保留数量重复配置")
+                snapshot["max_pre_restore"] = snapshot.pop("max_rollback_points")
+            for key in ("server_dir", "max_concurrent", "max_pre_restore"):
+                old_key = "max_rollback_points" if key == "max_pre_restore" else key
+                if "GTNH_SNAPSHOT_" + key.upper() not in os.environ:
+                    legacy = {}
+                    _override(
+                        legacy,
+                        (old_key,),
+                        "GTNH_BACKUP",
+                        integers=("max_rollback_points", "max_concurrent"),
+                    )
+                    if old_key in legacy:
+                        snapshot[key] = legacy[old_key]
             _override(
-                backup,
-                ("server_dir", "max_rollback_points", "max_concurrent"),
-                "GTNH_BACKUP",
-                integers=("max_rollback_points", "max_concurrent"),
+                snapshot,
+                ("server_dir", "max_pre_restore", "max_concurrent"),
+                "GTNH_SNAPSHOT",
+                integers=("max_pre_restore", "max_concurrent"),
             )
             data["gtnh"]["control"] = _load_control(data["gtnh"].get("control", {}))
         return _ConfigSchema(exclude=tuple(disabled)).load(data) | disabled

@@ -1,4 +1,4 @@
-"""GTNH 控制与备份接口的请求和响应结构。"""
+"""GTNH 控制与快照接口的请求和响应结构。"""
 
 from marshmallow import (
     Schema,
@@ -58,12 +58,12 @@ class RconInfoResponseSchema(ApiResponseSchema):
     data = fields.Nested(RconInfoSchema, required=True)
 
 
-class BackupStartSchema(Schema):
-    accepted = fields.Boolean(required=True, metadata={"description": "是否新提交备份"})
+class SnapshotStartSchema(Schema):
+    accepted = fields.Boolean(required=True, metadata={"description": "是否新提交快照"})
 
 
-class BackupStartResponseSchema(ApiResponseSchema):
-    data = fields.Nested(BackupStartSchema, required=True)
+class SnapshotStartResponseSchema(ApiResponseSchema):
+    data = fields.Nested(SnapshotStartSchema, required=True)
 
 
 class WhitelistSchema(Schema):
@@ -108,7 +108,6 @@ class ServerStateSchema(Schema):
                 "stopped",
                 "restarting",
                 "restoring",
-                "rolling_back",
                 "unavailable",
             ],
         },
@@ -118,7 +117,7 @@ class ServerStateSchema(Schema):
     )
     ready = fields.Boolean(
         required=True,
-        metadata={"description": "RCON list 是否证明服务端当前可处理命令"},
+        metadata={"description": "当前进程是否已输出启动完成标志且尚未开始停服"},
     )
     checked_at = fields.DateTime(required=True)
 
@@ -146,7 +145,6 @@ class SubmissionSchema(Schema):
                 "stopped",
                 "restarting",
                 "restoring",
-                "rolling_back",
                 "unavailable",
             ],
         },
@@ -176,10 +174,6 @@ class ControlInfoResponseSchema(ApiResponseSchema):
     data = fields.Nested(ControlInfoSchema, required=True)
 
 
-class BackupQuerySchema(Schema):
-    backup_id = fields.UUID(required=True)
-
-
 class SnapshotQuerySchema(Schema):
     snapshot_id = fields.UUID(required=True)
 
@@ -188,8 +182,8 @@ class OperationQuerySchema(Schema):
     operation_id = fields.UUID(metadata={"description": "省略时返回最近一次任务"})
 
 
-class BackupMetadataUpdateSchema(Schema):
-    backup_id = fields.UUID(required=True)
+class SnapshotMetadataUpdateSchema(Schema):
+    snapshot_id = fields.UUID(required=True)
     display_name = fields.String(
         allow_none=True,
         validate=validate.Length(max=80),
@@ -198,7 +192,7 @@ class BackupMetadataUpdateSchema(Schema):
     description = fields.String(
         allow_none=True,
         validate=validate.Length(max=500),
-        metadata={"description": "备份用途说明；null 或空字符串表示无描述"},
+        metadata={"description": "快照用途说明；null 或空字符串表示无描述"},
     )
 
     @pre_load
@@ -218,23 +212,20 @@ class BackupMetadataUpdateSchema(Schema):
             raise ValidationError("至少提供 display_name 或 description")
 
 
-class BackupSchema(Schema):
+class SnapshotSchema(Schema):
     id = fields.UUID(required=True)
     filename = fields.String(required=True, metadata={"description": "仅供展示"})
     display_name = fields.String(
         required=True, metadata={"description": "默认等于原始文件名"}
     )
     description = fields.String(required=True, allow_none=True)
-    size = fields.Integer(required=True, metadata={"description": "压缩包字节数"})
+    size = fields.Integer(required=True, metadata={"description": "快照字节数"})
     created_at = fields.DateTime(
         required=True, metadata={"description": "文件修改时间（UTC）"}
     )
     status = fields.String(
         required=True, metadata={"enum": ["pending", "ready", "invalid"]}
     )
-
-
-class SnapshotSchema(BackupSchema):
     kind = fields.String(required=True, validate=validate.OneOf(["zip", "directory"]))
 
 
@@ -247,17 +238,8 @@ class SnapshotListResponseSchema(ApiResponseSchema):
     data = fields.Nested(SnapshotListSchema, required=True)
 
 
-class BackupListSchema(Schema):
-    count = fields.Integer(required=True)
-    backups = fields.List(fields.Nested(BackupSchema), required=True)
-
-
-class BackupListResponseSchema(ApiResponseSchema):
-    data = fields.Nested(BackupListSchema, required=True)
-
-
-class BackupResponseSchema(ApiResponseSchema):
-    data = fields.Nested(BackupSchema, required=True)
+class SnapshotResponseSchema(ApiResponseSchema):
+    data = fields.Nested(SnapshotSchema, required=True)
 
 
 class RestoreSubmissionSchema(Schema):
@@ -270,9 +252,9 @@ class RestoreResponseSchema(ApiResponseSchema):
     data = fields.Nested(RestoreSubmissionSchema, required=True)
 
 
-class BackupStatusSchema(Schema):
+class SnapshotStatusSchema(Schema):
     operation_id = fields.UUID(required=True, allow_none=True)
-    backup_id = fields.UUID(required=True, allow_none=True)
+    snapshot_id = fields.UUID(required=True, allow_none=True)
     state = fields.String(
         required=True,
         metadata={
@@ -281,36 +263,23 @@ class BackupStatusSchema(Schema):
                 "preparing",
                 "extracting",
                 "switching",
+                "compensating",
                 "succeeded",
-                "rolling_back",
-                "rolled_back",
                 "stopping_service",
                 "starting_service",
                 "succeeded_start_failed",
-                "rolled_back_start_failed",
                 "failed",
                 "recovery_required",
             ]
         },
     )
-    action = fields.String(required=True, allow_none=True)
     step = fields.Integer(
         required=True, metadata={"description": "已切换的目录步数，0 至 4"}
     )
     error = fields.String(required=True, allow_none=True)
-    source_operation_id = fields.UUID(required=True, allow_none=True)
     created_at = fields.DateTime(required=True, allow_none=True)
     restart_after = fields.Boolean(required=True)
-    can_rollback = fields.Boolean(required=True)
 
 
-class BackupStatusResponseSchema(ApiResponseSchema):
-    data = fields.Nested(BackupStatusSchema, required=True)
-
-
-class BackupHistorySchema(Schema):
-    operations = fields.List(fields.Nested(BackupStatusSchema), required=True)
-
-
-class BackupHistoryResponseSchema(ApiResponseSchema):
-    data = fields.Nested(BackupHistorySchema, required=True)
+class SnapshotStatusResponseSchema(ApiResponseSchema):
+    data = fields.Nested(SnapshotStatusSchema, required=True)

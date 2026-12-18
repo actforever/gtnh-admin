@@ -22,7 +22,9 @@ def init_database(workspace: Path):
         for old, new in (
             ("backups", "snapshot"),
             ("backup", "snapshot"),
-            ("restore_operations", "backup_history"),
+            ("backup_history", "snapshot_restore"),
+            ("backup_stream", "snapshot_stream"),
+            ("restore_operations", "snapshot_restore"),
         ):
             if old in tables:
                 if new in tables:
@@ -43,10 +45,10 @@ def init_database(workspace: Path):
                 description TEXT
             )""")
         db.execute("""
-            CREATE TABLE IF NOT EXISTS backup_history (
+            CREATE TABLE IF NOT EXISTS snapshot_restore (
                 id TEXT PRIMARY KEY,
                 server_dir TEXT NOT NULL,
-                backup_id TEXT NOT NULL,
+                snapshot_id TEXT NOT NULL,
                 source_id TEXT,
                 state TEXT NOT NULL,
                 step INTEGER NOT NULL DEFAULT 0,
@@ -55,16 +57,18 @@ def init_database(workspace: Path):
             );
         """)
         if "created_at" not in {
-            r["name"] for r in db.execute("PRAGMA table_info(backup_history)")
+            r["name"] for r in db.execute("PRAGMA table_info(snapshot_restore)")
         }:
-            db.execute("ALTER TABLE backup_history ADD COLUMN created_at TEXT")
-            db.execute("ALTER TABLE backup_history ADD COLUMN snapshot_key TEXT")
+            db.execute("ALTER TABLE snapshot_restore ADD COLUMN created_at TEXT")
+            db.execute("ALTER TABLE snapshot_restore ADD COLUMN snapshot_key TEXT")
             db.execute(
-                "ALTER TABLE backup_history ADD COLUMN expired "
+                "ALTER TABLE snapshot_restore ADD COLUMN expired "
                 "INTEGER NOT NULL DEFAULT 0"
             )
-        backup_columns = {r["name"] for r in db.execute("PRAGMA table_info(snapshot)")}
-        if "kind" not in backup_columns:
+        snapshot_columns = {
+            r["name"] for r in db.execute("PRAGMA table_info(snapshot)")
+        }
+        if "kind" not in snapshot_columns:
             db.execute(
                 "ALTER TABLE snapshot ADD COLUMN kind TEXT NOT NULL DEFAULT 'zip'"
             )
@@ -72,19 +76,25 @@ def init_database(workspace: Path):
             id INTEGER PRIMARY KEY, cursor TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS service_phase (
             id INTEGER PRIMARY KEY, position TEXT NOT NULL, phase TEXT NOT NULL)""")
-        db.execute("""CREATE TABLE IF NOT EXISTS backup_stream (
+        db.execute("""CREATE TABLE IF NOT EXISTS snapshot_stream (
             server_dir TEXT PRIMARY KEY, cursor TEXT NOT NULL, waiting INTEGER NOT NULL,
             running INTEGER NOT NULL, files TEXT NOT NULL)""")
-        if "display_name" not in backup_columns:
+        if "display_name" not in snapshot_columns:
             db.execute("ALTER TABLE snapshot ADD COLUMN display_name TEXT")
-        if "description" not in backup_columns:
+        if "description" not in snapshot_columns:
             db.execute("ALTER TABLE snapshot ADD COLUMN description TEXT")
         operation_columns = {
-            r["name"] for r in db.execute("PRAGMA table_info(backup_history)")
+            r["name"] for r in db.execute("PRAGMA table_info(snapshot_restore)")
         }
+        if "backup_id" in operation_columns:
+            db.execute(
+                "ALTER TABLE snapshot_restore RENAME COLUMN backup_id TO snapshot_id"
+            )
+        db.execute("""UPDATE snapshot_restore SET state='compensating'
+                      WHERE state='rolling_back'""")
         if "restart_after" not in operation_columns:
             db.execute(
-                "ALTER TABLE backup_history ADD COLUMN restart_after "
+                "ALTER TABLE snapshot_restore ADD COLUMN restart_after "
                 "INTEGER NOT NULL DEFAULT 0"
             )
 
@@ -94,8 +104,8 @@ def unsafe_restore(workspace: Path) -> bool:
         return False
     with database(workspace) as db:
         row = db.execute(
-            """SELECT 1 FROM backup_history
-               WHERE state IN ('switching', 'rolling_back', 'recovery_required')"""
+            """SELECT 1 FROM snapshot_restore
+               WHERE state IN ('switching', 'compensating', 'recovery_required')"""
         ).fetchone()
         return row is not None
 
@@ -105,10 +115,10 @@ def active_operation(workspace: Path):
         return None
     with database(workspace) as db:
         return db.execute(
-            """SELECT id, source_id, state FROM backup_history
+            """SELECT id, state FROM snapshot_restore
                WHERE state IN (
                  'preparing', 'extracting', 'stopping_service',
-                 'switching', 'rolling_back', 'starting_service'
+                 'switching', 'compensating', 'starting_service'
                )
                ORDER BY rowid DESC LIMIT 1"""
         ).fetchone()
@@ -118,24 +128,22 @@ def mark_interrupted(workspace: Path):
     """仅在持有独占锁时调用，其他 worker 的活跃任务不会被误判为中断。"""
     with database(workspace) as db:
         db.execute("""
-            UPDATE backup_history SET state='failed', error='任务中断，原存档未修改'
+            UPDATE snapshot_restore SET state='failed', error='任务中断，原存档未修改'
             WHERE state IN ('preparing', 'extracting')
         """)
         db.execute("""
-            UPDATE backup_history SET state='recovery_required',
+            UPDATE snapshot_restore SET state='recovery_required',
                 error='切换中断，请人工核对存档'
-            WHERE state IN ('switching', 'rolling_back')
+            WHERE state IN ('switching', 'compensating')
         """)
         db.execute("""
-            UPDATE backup_history SET state='failed',
+            UPDATE snapshot_restore SET state='failed',
                 error='停服中断，存档未切换'
             WHERE state='stopping_service'
         """)
         db.execute("""
-            UPDATE backup_history SET
-                state=CASE WHEN source_id IS NULL
-                  THEN 'succeeded_start_failed'
-                  ELSE 'rolled_back_start_failed' END,
+            UPDATE snapshot_restore SET
+                state='succeeded_start_failed',
                 error='存档切换完成，但服务启动中断'
             WHERE state='starting_service'
         """)
@@ -144,7 +152,7 @@ def mark_interrupted(workspace: Path):
 def record_step(workspace: Path, operation_id: str, state: str, step=0, error=None):
     with database(workspace) as db:
         result = db.execute(
-            "UPDATE backup_history SET state=?, step=?, error=? WHERE id=?",
+            "UPDATE snapshot_restore SET state=?, step=?, error=? WHERE id=?",
             (state, step, error, operation_id),
         )
         if result.rowcount != 1:
@@ -162,10 +170,10 @@ def index_point(db, op, key, size, timestamp):
 
 def expire_points(db, server_dir, limit):
     db.execute(
-        """UPDATE backup_history SET expired=1 WHERE id IN (
-             SELECT id FROM backup_history WHERE server_dir=? AND expired=0
+        """UPDATE snapshot_restore SET expired=1 WHERE id IN (
+             SELECT id FROM snapshot_restore WHERE server_dir=? AND expired=0
              AND snapshot_key IS NOT NULL ORDER BY rowid DESC LIMIT -1 OFFSET ?)""",
         (server_dir, min(limit, 2**63 - 1)),
     )
     db.execute("""UPDATE snapshot SET status='missing' WHERE kind='directory'
-        AND id IN (SELECT id FROM backup_history WHERE expired=1)""")
+        AND id IN (SELECT id FROM snapshot_restore WHERE expired=1)""")

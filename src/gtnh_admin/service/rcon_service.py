@@ -124,11 +124,6 @@ def get_online_players(settings: dict) -> dict:
     return _parse_players(response)
 
 
-def probe_server(settings: dict) -> None:
-    """执行只读 list，仅用于确认服务端当前能够处理游戏命令。"""
-    get_online_players(settings)
-
-
 def get_rcon_info(settings: dict) -> dict:
     """检测本次连接和认证，结束后关闭连接，不判断服务端进程状态。"""
     start = perf_counter()
@@ -192,16 +187,16 @@ _REJECTIONS = {
 }
 
 
-def start_backup(settings: dict) -> dict:
-    """只确认模组接受了命令，文件完成情况由备份列表反映。"""
-    uncertain = "备份结果未知，请先查询备份列表，不要直接重试"
+def create_snapshot(settings: dict) -> dict:
+    """只确认模组接受了命令，文件完成情况由快照列表反映。"""
+    uncertain = "快照结果未知，请先查询快照列表，不要直接重试"
     _, text = _write(settings, "backup start", uncertain)
     if text == "Rcon launched a manual backup!":
         return {"accepted": True}
     if text == "Backup in progress!":
         return {"accepted": False}
     if text.removesuffix(".") in _REJECTIONS:
-        raise RconCommandRejectedError("服务端拒绝备份命令")
+        raise RconCommandRejectedError("服务端拒绝快照命令")
     raise RconWriteUncertainError(uncertain)
 
 

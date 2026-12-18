@@ -23,25 +23,25 @@ _ZIP_ERRORS = (
 _MAX_BYTES = 256 * 1024**3
 
 
-class BackupError(Exception):
-    """备份业务异常。"""
+class SnapshotError(Exception):
+    """快照业务异常。"""
 
 
-class BackupConflict(BackupError):
+class SnapshotConflict(SnapshotError):
     """文件、存档或服务状态不允许操作。"""
 
 
-class BackupNotFound(BackupError):
-    """备份或任务不存在。"""
+class SnapshotNotFound(SnapshotError):
+    """快照或任务不存在。"""
 
 
-class BackupStorageError(BackupError):
-    """备份存储不可用。"""
+class SnapshotStorageError(SnapshotError):
+    """快照存储不可用。"""
 
 
 def require_directory(path: Path):
     if path.is_symlink() or path.is_junction() or not path.is_dir():
-        raise BackupStorageError("存档或备份目录缺失或不安全")
+        raise SnapshotStorageError("存档或快照目录缺失或不安全")
 
 
 def _identity(info):
@@ -53,7 +53,7 @@ def _identity(info):
 def _file_info(path):
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise BackupConflict("备份文件类型无效")
+        raise SnapshotConflict("快照文件类型无效")
     return info
 
 
@@ -125,16 +125,16 @@ def scan(workspace, server):
             identity = _identity(info)
             row = old.get(path.name)
             same = row and row["identity"] == identity
-            backup_id = row["id"] if same else str(uuid4())
+            snapshot_id = row["id"] if same else str(uuid4())
             if same and row["status"] != "pending":
                 del old[path.name]
                 continue
             status = _inspect(path, info)
-        except (FileNotFoundError, BackupConflict):
+        except (FileNotFoundError, SnapshotConflict):
             continue
         old.pop(path.name, None)
         records.append(
-            (backup_id, path.name, identity, info.st_size, info.st_mtime_ns, status)
+            (snapshot_id, path.name, identity, info.st_size, info.st_mtime_ns, status)
         )
     with database(workspace) as db:
         db.executemany(
@@ -159,7 +159,7 @@ def scan(workspace, server):
             records,
         )
         return db.execute(
-            """SELECT id, filename, size, mtime_ns, status,
+            """SELECT id, filename, size, mtime_ns, status, kind,
                       display_name, description
                FROM snapshot
                WHERE kind='zip' AND status!='missing'
@@ -167,15 +167,15 @@ def scan(workspace, server):
         ).fetchall()
 
 
-def backup_file(workspace, server, backup_id):
+def snapshot_file(workspace, server, snapshot_id):
     with database(workspace) as db:
         row = db.execute(
-            "SELECT * FROM snapshot WHERE id=? AND kind='zip'", (backup_id,)
+            "SELECT * FROM snapshot WHERE id=? AND kind='zip'", (snapshot_id,)
         ).fetchone()
     if not row or row["status"] == "missing":
-        raise BackupNotFound("备份不存在，请刷新列表")
+        raise SnapshotNotFound("快照不存在，请刷新列表")
     if row["status"] != "ready":
-        raise BackupConflict("备份尚未就绪或无效")
+        raise SnapshotConflict("快照尚未就绪或无效")
     filename = row["filename"]
     if (
         not filename.endswith(".zip")
@@ -183,15 +183,15 @@ def backup_file(workspace, server, backup_id):
         or ntpath.isreserved(filename)
         or Path(filename).name != filename
     ):
-        raise BackupConflict("备份文件名无效")
+        raise SnapshotConflict("快照文件名无效")
     folder = server / "backups"
     require_directory(folder)
     path = folder / filename
     try:
         if _identity(_file_info(path)) != row["identity"]:
-            raise BackupConflict("备份已变化，请刷新列表")
+            raise SnapshotConflict("快照已变化，请刷新列表")
     except FileNotFoundError as ex:
-        raise BackupNotFound("备份已移除，请刷新列表") from ex
+        raise SnapshotNotFound("快照已移除，请刷新列表") from ex
     return path, row["identity"]
 
 
@@ -199,19 +199,19 @@ def extract(path, identity, staging):
     try:
         with path.open("rb") as source, zipfile.ZipFile(source) as archive:
             if _identity(os.fstat(source.fileno())) != identity:
-                raise BackupConflict("备份已变化")
+                raise SnapshotConflict("快照已变化")
             entries = list(_members(archive))
             size = sum(entry.file_size for entry, _ in entries)
             if size + 64 * 1024**2 > shutil.disk_usage(staging).free:
-                raise BackupStorageError("存档解压空间不足")
+                raise SnapshotStorageError("存档解压空间不足")
             for entry, parts in entries:
                 target = staging.joinpath(*parts)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(entry) as src, target.open("xb") as dst:
                     shutil.copyfileobj(src, dst, length=1024**2)
                     if dst.tell() != entry.file_size:
-                        raise BackupConflict("备份文件长度不符")
+                        raise SnapshotConflict("快照文件长度不符")
             if _identity(os.fstat(source.fileno())) != identity:
-                raise BackupConflict("解压期间备份已变化")
+                raise SnapshotConflict("解压期间快照已变化")
     except _ZIP_ERRORS as ex:
-        raise BackupConflict("备份结构或完整性校验失败") from ex
+        raise SnapshotConflict("快照结构或完整性校验失败") from ex

@@ -34,9 +34,9 @@ request_path = (
     "/api/v1/gtnh/rcon/whitelist/add?player_name=Steve"
     if mode == "write_timeout" else "/api/v1/gtnh/rcon/list"
 )
-if mode == "backup":
+if mode == "snapshot":
     expected_command = "backup start"
-    request_path = "/api/v1/gtnh/rcon/backup/start"
+    request_path = "/api/v1/gtnh/snapshot/create"
 command_received = Event()
 release_reply = Event()
 connection_closed = AsyncResult()
@@ -91,9 +91,9 @@ def rcon_handler(connection, address):
         assert packet_type == 2 and text == expected_command
         commands.append(text)
         command_received.set()
-        if mode in ("success", "backup"):
+        if mode in ("success", "snapshot"):
             assert release_reply.wait(timeout=5), "HTTP health request never completed"
-            reply = ("Rcon launched a manual backup!" if mode == "backup"
+            reply = ("Rcon launched a manual backup!" if mode == "snapshot"
                      else "There are 1/20 players online: Steve")
             connection.sendall(packet(request_id, 0, reply))
         else:
@@ -138,7 +138,20 @@ from utils import runtime
 runtime.RUNTIME_PATH = Path(config_path).parent / "runtime"
 from app import create_app, serve_local_docs
 
+from gtnh_admin.service.control_service import DockerGTNHControl
+import socket
+reader, writer = socket.socketpair()
+listening = Event()
+
+def stdout(self, since, *, follow=False):
+    if follow:
+        listening.set()
+        yield from self._stdout_lines(iter(lambda: reader.recv(256), b""))
+
+DockerGTNHControl.iter_stdout = stdout
 application = create_app()
+assert listening.wait(timeout=3)
+
 if mode == "success":
     application.config["DOCS_ADDRESS"] = ("127.0.0.1", 0)
     with serve_local_docs(application) as docs:
@@ -159,8 +172,8 @@ if mode == "success":
             conn.close()
     client = application.test_client()
     assert client.get("/docs", headers={"Host": "127.0.0.1:8001"}).status_code == 404
-if mode == "backup":
-    application.extensions["gtnh_backup"].monitor = SimpleNamespace(
+if mode == "snapshot":
+    application.extensions["gtnh_snapshot"].monitor = SimpleNamespace(
         submit=lambda send: send()
     )
     application.extensions["gtnh_control"] = SimpleNamespace(
@@ -185,7 +198,7 @@ else:
 def http_get(path, trace_id):
     connection = HTTPConnection("127.0.0.1", http_server.server_port, timeout=6)
     try:
-        write = "/whitelist/add?" in path or "/backup/start" in path
+        write = "/whitelist/add?" in path or "/snapshot/create" in path
         method = "POST" if write else "GET"
         connection.request(method, path, headers={"X-Trace-ID": trace_id})
         response = connection.getresponse()
@@ -210,7 +223,7 @@ try:
     release_reply.set()
     status, body, trace_id = pending.get(timeout=7)
     assert trace_id == "rcon-" + mode
-    if mode == "backup":
+    if mode == "snapshot":
         assert status == 202 and body["code"] == 0
         assert body["data"] == {"accepted": True}
     elif mode == "success":
@@ -231,6 +244,8 @@ try:
         "connection_closed": True,
     }))
 finally:
+    reader.close()
+    writer.close()
     release_reply.set()
     pending.kill(block=True)
     if server_kind == "werkzeug":
@@ -246,7 +261,7 @@ finally:
 
 @pytest.mark.parametrize(
     ("mode", "status"),
-    [("success", 200), ("backup", 202), ("timeout", 504), ("write_timeout", 502)],
+    [("success", 200), ("snapshot", 202), ("timeout", 504), ("write_timeout", 502)],
 )
 @pytest.mark.parametrize("server_kind", ["gevent", "werkzeug"])
 def test_gevent_serves_health_during_rcon_and_closes_connection(

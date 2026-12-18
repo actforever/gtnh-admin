@@ -23,7 +23,7 @@ if (-not (Test-Path -LiteralPath config.yaml)) {
 | gtnh.enabled | GTNH_ENABLED | true；GTNH 管理模块 |
 | health_check.enabled | HEALTH_CHECK_ENABLED | true；健康检查模块 |
 
-模块关闭时不导入、初始化、注册路由、hooks 或 OpenAPI，结果只保留 enabled: false，跳过业务字段与业务环境变量校验。关闭 gtnh.enabled 会同时跳过 gtnh.rcon、备份和控制配置。GTNH 与健康检查都关闭时仍能启动。YAML 语法、根未知字段、app、模块映射结构和开关本身始终校验；启用模块拒绝未知字段。
+模块关闭时不导入、初始化、注册路由、hooks 或 OpenAPI，结果只保留 enabled: false，跳过业务字段与业务环境变量校验。关闭 gtnh.enabled 会同时跳过 gtnh.rcon、快照和控制配置。GTNH 与健康检查都关闭时仍能启动。YAML 语法、根未知字段、app、模块映射结构和开关本身始终校验；启用模块拒绝未知字段。
 
 YAML 开关只接受布尔值；开关环境变量只接受大小写不敏感的 true/false，不接受空值、空白或 1/0。先覆盖环境变量再校验，合法环境值可以替换文件中的错误值。整数环境变量按十进制读取；整数 YAML 字段不接受字符串、布尔值或小数。
 
@@ -42,23 +42,25 @@ RCON 是 GTNH 管理的必备能力，连接配置位于 gtnh.rcon。接口路�
 | gtnh.rcon.password | GTNH_RCON_PASSWORD | 必填且非空白；缺失或空白会导致应用启动失败 |
 | gtnh.rcon.timeout | GTNH_RCON_TIMEOUT | 5，连接、认证和命令共用的总秒数，正整数 |
 
-超时也用于 socket。接收部分回复不重置总时限；写命令发送后的超时或断线返回结果未知，不能自动重试。控制 status 在服务进程存在时执行一次只读 RCON list，用 ready 表示当前应用是否可用。
+超时也用于 socket。接收部分回复不重置总时限；写命令发送后的超时或断线返回结果未知，不能自动重试。控制接口的 ready 取决于本次启动的日志事件，与 RCON 连接是否成功无关。
 
-## GTNH 备份
+## GTNH 快照
 
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
-| gtnh.backup.server_dir | GTNH_BACKUP_SERVER_DIR | 空字符串，配置后须为后端本机绝对目录，如 /app/runtime/server |
-| gtnh.backup.max_concurrent | GTNH_BACKUP_MAX_CONCURRENT | 手动提交时允许的并发创建总数，正整数，默认 1，计入已观测到的自动任务 |
-| gtnh.backup.max_rollback_points | GTNH_BACKUP_MAX_ROLLBACK_POINTS | 每个游戏目录保留的操作前存档数，正整数，默认 5。修改后重启所有 worker |
+| gtnh.snapshot.server_dir | GTNH_SNAPSHOT_SERVER_DIR | 空字符串，配置后须为后端本机绝对目录，如 /app/runtime/server |
+| gtnh.snapshot.max_concurrent | GTNH_SNAPSHOT_MAX_CONCURRENT | 手动提交时允许的并发创建总数，正整数，默认 1，计入已观测到的自动任务 |
+| gtnh.snapshot.max_pre_restore | GTNH_SNAPSHOT_MAX_PRE_RESTORE | 每个游戏目录保留的操作前存档数，正整数，默认 5。修改后重启所有 worker |
 
-目录下应有 `backups/`、`World/` 和 `visualprospecting/`。留空时手动创建和文件接口返回 1201/503。GTNH 文件接口与触发 ServerUtilities 备份的 RCON 接口均随 gtnh.enabled。
+兼容旧 gtnh.backup 配置节和 GTNH_BACKUP_* 环境变量。原 max_rollback_points 改为 max_pre_restore。请勿同时声明新旧 YAML 节或重复指定保留数。同一字段以新环境变量优先，其次旧环境变量，最后读取 YAML。
 
-启用文件管理时，GTNH 在 runtime/gtnh/data.db 初始化 SQLite，工作目录固定为 runtime/gtnh/backup。需确保存档与工作目录可以相互重命名。不要将工作目录放入备份或世界目录。安装示例及中断处理见[部署说明](deployment.md#备份部署与故障处理)。
+目录下应有 `backups/`、`World/` 和 `visualprospecting/`。留空时手动创建和文件接口返回 1201/503。GTNH 文件接口与触发 ServerUtilities 的快照创建接口均随 gtnh.enabled。
+
+启用文件管理时，GTNH 在 runtime/gtnh/data.db 初始化 SQLite，工作目录固定为 runtime/gtnh/snapshot。需确保存档与工作目录可以相互重命名。不要将工作目录放入快照或世界目录。安装示例及中断处理见[部署说明](deployment.md#快照部署与故障处理)。
 
 ## 生命周期驱动
 
-gtnh.enabled 是 GTNH 模块唯一开关：启用时校验驱动与 RCON 配置、初始化 runtime/gtnh 并注册控制、备份与 RCON 接口。关闭总开关时跳过全部 GTNH 业务校验、导入和初始化。应用启动只初始化本地工作区，Engine 不可达不阻止启动。
+gtnh.enabled 是 GTNH 模块唯一开关：启用时校验驱动与 RCON 配置、初始化 runtime/gtnh 并注册控制、快照与 RCON 接口。关闭总开关时跳过全部 GTNH 业务校验、导入和初始化。应用启动只初始化本地工作区，Engine 不可达不阻止启动。
 
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |

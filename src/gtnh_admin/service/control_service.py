@@ -4,10 +4,11 @@ import os
 import re
 import sqlite3
 from abc import ABC, abstractmethod
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timezone
 from http import HTTPStatus
 from pathlib import Path
+from struct import error as StructError
 from time import perf_counter
 from uuid import uuid4
 
@@ -18,7 +19,7 @@ from gevent import Timeout
 from requests.exceptions import RequestException
 
 from gtnh_admin.model import active_operation, unsafe_restore
-from gtnh_admin.service import rcon_service
+from gtnh_admin.service.lifecycle_events import running_phase
 from gtnh_admin.service.maintenance import has_pending_start, maintenance_lock
 from utils.config import CONTAINER_NAME_PATTERN, port_bindings
 from utils.log import log
@@ -74,8 +75,8 @@ def _now():
 
 class GTNHControl(ABC):
     @abstractmethod
-    def iter_stdout(self, since: str):
-        """按时间顺序读取一批标准输出，返回 UTC 时间戳和完整行。"""
+    def iter_stdout(self, since: str, *, follow=False):
+        """按时间顺序返回 UTC 时间戳和完整行，follow 时持续读取到服务退出。"""
 
     @abstractmethod
     def validate(self):
@@ -128,14 +129,12 @@ class DockerGTNHControl(GTNHControl):
         settings,
         workspace: Path,
         *,
-        rcon_settings: dict,
         engine_timeout: float,
         control_timeout: float,
     ):
         self.settings = settings
         self.engine_timeout = engine_timeout
         self.control_timeout = control_timeout
-        self.rcon_settings = rcon_settings
         self.driver_config = settings["driver"]["config"]
         self.workspace = workspace
         workspace.mkdir(parents=True, exist_ok=True)
@@ -143,13 +142,13 @@ class DockerGTNHControl(GTNHControl):
             self._resolve_container_name()
         )  # 处理器启动时获取服务容器名称
         self.task = None
-        self.backup_guard = None
+        self.snapshot_guard = None
 
-    def iter_stdout(self, since: str):
-        """读取 Docker 日志到当前末尾，消费端持久化精确游标并持续续读。"""
-        with self._client(timeout=self.engine_timeout) as client:
+    def iter_stdout(self, since: str, *, follow=False):
+        """支持有限补读与持续跟随。建立连接后长流不受单次查询时限限制。"""
+        with self._client(timeout=self.engine_timeout, streaming=follow) as client:
             container = self._container(client)
-            if container is None:
+            if container is None or (follow and container.status != "running"):
                 return
             # SDK 的 since 只用整秒，保留同秒重叠部分供游标去重。
             start = int(datetime.fromisoformat(since).timestamp()) if since else None
@@ -157,25 +156,36 @@ class DockerGTNHControl(GTNHControl):
                 stdout=True,
                 stderr=False,
                 stream=True,
-                follow=False,
+                follow=follow,
                 timestamps=True,
                 since=start,
             )
-            pending = b""
-            for chunk in chunks:
-                lines = (pending + chunk).split(b"\n")
-                pending = lines.pop()
-                for line in lines:
-                    stamp, sep, text = line.partition(b" ")
-                    if sep:
-                        yield (
-                            stamp.decode("ascii"),
-                            text.decode("utf8", "replace").rstrip("\r"),
-                        )
+            try:
+                yield from self._stdout_lines(chunks)
+            except StructError as ex:
+                raise EngineUnavailable() from ex
+            finally:
+                if hasattr(chunks, "close"):
+                    with suppress(OSError, docker.errors.DockerException):
+                        chunks.close()
 
-    def _check_backup(self):
-        if self.backup_guard:
-            self.backup_guard()
+    @staticmethod
+    def _stdout_lines(chunks):
+        pending = b""
+        for chunk in chunks:
+            lines = (pending + chunk).split(b"\n")
+            pending = lines.pop()
+            for line in lines:
+                stamp, sep, text = line.partition(b" ")
+                if sep:
+                    yield (
+                        stamp.decode("ascii"),
+                        text.decode("utf8", "replace").rstrip("\r"),
+                    )
+
+    def _check_snapshot(self):
+        if self.snapshot_guard:
+            self.snapshot_guard()
 
     def _resolve_container_name(self):
         configured = self.driver_config["container"].get("container_name")
@@ -209,7 +219,7 @@ class DockerGTNHControl(GTNHControl):
                 temporary.unlink(missing_ok=True)
 
     @contextmanager
-    def _client(self, *, timeout: float):
+    def _client(self, *, timeout: float, streaming=False):
         engine = self.driver_config["engine"]
         try:
             tls = False
@@ -221,7 +231,7 @@ class DockerGTNHControl(GTNHControl):
                     verify=True,
                 )
             with (
-                Timeout(timeout, ControlTimeout()),
+                Timeout(timeout, ControlTimeout()) as deadline,
                 closing(
                     docker.DockerClient(
                         base_url=engine["url"],
@@ -235,6 +245,8 @@ class DockerGTNHControl(GTNHControl):
                 client.api.max_redirects = 0
                 if docker.utils.version_lt(client.api.api_version, "1.41"):
                     raise EngineUnavailable()
+                if streaming:
+                    deadline.cancel()
                 yield client
 
         except docker.errors.APIError as ex:
@@ -315,12 +327,10 @@ class DockerGTNHControl(GTNHControl):
             "message": message,
         }
 
-    def _readiness(self):
-        try:
-            rcon_service.probe_server(self.rcon_settings)
-        except rcon_service.RconServiceError:
-            return False
-        return True
+    def _running_phase(self, state):
+        return running_phase(
+            self.workspace, state.container.attrs["State"].get("StartedAt")
+        )
 
     def status(self):
         active = active_operation(self.workspace)
@@ -330,19 +340,23 @@ class DockerGTNHControl(GTNHControl):
                 running = self._state().running
             except ControlError:
                 pass
-            rolling_back = active["source_id"] is not None
             return {
-                "state": "rolling_back" if rolling_back else "restoring",
+                "state": "restoring",
                 "running": running,
                 "ready": False,
                 "checked_at": _now(),
-                "message": "服务正在回滚" if rolling_back else "服务正在恢复",
+                "message": "服务正在恢复",
             }
         state = self._state()
         if state.running:
-            ready = self._readiness()
-            phase = "started" if ready else "starting"
-            message = "服务已经启动" if ready else "服务正在启动"
+            phase = self._running_phase(state)
+            ready = phase == "started"
+            message = {
+                "started": "服务已经启动",
+                "starting": "服务正在启动",
+                "stopping": "服务正在停止",
+                "unavailable": "服务状态异常",
+            }[phase]
         elif state.name == "removing":
             ready, phase, message = False, "stopping", "服务正在停止"
         elif state.name == "restarting":
@@ -377,8 +391,17 @@ class DockerGTNHControl(GTNHControl):
     def start(self):
         state = self.validate()
         if state.running:
-            ready = self._readiness()
-            if ready:
+            phase = self._running_phase(state)
+            if phase == "stopping":
+                return self._submission(
+                    state,
+                    message="服务正在停止",
+                    state_override=phase,
+                    in_progress=True,
+                )
+            if phase == "unavailable":
+                raise ControlConflict("服务状态暂时无法确认")
+            if phase == "started":
                 return self._submission(
                     state, message="服务已经启动", state_override="started"
                 )
@@ -412,7 +435,15 @@ class DockerGTNHControl(GTNHControl):
     def stop(self):
         state = self._state()
         if state.running or state.name == "restarting":
-            ready = self._readiness() if state.running else False
+            phase = self._running_phase(state) if state.running else "restarting"
+            if phase == "stopping":
+                return self._submission(
+                    state,
+                    message="服务正在停止",
+                    state_override=phase,
+                    in_progress=True,
+                )
+            ready = phase == "started"
             self._submit_with_maintenance_lock(self._run_stop, check_restore=False)
             return self._submission(
                 state,
@@ -452,15 +483,25 @@ class DockerGTNHControl(GTNHControl):
                 state_override="stopped",
             )
         if state.running:
+            phase = self._running_phase(state)
+            if phase == "stopping":
+                return self._submission(
+                    state,
+                    message="服务正在停止",
+                    state_override=phase,
+                    in_progress=True,
+                )
+            if phase == "unavailable":
+                raise ControlConflict("服务状态暂时无法确认")
             self._submit_with_maintenance_lock(self._run_restart)
             return self._submission(
-                state, accepted=True, message="正在重启服务", state_override="started"
+                state, accepted=True, message="正在重启服务", state_override=phase
             )
         raise ControlConflict("服务状态异常，无法重启")
 
     def cleanup(self):
         with self.exclusive_maintenance():
-            self._check_backup()
+            self._check_snapshot()
             try:
                 if unsafe_restore(self.workspace) or active_operation(self.workspace):
                     raise ControlConflict("存档维护未完成，暂不能清理服务资源")
@@ -502,7 +543,7 @@ class DockerGTNHControl(GTNHControl):
             with Timeout(self.control_timeout, ControlTimeout()):
                 while True:
                     state = self._state()
-                    if state.running and self._readiness():
+                    if state.running and self._running_phase(state) == "started":
                         return
                     if state.name in ("paused", "dead"):
                         raise ControlConflict("服务状态异常，启动失败")
@@ -513,7 +554,7 @@ class DockerGTNHControl(GTNHControl):
     def maintenance_service_state(self):
         state = self._state()
         if state.running:
-            return "started" if self._readiness() else "starting"
+            return self._running_phase(state)
         if state.name == "removing":
             return "stopping"
         if state.name == "restarting":
@@ -533,7 +574,7 @@ class DockerGTNHControl(GTNHControl):
 
         try:
             lock.acquire()
-            self._check_backup()
+            self._check_snapshot()
             if check_restore and unsafe_restore(self.workspace):
                 raise ControlConflict("存档切换未确认，禁止启动服务")
             self.task = gevent.spawn(guarded)
@@ -583,7 +624,7 @@ class DockerGTNHControl(GTNHControl):
     def _run_stop(self):
         written = False
         try:
-            self._check_backup()
+            self._check_snapshot()
             with self._client(timeout=self.control_timeout) as client:
                 state = self._state(client)
                 if state.in_progress:
@@ -605,7 +646,7 @@ class DockerGTNHControl(GTNHControl):
     def _run_restart(self):
         written = False
         try:
-            self._check_backup()
+            self._check_snapshot()
             with self._client(timeout=self.control_timeout) as client:
                 state = self._state(client)
                 if state.in_progress:

@@ -8,17 +8,17 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 
 | 模块 | 用途 | 当前能力 | 开关 |
 | --- | --- | --- | --- |
-| `gtnh_admin` | 管理 GTNH 服务端 | Docker 生命周期控制、备份恢复、RCON 连接检测、玩家与白名单管理 | `gtnh.enabled`，默认开启 |
+| `gtnh_admin` | 管理 GTNH 服务端 | Docker 生命周期控制、快照恢复、RCON 连接检测、玩家与白名单管理 | `gtnh.enabled`，默认开启 |
 | `health_check` | HTTP 健康检查 | `GET /api/v1/health` | `health_check.enabled`，默认开启 |
 | `utils` | 全项目共用工具 | 配置、请求 trace ID 与日志器 | 基础设施，无开关 |
 | `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 | 基础设施，无开关 |
 | `clients` | 第三方 API 客户端封装 | 预留模块 | 基础设施，无开关 |
 
-健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。RCON 是 GTNH 模块内按请求连接游戏服的接口，可用于连接检测、玩家查询、白名单管理及触发 ServerUtilities 备份；GTNH 模块还负责服务启停、查询和删除备份、恢复及撤销。
+健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。RCON 是 GTNH 模块内按请求连接游戏服的接口，可用于连接检测、玩家查询、白名单管理及触发 ServerUtilities 快照；GTNH 模块还负责服务启停、查询和删除快照、恢复存档。
 
-模块依赖为 `control -> rcon` 与 `backup -> control + rcon`。control 使用 RCON list 判断应用是否就绪，backup 使用 control 确认停止条件并通过 RCON 触发服务端备份。
+control 根据进程实况和标准输出判断服务阶段，snapshot 使用 control 确认停止条件并通过 RCON 触发服务端快照。
 
-设置 `GTNH_ENABLED=false` 或 `HEALTH_CHECK_ENABLED=false` 可关闭对应业务模块。GTNH 启用时会注册 RCON、控制和备份接口，RCON 仅在调用时建立一次连接。环境变量优先于文件；关闭模块后应用不导入、初始化或注册相关接口，接口返回 404，也不出现在 OpenAPI 中，业务配置不参与校验。GTNH 与健康检查都关闭时应用仍可启动，文档由独立的 `app.docs.enabled` 控制。开关格式与校验边界见 [配置说明](docs/configuration.md)。
+设置 `GTNH_ENABLED=false` 或 `HEALTH_CHECK_ENABLED=false` 可关闭对应业务模块。GTNH 启用时会注册 RCON、控制和快照接口，RCON 仅在调用时建立一次连接。环境变量优先于文件；关闭模块后应用不导入、初始化或注册相关接口，接口返回 404，也不出现在 OpenAPI 中，业务配置不参与校验。GTNH 与健康检查都关闭时应用仍可启动，文档由独立的 `app.docs.enabled` 控制。开关格式与校验边界见 [配置说明](docs/configuration.md)。
 
 ## 目录结构
 
@@ -41,15 +41,19 @@ redstinger/
 │   ├── gtnh_admin/
 │   │   ├── api/
 │   │   │   ├── control_api.py    # 生命周期动作接口
-│   │   │   ├── backup_api.py     # 备份管理接口
+│   │   │   ├── snapshot_api.py     # 快照管理接口
 │   │   │   └── rcon_api.py       # GTNH RCON 接口
 │   │   ├── service/
 │   │   │   ├── control_service.py # GTNHControl 与 Docker 驱动
-│   │   │   ├── backup_service.py  # 备份索引、恢复与撤销
-│   │   │   ├── backup_files.py    # ZIP 检查和解压
+│   │   │   ├── snapshot_service.py  # 快照索引、恢复存档
+│   │   │   ├── snapshot_files.py    # ZIP 检查和解压
+│   │   │   ├── snapshot_points.py   # 目录快照校验与复制
+│   │   │   ├── stdout.py            # 标准输出监听与事件总线
+│   │   │   ├── lifecycle_events.py  # 启动和停服事件
+│   │   │   ├── snapshot_events.py   # 快照事件和占用管理
 │   │   │   ├── rcon_service.py    # 固定 RCON 命令与结果解析
 │   │   │   └── maintenance.py     # 跨进程维护锁
-│   │   ├── schemas.py             # 控制、备份与 RCON Schema
+│   │   ├── schemas.py             # 控制、快照与 RCON Schema
 │   │   └── model.py
 │   ├── common/
 │   │   ├── http/
@@ -208,15 +212,15 @@ POST validate 同步检查资源是否存在，缺失时创建，不启动服务
 
 POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed 表示本次是否实际删除。Docker 驱动只删除名称匹配且处于 created 或 exited 的容器。容器不存在时返回 removed=false，不执行创建。服务未停止、维护锁冲突或启动结果未确认时返回 409。清理会丢弃容器可写层和本地容器日志，保留镜像、卷与挂载目录。请先核对容器名称和数据挂载。清理后可继续轮询 status。
 
-接口不接受参数或正文。start/stop/restart 先同步检查 Docker 状态，并在进程运行时可执行一次 RCON list 探测用于区分阶段。返回的 data.state 是提交前阶段，不是任务结果。accepted 表示本次是否创建任务；in_progress 表示服务仍处于启动、停止或重启阶段。
+接口不接受参数或正文。start/stop/restart 先同步检查 Docker 状态，进程运行时读取最近的生命周期事件。返回的 data.state 是提交前阶段，不是任务结果。accepted 表示本次是否创建任务；in_progress 表示服务仍处于启动、停止或重启阶段。
 
 | 场景 | HTTP | 提示与行为 |
 | --- | --- | --- |
 | start 时进程运行且 ready=true | 200 | 服务已经启动，state=started，不创建任务 |
-| start 时进程运行且 ready=false | 202 | 服务正在启动，state=starting，accepted=false、in_progress=true |
+| start 时服务处于 starting | 202 | 服务正在启动，state=starting，accepted=false、in_progress=true |
 | start 时服务已停止 | 202 | 正在启动服务，state=stopped，并创建任务 |
 | stop 时进程运行且 ready=true | 202 | 正在停止服务，state=started，并创建任务 |
-| stop 时进程运行且 ready=false | 202 | 服务正在停止，state=stopping，并创建任务 |
+| stop 时服务处于 starting | 202 | 服务正在停止，state=stopping，并创建任务 |
 | stop 时服务已停止 | 200 | 服务已经停止，state=stopped，不创建任务 |
 | start、stop 或 restart 遇到 stopping | 202 | 服务正在停止，accepted=false、in_progress=true；启动或重启需等待停止完成 |
 
@@ -228,15 +232,17 @@ DockerGTNHControl 创建容器时覆盖镜像入口和命令，直接运行 GTNH
 
 validate 按准确名称检查容器，缺失时使用本地镜像创建，创建受共享维护锁和 engine.timeout 限制。start 和 restart 自动调用 validate。status 和 stop 在容器缺失时返回 stopped，不创建资源。已有容器沿用原配置，普通重启不会应用新的镜像、环境变量、端口或挂载。
 
-status 的 data 包含 state、running、ready、checked_at。state 使用 starting、started、stopping、stopped、restarting、restoring、rolling_back、unavailable，对外文案分别为“服务正在启动”“服务已经启动”“服务正在停止”“服务已经停止”“服务正在重启”“服务正在恢复”“服务正在回滚”“服务状态异常”。running 只表示进程存在，ready 表示当前可以处理游戏命令。RCON 探测失败时 status 仍返回生命周期快照，ready=false，不向 control 接口暴露 RCON 错误细节。写接口的 data 仅含 accepted、in_progress、state；info 的 data 仅含 healthy、elapsed_ms。
+status 的 data 包含 state、running、ready、checked_at。state 使用 starting、started、stopping、stopped、restarting、restoring、unavailable，对外文案分别为“服务正在启动”“服务已经启动”“服务正在停止”“服务已经停止”“服务正在重启”“服务正在恢复”“服务状态异常”。running 只表示进程存在，ready 表示当前进程已输出启动完成标志且尚未开始停服，不保证服务持续响应。要单独检查 RCON 连接与认证，可调用 rcon/info。写接口的 data 仅含 accepted、in_progress、state；info 的 data 仅含 healthy、elapsed_ms。
 
-runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，多个 worker 共用。启动、停止和重启共享 maintenance.lock，恢复和撤销独占。旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
+GTNH 启用后，gevent 后台监听器持续跟随带时间戳的标准输出，无需配置快照目录。请保留 Server thread 和 Server Shutdown Thread 的 INFO 日志。当前进程输出 Done (...)! For help 后进入 started，输出 Stopping server 后进入 stopping，进程退出后才进入 stopped。此期间重复启停不会再提交任务。详情见[监听架构](docs/architecture.md#标准输出与事件)。
+
+runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，多个 worker 共用。启动、停止和重启共享 maintenance.lock，恢复独占。旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
 
 stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出则由 Engine 终止进程，stop 成功后保留容器、挂载目录和卷。后端任务超时不会取消 Engine 已收到的请求，也不自动重试。世界与配置仍须通过 volumes 持久化，镜像入口应能处理停止信号并及时保存，详见 [部署说明](docs/deployment.md)。
 
 ## GTNH RCON
 
-RCON 代码位于 `gtnh_admin`，配置位于 `gtnh.rcon.host/port/password/timeout`，对应 `GTNH_RCON_HOST/PORT/PASSWORD/TIMEOUT`。接口随 `gtnh.enabled` 注册，每次调用独立建立并关闭连接。RCON 是控制与备份模块的基础依赖，密码必填且不能为空白。
+RCON 代码位于 `gtnh_admin`，配置位于 `gtnh.rcon.host/port/password/timeout`，对应 `GTNH_RCON_HOST/PORT/PASSWORD/TIMEOUT`。接口随 `gtnh.enabled` 注册，每次调用独立建立并关闭连接。手动创建快照仍需要 RCON，密码必填且不能为空白。
 
 | 方法与路径 | 用途 |
 | --- | --- |
@@ -246,7 +252,6 @@ RCON 代码位于 `gtnh_admin`，配置位于 `gtnh.rcon.host/port/password/time
 | GET /api/v1/gtnh/rcon/whitelist/list | 同上 |
 | POST /api/v1/gtnh/rcon/whitelist/add?player_name=Steve | 添加白名单玩家 |
 | POST /api/v1/gtnh/rcon/whitelist/remove?player_name=Steve | 移除白名单玩家 |
-| POST /api/v1/gtnh/rcon/backup/start | 固定执行 `backup start`，无需参数 |
 
 白名单增删在同一连接先执行 whitelist list，忽略玩家名大小写。成功返回 HTTP 200、业务码 0，data.whitelisted 表示最终成员状态，data.changed 表示本次是否确认修改。已满足目标时不发写命令，changed=false、response 为空字符串。实际发送写命令时保留原始回复。message 区分本次添加、移除和无需修改。预查失败不写入，写入结果未知时不自动重试。
 
@@ -262,7 +267,7 @@ RCON 代码位于 `gtnh_admin`，配置位于 `gtnh.rcon.host/port/password/time
 | 1004 | 504 | 整次读取/连接操作超时 |
 | 1005 | 502 | 查询回复格式无效 |
 | 1006 | 502 | 明确拒绝写命令 |
-| 1007 | 502 | 写入结果未知，先查白名单或备份列表，不自动重试 |
+| 1007 | 502 | 写入结果未知，先查白名单或快照列表，不自动重试 |
 | 1008 | 422 | Service 玩家名无效 |
 
 HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace ID 仅在 X-Trace-ID 头中。HTTP 当前公开，后续统一鉴权。
@@ -270,31 +275,25 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 旧 /api/v1/rcon/* 已迁至 /api/v1/gtnh/rcon/* 并返回 404；RCON status、/api/v1/gtnh/{start,stop,status,restart} 已移除。顶层 rcon 配置、RCON_* 环境变量与扁平 control 配置须按 [迁移说明](docs/configuration.md#旧配置迁移) 更新。存档 /save 和性能监控暂未实现。
 
 
-## GTNH 备份与恢复
+## GTNH 快照与恢复
 
-GTNH 2.8.4 通过 ServerUtilities 创建备份。先设置 `gtnh.backup.server_dir` 或 `GTNH_BACKUP_SERVER_DIR`，指向后端可见的游戏根目录。留空时手动创建和文件接口返回 1201/503，RCON 与控制接口照常工作。所有接口暂未鉴权，请只开放给可信管理员。
+配置 `gtnh.snapshot.server_dir` 或 `GTNH_SNAPSHOT_SERVER_DIR`，指向后端可见的游戏根目录。快照接口仅向可信管理员开放。
 
-| 方法与路径 | 用法 |
+| 接口 | 用法 |
 | --- | --- |
-| POST /api/v1/gtnh/rcon/backup/start | 独占维护窗口内确认服务 ready 后返回 202。新提交为 accepted=true，已有任务为 false，完成情况查列表 |
-| GET /api/v1/gtnh/backup/list | 同步 backups/，返回 count、backups。按文件修改时间倒序，每项有 id、filename、display_name、description、created_at、size、status |
-| POST /api/v1/gtnh/backup/metadata | JSON 传入 backup_id，以及可选的 display_name、description。仅更新展示元数据，不修改 ZIP 文件名 |
-| POST /api/v1/gtnh/backup/delete?backup_id=UUID | 永久删除指定的 ready 快照，成功返回 200 |
-| GET /api/v1/gtnh/snapshot/list | 返回 count、snapshots，kind 为 zip 或 directory |
-| POST /api/v1/gtnh/restore?snapshot_id=UUID | 恢复指定快照，返回 202 和 operation_id |
-| GET /api/v1/gtnh/backup/history | data.operations 按提交顺序倒序列出恢复和回滚，含 created_at、action、state、source_operation_id、restart_after 和 can_rollback |
-| GET /api/v1/gtnh/backup/status | 返回最新任务。用 operation_id 查询指定任务及其 restart_after、can_rollback |
+| POST /api/v1/gtnh/snapshot/create | 无参数。服务就绪后请求 Server Utilities 创建 ZIP，202 表示已受理，accepted 标明是否新提交 |
+| GET /api/v1/gtnh/snapshot/list | 统一返回 count、snapshots，按时间倒序排列。kind 为 zip 或 directory，status 为 pending、ready 或 invalid |
+| POST /api/v1/gtnh/snapshot/metadata | JSON 传入 snapshot_id 和至少一个 display_name、description。仅更新展示信息 |
+| POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID | 永久删除指定的可用快照 |
+| POST /api/v1/gtnh/snapshot/restore?snapshot_id=UUID | 恢复指定快照，202 返回 operation_id |
+| GET /api/v1/gtnh/snapshot/status | 查询最近一次恢复状态，可用 operation_id 指定单个任务 |
 
-ZIP 的 filename 来自 ServerUtilities，只读且不可修改。display_name 默认为 filename，可用 metadata 接口改名；description 用于说明用途。两者绑定 backup_id，ZIP 内容或身份变化并获得新 UUID 后不会继承旧元数据。删除和恢复只接受列表中的 UUID。等待 pending 变为 ready 后重新取最新 ID。invalid 表示 ZIP 无效或不符合恢复要求。模组自动轮换后，消失的文件会从列表移除。创建备份时请等 ZIP 就绪后再停服。
+1. 创建后等待列表中出现 ready 快照。默认同时允许 1 个创建任务，可用 gtnh.snapshot.max_concurrent 调整。已观测到的外部任务也计入占用，超限返回 409。
+2. 恢复时传入列表中的完整 id。服务须为 started 或 stopped。在线恢复会自动停服、切换并重启。恢复期间 control status 返回 restoring，控制写操作返回 409。
+3. 轮询 snapshot/status?operation_id=UUID。成功为 succeeded。启动失败时 succeeded_start_failed 表示存档已切换。failed 时查看 error，recovery_required 须先[人工核对目录](docs/deployment.md#快照部署与故障处理)。
 
-1. 创建前配置 server_dir。通过 snapshot/list 选择 ready 快照。手动创建受 gtnh.backup.max_concurrent 限制（默认 1），超过上限返回 409。服务端自行触发的任务也计入占用。
-2. 通过 restore 传入 snapshot_id。服务须为 started 或 stopped，在线恢复会自动停服、切换并重启。每次成功切换都以 operation_id 为 ID 保存切换前的目录快照。再次恢复该 ID 即可返回之前的进度。原 backup/restore 和 backup/rollback 已移除。
-3. 轮询 backup/status?operation_id=UUID。成功为 succeeded，失败看 error，recovery_required 须先[人工核对目录](docs/deployment.md#备份部署与故障处理)。恢复期间 control status 返回 restoring，控制写操作返回 409。
+每次成功切换会将原存档保存为目录快照，ID 等于本次 operation_id。可用同一个 restore 接口再次恢复。gtnh.snapshot.max_pre_restore 默认保留最近 5 份目录快照，ZIP 的保留由模组管理。文件身份变化后会分配新 ID，原有展示名称和描述不会继承。
 
-如果存档切换成功但重新启动失败，任务状态为 succeeded_start_failed。此时世界已经切换，服务保持停止，切换前的世界仍作为可回滚点保留。
+SQLite 位于 runtime/gtnh/data.db。World/、visualprospecting/ 与 runtime/gtnh/snapshot/ 必须支持同一挂载内重命名。升级前停止旧 worker 并保留完整副本。旧接口已移除，不提供操作历史或独立回滚。
 
-每个游戏目录默认保留最近 5 个成功操作的回滚点，由 `gtnh.backup.max_rollback_points` 配置。点在保留期内可重复选择。超出上限时清理最旧点的存档目录，历史记录仍可查询。失败任务不占名额。
-
-SQLite 使用 `runtime/gtnh/data.db`，表 `snapshot` 保存 ZIP 和目录快照索引，`backup_history` 保存恢复和回滚任务。升级前停止所有旧 worker 并备份运行目录，启动时自动迁移旧表名，详见[部署说明](docs/deployment.md#备份部署与故障处理)。切换范围为 `World/` 和 `visualprospecting/`，两者与 `runtime/gtnh/backup/` 须支持同一挂载内重命名。
-
-业务码 1202/404 表示备份或任务不存在，1203/409 表示状态冲突，1204/503 表示存储不可用。控制器异常沿用 110x 业务码。
+业务码 1201/503 表示未配置目录，1202/404 表示快照或任务不存在，1203/409 表示状态冲突，1204/503 表示存储不可用。控制器异常沿用 110x 业务码。
