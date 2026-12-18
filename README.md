@@ -291,7 +291,7 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 批量删除示例为 `POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID1&snapshot_id=UUID2`。传入不同的完整 UUID。整批预检失败时不删除任何快照。执行阶段按参数顺序逐个删除，出错即停止，已删除的快照无法撤销。遇到报错或超时请重新查询列表。
 
 1. 创建后等待列表中出现 ready 快照。默认同时允许 1 个创建任务，可用 gtnh.snapshot.max_concurrent 调整。已观测到的外部任务也计入占用，超限返回 409。
-2. 恢复时传入列表中的完整 id。服务须为 started 或 stopped。在线恢复会自动停服、切换并重启。恢复期间 control status 返回 restoring，控制写操作返回 409。
+2. 恢复时传入列表中的完整 id。服务须为 started 或 stopped。在线恢复会自动停服、切换并重启。恢复期间 control status 返回 restoring。需要改变服务状态的操作、资源清理、快照创建、删除、修改元数据、再次恢复及白名单增删均返回 409。快照列表和任务状态仍可查询。
 3. 轮询 snapshot/status?operation_id=UUID。成功为 succeeded。启动失败时 succeeded_start_failed 表示存档已切换。failed 时查看 error，recovery_required 须先[人工核对目录](docs/deployment.md#快照部署与故障处理)。
 
 每次成功切换会将原存档保存为目录快照，ID 等于本次 operation_id。可用同一个 restore 接口再次恢复。gtnh.snapshot.max_pre_restore 默认保留最近 5 份目录快照，ZIP 的保留由模组管理。文件身份变化后会分配新 ID，原有展示名称和描述不会继承。

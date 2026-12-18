@@ -178,7 +178,7 @@ if mode == "snapshot":
     )
     application.extensions["gtnh_control"] = SimpleNamespace(
         status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},
-        exclusive_maintenance=nullcontext,
+        maintenance_window=nullcontext,
     )
 if mode != "success":
     # 公开配置仍是整数；测试用短截止时间减少等待。

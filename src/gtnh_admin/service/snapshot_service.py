@@ -172,7 +172,11 @@ class GTNHSnapshotService:
 
     def update_metadata(self, snapshot_id, changes):
         self._configured()
-        with _storage(), self._index_lock():
+        with (
+            _storage(),
+            maintenance_lock(self.workspace, shared=True),
+            self._index_lock(),
+        ):
             require_directory(self.server)
             _file_io(scan, self.workspace, self.server)
             with model.database(self.workspace) as db:

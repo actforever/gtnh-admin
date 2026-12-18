@@ -742,7 +742,7 @@ def test_cleanup_does_not_retry_or_change_target(engine, code, expected):
 
 def test_cleanup_blocked_by_maintenance_or_unconfirmed_start(engine, monkeypatch):
     existing(engine, "exited")
-    with engine.control.exclusive_maintenance():
+    with engine.control.maintenance_window():
         assert engine.client.post(BASE + "/cleanup").status_code == 409
     with monkeypatch.context() as patch:
         patch.setattr(service, "unsafe_restore", lambda workspace: True)
@@ -1495,7 +1495,7 @@ def test_start_stop_restart_share_id_without_image_lookup(engine):
 def test_maintenance_cycle_reuses_same_container(engine):
     existing(engine)
     original = engine.id
-    with engine.control.exclusive_maintenance():
+    with engine.control.maintenance_window():
         engine.control.stop_for_maintenance()
         assert engine.control.maintenance_service_state() == "stopped"
         engine.control.start_for_maintenance()

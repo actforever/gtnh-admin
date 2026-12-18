@@ -80,7 +80,7 @@ def configured_client(app, settings):
     )
     app.extensions["gtnh_control"] = SimpleNamespace(
         status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},
-        exclusive_maintenance=nullcontext,
+        maintenance_window=lambda **kwargs: nullcontext(),
     )
     return app.test_client()
 
@@ -855,9 +855,7 @@ def test_snapshot_create_waits_for_lifecycle_maintenance(configured_client, fake
         raise ControlConflict("服务生命周期正在维护，请稍后再试")
         yield
 
-    configured_client.application.extensions[
-        "gtnh_control"
-    ].exclusive_maintenance = locked
+    configured_client.application.extensions["gtnh_control"].maintenance_window = locked
     result = configured_client.post(SNAPSHOT_URL)
     assert result.status_code == 409 and result.json["code"] == 1103
     assert not fake_rcon.instances

@@ -500,7 +500,7 @@ class DockerGTNHControl(GTNHControl):
         raise ControlConflict("服务状态异常，无法重启")
 
     def cleanup(self):
-        with self.exclusive_maintenance():
+        with self.maintenance_window():
             self._check_snapshot()
             try:
                 if unsafe_restore(self.workspace) or active_operation(self.workspace):
@@ -588,10 +588,10 @@ class DockerGTNHControl(GTNHControl):
             raise
 
     @contextmanager
-    def exclusive_maintenance(self):
-        """独占维护窗口，供必须与服务生命周期协调的短操作使用。"""
+    def maintenance_window(self, *, shared=False):
+        """共享操作可并行执行，恢复等独占操作须等待共享操作结束后再提交。"""
         try:
-            with maintenance_lock(self.workspace):
+            with maintenance_lock(self.workspace, shared=shared):
                 yield
         except portalocker.exceptions.AlreadyLocked as ex:
             raise ControlConflict("服务生命周期正在维护，请稍后再试") from ex

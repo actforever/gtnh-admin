@@ -94,7 +94,7 @@ def _snapshot():
 def create():
     """申请创建快照，完成后自动入库。"""
     control = current_app.extensions["gtnh_control"]
-    with control.exclusive_maintenance():
+    with control.maintenance_window():
         status = control.status()
         if not status["ready"]:
             raise ControlConflict(status["message"])

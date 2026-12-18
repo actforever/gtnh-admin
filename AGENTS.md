@@ -84,6 +84,7 @@ Co-authored-by: Codex <codex@openai.com>
 
 ## GTNH 快照
 
+- 恢复期间拒绝快照元数据修改和白名单增删。白名单写入从预查到结束持有共享维护锁。
 - 仅 POST /api/v1/gtnh/snapshot/delete 接受多个 snapshot_id 查询参数。拒绝重复 UUID，在共享维护锁和索引锁内预检所有目标，逐项复核并删除。执行失败时停止并提示已完成数量，不自动重试。
 
 - POST /api/v1/gtnh/snapshot/create 随 gtnh.enabled 注册，无参数。在 control 独占维护窗口内确认 status.ready 后固定执行 ServerUtilities 的 backup start；202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。

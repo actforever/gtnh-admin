@@ -385,25 +385,46 @@ def test_restore_then_directory_restore_preserves_both_worlds(site):
 
 
 def test_online_restore_preserves_running_service(site, monkeypatch):
-    states = iter(["started", "stopped"])
+    other = create_app().test_client()
+    driver = control.DockerGTNHControl
+    container = SimpleNamespace(status="running")
+    monkeypatch.setattr(
+        driver, "_state", lambda self: control.ContainerState(container)
+    )
+    monkeypatch.setattr(driver, "validate", lambda self: self._state())
+    monkeypatch.setattr(driver, "_running_phase", lambda self, state: "started")
+    monkeypatch.delattr(site.service.control, "maintenance_service_state")
     calls = []
-    monkeypatch.setattr(
-        site.service.control, "maintenance_service_state", lambda: next(states)
-    )
-    monkeypatch.setattr(
-        site.service.control,
-        "stop_for_maintenance",
-        lambda: calls.append("stop"),
-    )
-    monkeypatch.setattr(
-        site.service.control,
-        "start_for_maintenance",
-        lambda: calls.append("start"),
-    )
+
+    def stop():
+        check_world(site.server, b"old")
+        assert (
+            other.get("/api/v1/gtnh/control/status").json["data"]["state"]
+            == "restoring"
+        )
+        for action in ("stop", "restart", "cleanup"):
+            assert other.post("/api/v1/gtnh/control/" + action).status_code == 409
+        calls.append("stop")
+        container.status = "exited"
+        return {"status": "succeeded"}
+
+    def start():
+        assert container.status == "exited"
+        check_world(site.server, b"new")
+        assert other.post("/api/v1/gtnh/control/start").status_code == 409
+        assert other.post(BASE + "/create").status_code == 409
+        calls.append("start")
+        container.status = "running"
+        return {"status": "succeeded"}
+
+    monkeypatch.setattr(site.service.control, "_run_stop", stop)
+    monkeypatch.setattr(site.service.control, "_run_start", start)
     result = finish(site)
     assert result["state"] == "succeeded"
     assert result["restart_after"] is True
     assert calls == ["stop", "start"]
+    check_world(site.service.root / "directories" / result["operation_id"], b"old")
+    assert other.get("/api/v1/gtnh/control/status").json["data"]["state"] == "started"
     check_world(site.server, b"new")
 
 
@@ -776,7 +797,10 @@ def test_active_restore_coordinates_all_snapshot_interfaces(site, monkeypatch):
         BASE + "/metadata",
         json={"snapshot_id": site.id, "description": "active restore"},
     )
-    assert metadata.status_code == 200
+    assert metadata.status_code == 409
+    for action in ("add", "remove"):
+        result = other.post(f"/api/v1/gtnh/rcon/whitelist/{action}?player_name=Steve")
+        assert result.status_code == 409 and result.json["code"] == 1103
     assert other.get(BASE + "/list").status_code == 200
     assert other.get(BASE + "/history").status_code == 404
     assert other.get(BASE + "/status").status_code == 200

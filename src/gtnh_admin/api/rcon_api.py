@@ -19,6 +19,7 @@ from common.http.api_response import (
     ok,
 )
 from common.http.schemas import TRACE_ID_HEADERS, TRACE_PARAMETERS, ApiResponseSchema
+from gtnh_admin.api.control_api import handle_control_error
 from gtnh_admin.schemas import (
     OnlinePlayersResponseSchema,
     PlayerNameQuerySchema,
@@ -27,8 +28,10 @@ from gtnh_admin.schemas import (
     WhitelistResponseSchema,
 )
 from gtnh_admin.service import rcon_service
+from gtnh_admin.service.control_service import ControlConflict
 
 bp = Blueprint("gtnh_rcon", __name__, description="GTNH RCON 命令")
+bp.register_error_handler(ControlConflict, handle_control_error)
 _ERROR_RESPONSES = {
     rcon_service.RconNotConfiguredError: (
         CODE_RCON_NOT_CONFIGURED,
@@ -92,6 +95,13 @@ def _rcon_response(schema, http=HTTPStatus.OK):
 
     def decorate(view):
         view = bp.response(http, schema, headers=TRACE_ID_HEADERS)(view)
+        if schema is WhitelistChangeResponseSchema:
+            view = bp.alt_response(
+                HTTPStatus.CONFLICT,
+                schema=ApiResponseSchema,
+                description="服务正在维护，未修改白名单",
+                headers=TRACE_ID_HEADERS,
+            )(view)
         for status, description in (
             (HTTPStatus.SERVICE_UNAVAILABLE, "未配置 RCON（业务码 1001）"),
             (
@@ -145,9 +155,10 @@ def whitelist_list():
 @_rcon_response(WhitelistChangeResponseSchema)
 def whitelist_add(arguments):
     """先查询白名单，玩家已在名单中时跳过添加。changed 表示本次是否确认添加。"""
-    data = rcon_service.add_whitelist_player(
-        current_app.config["GTNH"]["rcon"], arguments["player_name"]
-    )
+    with current_app.extensions["gtnh_control"].maintenance_window(shared=True):
+        data = rcon_service.add_whitelist_player(
+            current_app.config["GTNH"]["rcon"], arguments["player_name"]
+        )
     name = data["player_name"]
     return ok(
         data,
@@ -162,9 +173,10 @@ def whitelist_add(arguments):
 @_rcon_response(WhitelistChangeResponseSchema)
 def whitelist_remove(arguments):
     """先查询白名单，玩家不在名单中时跳过移除。changed 表示本次是否确认移除。"""
-    data = rcon_service.remove_whitelist_player(
-        current_app.config["GTNH"]["rcon"], arguments["player_name"]
-    )
+    with current_app.extensions["gtnh_control"].maintenance_window(shared=True):
+        data = rcon_service.remove_whitelist_player(
+            current_app.config["GTNH"]["rcon"], arguments["player_name"]
+        )
     name = data["player_name"]
     return ok(
         data,
