@@ -20,7 +20,8 @@ def init_database(workspace: Path):
             for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         for old, new in (
-            ("backups", "backup"),
+            ("backups", "snapshot"),
+            ("backup", "snapshot"),
             ("restore_operations", "backup_history"),
         ):
             if old in tables:
@@ -29,8 +30,9 @@ def init_database(workspace: Path):
                         f"新旧表 {old} 和 {new} 同时存在，请人工核对"
                     )
                 db.execute(f"ALTER TABLE {old} RENAME TO {new}")
+                tables.add(new)
         db.execute("""
-            CREATE TABLE IF NOT EXISTS backup (
+            CREATE TABLE IF NOT EXISTS snapshot (
                 id TEXT PRIMARY KEY,
                 filename TEXT NOT NULL UNIQUE,
                 identity TEXT NOT NULL,
@@ -61,11 +63,18 @@ def init_database(workspace: Path):
                 "ALTER TABLE backup_history ADD COLUMN expired "
                 "INTEGER NOT NULL DEFAULT 0"
             )
-        backup_columns = {r["name"] for r in db.execute("PRAGMA table_info(backup)")}
+        backup_columns = {r["name"] for r in db.execute("PRAGMA table_info(snapshot)")}
+        if "kind" not in backup_columns:
+            db.execute(
+                "ALTER TABLE snapshot ADD COLUMN kind TEXT NOT NULL DEFAULT 'zip'"
+            )
+        db.execute("""CREATE TABLE IF NOT EXISTS backup_stream (
+            server_dir TEXT PRIMARY KEY, cursor TEXT NOT NULL, waiting INTEGER NOT NULL,
+            running INTEGER NOT NULL, files TEXT NOT NULL)""")
         if "display_name" not in backup_columns:
-            db.execute("ALTER TABLE backup ADD COLUMN display_name TEXT")
+            db.execute("ALTER TABLE snapshot ADD COLUMN display_name TEXT")
         if "description" not in backup_columns:
-            db.execute("ALTER TABLE backup ADD COLUMN description TEXT")
+            db.execute("ALTER TABLE snapshot ADD COLUMN description TEXT")
         operation_columns = {
             r["name"] for r in db.execute("PRAGMA table_info(backup_history)")
         }
@@ -138,6 +147,15 @@ def record_step(workspace: Path, operation_id: str, state: str, step=0, error=No
             raise sqlite3.DatabaseError("恢复任务记录缺失")
 
 
+def index_point(db, op, key, size, timestamp):
+    db.execute(
+        """INSERT INTO snapshot
+        (id,filename,identity,size,mtime_ns,status,kind)
+        VALUES (?,?,?,?,?,'ready','directory') ON CONFLICT(id) DO NOTHING""",
+        (op, "before-" + op, key, size, timestamp),
+    )
+
+
 def expire_points(db, server_dir, limit):
     db.execute(
         """UPDATE backup_history SET expired=1 WHERE id IN (
@@ -145,3 +163,5 @@ def expire_points(db, server_dir, limit):
              AND snapshot_key IS NOT NULL ORDER BY rowid DESC LIMIT -1 OFFSET ?)""",
         (server_dir, min(limit, 2**63 - 1)),
     )
+    db.execute("""UPDATE snapshot SET status='missing' WHERE kind='directory'
+        AND id IN (SELECT id FROM backup_history WHERE expired=1)""")

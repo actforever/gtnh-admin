@@ -56,6 +56,9 @@ def site(monkeypatch, tmp_path):
     path = folder / NAME
     archive(path)
     monkeypatch.setenv("GTNH_BACKUP_SERVER_DIR", str(server))
+    monkeypatch.setattr(
+        control.DockerGTNHControl, "iter_stdout", lambda self, since: iter(())
+    )
     app = create_app()
     app.testing = True
     backup = app.extensions["gtnh_backup"]
@@ -78,8 +81,13 @@ def site(monkeypatch, tmp_path):
 
 
 def submit(site, action="restore", **query):
-    if action == "restore":
-        query.setdefault("backup_id", site.id)
+    if action in ("restore", "rollback"):
+        if action == "restore":
+            query.setdefault("backup_id", site.id)
+        for key in ("backup_id", "operation_id"):
+            if key in query:
+                query["snapshot_id"] = query.pop(key)
+        return site.client.post("/api/v1/gtnh/restore", query_string=query)
     return site.client.post(BASE + "/" + action, query_string=query)
 
 
@@ -259,28 +267,27 @@ def test_replaced_and_incomplete_archives(site):
 
 @pytest.mark.parametrize("action", ["restore", "delete"])
 def test_reject_filename_duplicate_and_poisoned_database(site, action):
-    url = BASE + "/" + action
+    url = BASE + "/delete" if action == "delete" else "/api/v1/gtnh/restore"
     assert site.client.get(url).status_code == 405
     assert site.client.head(url).status_code == 405
-    assert site.client.post(url + "?backup_id=../bad").status_code == 422
+    param = "backup_id" if action == "delete" else "snapshot_id"
+    assert site.client.post(url + f"?{param}=../bad").status_code == 422
     assert (
-        site.client.post(url + "?backup_id=" + site.id + "&path=bad").status_code == 422
+        site.client.post(url + f"?{param}=" + site.id + "&path=bad").status_code == 422
     )
     assert site.client.post(url, data=b"{}").status_code == 400
     assert (
-        site.client.post(
-            url, query_string={"backup_id": [site.id, site.id]}
-        ).status_code
+        site.client.post(url, query_string={param: [site.id, site.id]}).status_code
         == 400
     )
-    assert site.client.post(BASE + "/rollback?path=bad").status_code == 422
+    assert site.client.post(BASE + "/rollback?path=bad").status_code == 404
     assert site.client.get(BASE + "/list?path=bad").status_code == 400
     assert (
         site.client.get(BASE + "/status?operation_id=" + str(uuid4())).status_code
         == 404
     )
     with model.database(site.workspace) as db:
-        db.execute("UPDATE backup SET filename='../outside.zip'")
+        db.execute("UPDATE snapshot SET filename='../outside.zip'")
     target = site.server / "outside.zip"
     site.path.rename(target)
     assert submit(site, action, backup_id=site.id).status_code == 409
@@ -317,7 +324,7 @@ def test_restore_then_rollback_preserves_both_worlds(site):
     (site.server / "World/progress").touch()
     site.path.unlink()
     undone = finish(site, "rollback", operation_id=op)
-    assert undone["state"] == "rolled_back" and undone["source_operation_id"] == op
+    assert undone["state"] == "succeeded" and undone["backup_id"] == op
     check_world(site.server, b"old")
     assert (site.server / "World/obsolete").is_file()
     check_world(rollback / undone["operation_id"], b"new")
@@ -368,7 +375,7 @@ def test_online_rollback_preserves_running_service(site, monkeypatch):
         lambda: calls.append("start"),
     )
     result = finish(site, "rollback", operation_id=first)
-    assert result["state"] == "rolled_back"
+    assert result["state"] == "succeeded"
     assert result["restart_after"] is True
     assert calls == ["stop", "start"]
     check_world(site.server, b"old")
@@ -411,7 +418,7 @@ def test_history_retention(site, monkeypatch):
         failed = finish(site)
     assert failed["state"] == "failed" and not failed["can_rollback"]
     assert (
-        submit(site, "rollback", operation_id=failed["operation_id"]).status_code == 409
+        submit(site, "rollback", operation_id=failed["operation_id"]).status_code == 404
     )
     third = finish(site, "rollback", operation_id=first)
     check_world(site.server, b"old")
@@ -454,7 +461,7 @@ def test_table_migration_preserves_metadata_and_usable_history(site):
     )
     op = finish(site)["operation_id"]
     with model.database(site.workspace) as db:
-        db.execute("ALTER TABLE backup RENAME TO backups")
+        db.execute("ALTER TABLE snapshot RENAME TO backups")
         db.execute("ALTER TABLE backup_history RENAME TO restore_operations")
     model.init_database(site.workspace)
     model.init_database(site.workspace)
@@ -465,20 +472,20 @@ def test_table_migration_preserves_metadata_and_usable_history(site):
         "保留",
     )
     assert site.service.status(op)["can_rollback"]
-    assert finish(site, "rollback", operation_id=op)["state"] == "rolled_back"
+    assert finish(site, "rollback", operation_id=op)["state"] == "succeeded"
     check_world(site.server, b"old")
 
 
 def test_table_migration_conflict_rolls_back(site):
     with model.database(site.workspace) as db:
-        db.execute("ALTER TABLE backup RENAME TO backups")
+        db.execute("ALTER TABLE snapshot RENAME TO backups")
         db.execute("CREATE TABLE restore_operations (id TEXT)")
     with pytest.raises(sqlite3.DatabaseError, match="同时存在"):
         model.init_database(site.workspace)
     with model.database(site.workspace) as db:
         assert db.execute("SELECT id FROM backups").fetchone()[0] == site.id
         assert not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE name='backup'"
+            "SELECT 1 FROM sqlite_master WHERE name='snapshot'"
         ).fetchone()
 
 
@@ -499,9 +506,9 @@ def test_legacy_history_and_smaller_limit_on_restart(site, monkeypatch):
     monkeypatch.setattr(
         restarted.control, "maintenance_service_state", lambda: "stopped"
     )
-    new = restarted.rollback(second)["operation_id"]
+    new = restarted.restore(second)["operation_id"]
     restarted.task.get(timeout=5)
-    assert restarted.status(new)["state"] == "rolled_back"
+    assert restarted.status(new)["state"] == "succeeded"
 
 
 def test_failed_cleanup_preserves_replacement_and_completed_switch(site):
@@ -524,7 +531,7 @@ def test_history_scoped_to_server(site, monkeypatch):
     other = create_app().test_client()
     assert other.get(BASE + "/history").json["data"]["operations"] == []
     assert other.get(BASE + "/status?operation_id=" + op).status_code == 404
-    assert other.post(BASE + "/rollback?operation_id=" + op).status_code == 404
+    assert other.post("/api/v1/gtnh/restore?snapshot_id=" + op).status_code == 404
 
 
 def test_partial_copy_leaves_live_world_and_source_intact(site, monkeypatch):
@@ -711,7 +718,9 @@ def test_active_restore_coordinates_all_backup_interfaces(site, monkeypatch):
     assert backup_start.status_code == 409
     assert backup_start.json["code"] == 1103
     assert (
-        other.post(BASE + "/rollback", query_string={"operation_id": first}).status_code
+        other.post(
+            "/api/v1/gtnh/restore", query_string={"snapshot_id": first}
+        ).status_code
         == 409
     )
     assert (
@@ -845,3 +854,86 @@ def test_interrupted_post_switch_start_is_reported_without_recovery_requirement(
     assert row["restart_after"] == 1
     assert "服务启动中断" in row["error"]
     assert not model.unsafe_restore(site.workspace)
+
+
+def test_snapshot_cycle(site):
+    for action in ("rollback", "restore"):
+        assert site.client.post(BASE + "/" + action).status_code == 404
+    op = finish(site)["operation_id"]
+    url = "/api/v1/gtnh/snapshot/list"
+    items = site.client.get(url).json["data"]["snapshots"]
+    assert {i["kind"] for i in items} == {"directory", "zip"}
+    assert (
+        site.client.post(
+            BASE + "/metadata", json={"backup_id": op, "display_name": "原进度"}
+        ).status_code
+        == 200
+    )
+    assert finish(site, backup_id=op)["state"] == "succeeded"
+    check_world(site.server, b"old")
+    assert site.client.get(url).json["data"]["count"] == 3
+    assert submit(site, "delete", backup_id=op).status_code == 200
+    assert site.client.get(url).json["data"]["count"] == 2
+    assert submit(site, backup_id=op).status_code != 202
+
+
+def test_backup_stream(site, monkeypatch):
+    from gtnh_admin.service import rcon_service
+    from gtnh_admin.service.backup_events import BackupMonitor
+
+    monitor = site.service.monitor
+    other = BackupMonitor(site.service, 1)
+    lines = []
+    monkeypatch.setattr(site.service.control, "iter_stdout", lambda since: iter(lines))
+    monkeypatch.setattr(site.service.control, "status", lambda: {"ready": True})
+    monkeypatch.setattr(rcon_service, "start_backup", lambda cfg: {"accepted": True})
+    url = "/api/v1/gtnh/rcon/backup/start"
+    assert site.client.post(url).status_code == 202
+    assert site.client.post(url).status_code == 409
+    start = (
+        "[06:55:26] [Server thread/INFO] [Server Utilities]: "
+        "Suspended world saving in 54 dimensions for backup"
+    )
+    created = (
+        "[06:55:27] [ServerUtilities backup/INFO] [Server Utilities]: "
+        "Created /gtnh/./backups/{} from /gtnh/./World"
+    )
+    lines.extend(
+        [
+            ("1", "<player> " + start),
+            ("2", start),
+            ("3", start),
+            ("4", created.format(NAME)),
+        ]
+    )
+    for worker in [other, monitor]:
+        with worker.synchronized() as progress:
+            assert progress.running == progress.active == 1
+    assert submit(site).status_code == 409
+    with pytest.raises(control.ControlConflict):
+        site.service.control._check_backup()
+    name = "2026-12-18-06-55-26.zip"
+    lines.append(("5", created.format(name)))
+    with pytest.raises(control.ControlConflict):
+        other.guard()
+    archive(site.folder / name)
+    monitor.guard()
+    with model.database(site.workspace) as db:
+        assert (
+            db.execute(
+                "SELECT status FROM snapshot WHERE filename=?", (name,)
+            ).fetchone()[0]
+            == "ready"
+        )
+    assert site.client.post(url).status_code == 202
+    other.limit = 2
+    assert other.submit(lambda: {"accepted": False}) == {"accepted": False}
+    assert other.submit(lambda: {"accepted": True})["accepted"]
+    with pytest.raises(control.ControlConflict):
+        other.submit(lambda: pytest.fail())
+
+
+def test_invalid_limit(monkeypatch, config_file):
+    monkeypatch.setenv("GTNH_BACKUP_MAX_CONCURRENT", "0")
+    with pytest.raises(ConfigError):
+        load_config()

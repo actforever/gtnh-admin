@@ -74,6 +74,10 @@ def _now():
 
 class GTNHControl(ABC):
     @abstractmethod
+    def iter_stdout(self, since: str):
+        """按时间顺序读取一批标准输出，返回 UTC 时间戳和完整行。"""
+
+    @abstractmethod
     def validate(self):
         """检查并按需准备服务资源，不启动服务。"""
 
@@ -139,6 +143,39 @@ class DockerGTNHControl(GTNHControl):
             self._resolve_container_name()
         )  # 处理器启动时获取服务容器名称
         self.task = None
+        self.backup_guard = None
+
+    def iter_stdout(self, since: str):
+        """读取 Docker 日志到当前末尾，消费端持久化精确游标并持续续读。"""
+        with self._client(timeout=self.engine_timeout) as client:
+            container = self._container(client)
+            if container is None:
+                return
+            # SDK 的 since 只用整秒，保留同秒重叠部分供游标去重。
+            start = int(datetime.fromisoformat(since).timestamp()) if since else 0
+            chunks = container.logs(
+                stdout=True,
+                stderr=False,
+                stream=True,
+                follow=False,
+                timestamps=True,
+                since=start,
+            )
+            pending = b""
+            for chunk in chunks:
+                lines = (pending + chunk).split(b"\n")
+                pending = lines.pop()
+                for line in lines:
+                    stamp, sep, text = line.partition(b" ")
+                    if sep:
+                        yield (
+                            stamp.decode("ascii"),
+                            text.decode("utf8", "replace").rstrip("\r"),
+                        )
+
+    def _check_backup(self):
+        if self.backup_guard:
+            self.backup_guard()
 
     def _resolve_container_name(self):
         configured = self.driver_config["container"].get("container_name")
@@ -423,6 +460,7 @@ class DockerGTNHControl(GTNHControl):
 
     def cleanup(self):
         with self.exclusive_maintenance():
+            self._check_backup()
             try:
                 if unsafe_restore(self.workspace) or active_operation(self.workspace):
                     raise ControlConflict("存档维护未完成，暂不能清理服务资源")
@@ -434,7 +472,7 @@ class DockerGTNHControl(GTNHControl):
                 state = self._state(client)
                 if state.container is not None:
                     if state.name not in ("created", "exited"):
-                        raise ControlConflict("请先停止服务并等待服务停止完成")
+                        raise ControlConflict("服务尚未停止，无法清理资源")
                     try:
                         state.container.remove(force=False, v=False)
                     except docker.errors.NotFound:
@@ -495,6 +533,7 @@ class DockerGTNHControl(GTNHControl):
 
         try:
             lock.acquire()
+            self._check_backup()
             if check_restore and unsafe_restore(self.workspace):
                 raise ControlConflict("存档切换未确认，禁止启动服务")
             self.task = gevent.spawn(guarded)
@@ -544,6 +583,7 @@ class DockerGTNHControl(GTNHControl):
     def _run_stop(self):
         written = False
         try:
+            self._check_backup()
             with self._client(timeout=self.control_timeout) as client:
                 state = self._state(client)
                 if state.in_progress:
@@ -565,6 +605,7 @@ class DockerGTNHControl(GTNHControl):
     def _run_restart(self):
         written = False
         try:
+            self._check_backup()
             with self._client(timeout=self.control_timeout) as client:
                 state = self._state(client)
                 if state.in_progress:

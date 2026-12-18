@@ -31,6 +31,8 @@ gtnh:
     server_dir: ""
     # GTNH_BACKUP_MAX_ROLLBACK_POINTS：每个游戏目录保留最近多少个操作前存档。
     max_rollback_points: 5
+    # GTNH_BACKUP_MAX_CONCURRENT：已观测的定时备份也占用手动创建名额。
+    max_concurrent: 1
   control:
     # GTNH_CONTROL_TIMEOUT：后台启停操作的总秒数。
     timeout: 120

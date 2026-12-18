@@ -107,7 +107,9 @@ def scan(workspace, server):
     with database(workspace) as db:
         old = {
             r["filename"]: r
-            for r in db.execute("SELECT * FROM backup WHERE status!='missing'")
+            for r in db.execute(
+                "SELECT * FROM snapshot WHERE kind='zip' AND status!='missing'"
+            )
         }
     records = []
     for path in folder.iterdir():
@@ -136,11 +138,11 @@ def scan(workspace, server):
         )
     with database(workspace) as db:
         db.executemany(
-            "UPDATE backup SET status='missing' WHERE id=?",
+            "UPDATE snapshot SET status='missing' WHERE id=?",
             [(r["id"],) for r in old.values()],
         )
         db.executemany(
-            """INSERT INTO backup
+            """INSERT INTO snapshot
                (id, filename, identity, size, mtime_ns, status)
                VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT DO UPDATE SET
@@ -150,23 +152,26 @@ def scan(workspace, server):
                  size=excluded.size,
                  mtime_ns=excluded.mtime_ns,
                  status=excluded.status,
-                 display_name=CASE WHEN backup.id=excluded.id
-                   THEN backup.display_name ELSE NULL END,
-                 description=CASE WHEN backup.id=excluded.id
-                   THEN backup.description ELSE NULL END""",
+                 display_name=CASE WHEN snapshot.id=excluded.id
+                   THEN snapshot.display_name ELSE NULL END,
+                 description=CASE WHEN snapshot.id=excluded.id
+                   THEN snapshot.description ELSE NULL END""",
             records,
         )
         return db.execute(
             """SELECT id, filename, size, mtime_ns, status,
                       display_name, description
-               FROM backup
-               WHERE status!='missing' ORDER BY mtime_ns DESC, filename DESC"""
+               FROM snapshot
+               WHERE kind='zip' AND status!='missing'
+               ORDER BY mtime_ns DESC, filename DESC"""
         ).fetchall()
 
 
 def backup_file(workspace, server, backup_id):
     with database(workspace) as db:
-        row = db.execute("SELECT * FROM backup WHERE id=?", (backup_id,)).fetchone()
+        row = db.execute(
+            "SELECT * FROM snapshot WHERE id=? AND kind='zip'", (backup_id,)
+        ).fetchone()
     if not row or row["status"] == "missing":
         raise BackupNotFound("备份不存在，请刷新列表")
     if row["status"] != "ready":

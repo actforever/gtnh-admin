@@ -63,6 +63,13 @@ def _file_io(func, *args):
     return result
 
 
+def point_info(path):
+    size = sum(
+        f.stat().st_size for f in path.rglob("*") if not f.is_symlink() and f.is_file()
+    )
+    return size, path.stat().st_mtime_ns
+
+
 def _move(src, dst):
     require_directory(src)
     if os.path.lexists(dst):
@@ -84,6 +91,7 @@ class GTNHBackupService:
         max_rollback_points: int,
     ):
         self.control = control
+        self.monitor = None
         self.workspace = workspace
         self.root = workspace / "backup"
         self.server = Path(server_dir) if server_dir else None
@@ -132,6 +140,22 @@ class GTNHBackupService:
         backups = [self._backup_item(row) for row in rows]
         return {"count": len(backups), "backups": backups}
 
+    def list_snapshots(self):
+        items = [dict(item, kind="zip") for item in self.list_backups()["backups"]]
+        with _storage(), model.database(self.workspace) as db:
+            rows = db.execute(
+                """SELECT s.*, h.snapshot_key, h.expired FROM snapshot s
+                JOIN backup_history h ON h.id=s.id
+                WHERE h.server_dir=? AND s.kind='directory'
+                AND s.status='ready' AND h.expired=0""",
+                (str(self.server),),
+            ).fetchall()
+            for row in rows:
+                if self._snapshot_available(row):
+                    items.append(dict(self._backup_item(row), kind="directory"))
+        items.sort(key=lambda item: item["created_at"], reverse=True)
+        return {"count": len(items), "snapshots": items}
+
     def update_metadata(self, backup_id, changes):
         self._configured()
         with _storage(), self._index_lock():
@@ -139,20 +163,27 @@ class GTNHBackupService:
             _file_io(scan, self.workspace, self.server)
             with model.database(self.workspace) as db:
                 row = db.execute(
-                    "SELECT * FROM backup WHERE id=?", (backup_id,)
+                    "SELECT * FROM snapshot WHERE id=?", (backup_id,)
                 ).fetchone()
+                if row and row["kind"] == "directory":
+                    point = db.execute(
+                        "SELECT * FROM backup_history WHERE id=? AND server_dir=?",
+                        (backup_id, str(self.server)),
+                    ).fetchone()
+                    if not self._snapshot_available(point):
+                        raise BackupNotFound("快照不存在")
                 if not row or row["status"] == "missing":
                     raise BackupNotFound("备份不存在，请刷新列表")
                 columns = [
                     name for name in ("display_name", "description") if name in changes
                 ]
                 db.execute(
-                    f"UPDATE backup SET {', '.join(f'{name}=?' for name in columns)} "
+                    f"UPDATE snapshot SET {', '.join(f'{name}=?' for name in columns)} "
                     "WHERE id=?",
                     (*(changes[name] for name in columns), backup_id),
                 )
                 row = db.execute(
-                    "SELECT * FROM backup WHERE id=?", (backup_id,)
+                    "SELECT * FROM snapshot WHERE id=?", (backup_id,)
                 ).fetchone()
         return self._backup_item(row)
 
@@ -160,17 +191,39 @@ class GTNHBackupService:
         self._configured()
         with (
             _storage(),
-            self._index_lock(),
             maintenance_lock(self.workspace, shared=True),
         ):
             require_directory(self.server)
+            if self.monitor:
+                self.monitor.guard()
+            with self._index_lock():
+                self._delete_locked(backup_id)
+        log.info("已删除快照 %s", backup_id)
+
+    def _delete_locked(self, backup_id):
+        with model.database(self.workspace) as db:
+            point = db.execute(
+                """SELECT h.* FROM backup_history h JOIN snapshot s ON s.id=h.id
+                    WHERE h.server_dir=? AND h.id=? AND s.kind='directory'""",
+                (str(self.server), backup_id),
+            ).fetchone()
+        if point:
+            if not self._snapshot_available(point):
+                raise BackupNotFound("快照不存在")
+            path = snapshot_path(self.root, backup_id)
+            if self.server.resolve().is_relative_to(path.resolve()):
+                raise BackupConflict("游戏目录位于快照内")
+            _file_io(delete_snapshot, path, point["snapshot_key"])
+        else:
             path, _ = backup_file(self.workspace, self.server, backup_id)
             path.unlink()
-            with model.database(self.workspace) as db:
+        with model.database(self.workspace) as db:
+            if point:
                 db.execute(
-                    "UPDATE backup SET status='missing' WHERE id=?", (backup_id,)
+                    "UPDATE backup_history SET expired=1, snapshot_key=NULL WHERE id=?",
+                    (backup_id,),
                 )
-        log.info("已删除备份 %s", backup_id)
+            db.execute("UPDATE snapshot SET status='missing' WHERE id=?", (backup_id,))
 
     def _snapshot_available(self, row):
         if not row or row["expired"] or not row["snapshot_key"]:
@@ -205,6 +258,23 @@ class GTNHBackupService:
                 )
             model.expire_points(db, str(self.server), self.max_rollback_points)
         self._clean_expired()
+
+        with model.database(self.workspace) as db:
+            rows = db.execute(
+                """SELECT * FROM backup_history WHERE server_dir=? AND expired=0
+              AND snapshot_key IS NOT NULL AND id NOT IN (SELECT id FROM snapshot)""",
+                (str(self.server),),
+            ).fetchall()
+        for row in rows:
+            if self._snapshot_available(row):
+                self._index_point(
+                    row["id"], snapshot_path(self.root, row["id"]), row["snapshot_key"]
+                )
+
+    def _index_point(self, op, path, key):
+        size, stamp = _file_io(point_info, path)
+        with model.database(self.workspace) as db:
+            model.index_point(db, op, key, size, stamp)
 
     def _clean_expired(self):
         with model.database(self.workspace) as db:
@@ -289,23 +359,25 @@ class GTNHBackupService:
             raise BackupConflict("请先停止服务并等待服务停止完成")
 
     def restore(self, backup_id):
-        return self._submit(backup_id, None)
-
-    def rollback(self, operation_id):
-        return self._submit(None, operation_id)
-
-    def _submit(self, backup_id, source_id):
         self._configured()
         lock = maintenance_lock(self.workspace)
         with _storage():
             lock.acquire()
             try:
+                if self.monitor:
+                    self.monitor.guard()
                 model.mark_interrupted(self.workspace)
                 if model.unsafe_restore(self.workspace):
                     raise BackupConflict("存档切换未确认，请先人工核对")
                 require_directory(self.server)
                 self._prepare_history()
                 key = None
+                with model.database(self.workspace) as db:
+                    directory = db.execute(
+                        "SELECT id FROM snapshot WHERE kind='directory' AND id=?",
+                        (backup_id,),
+                    ).fetchone()
+                source_id = backup_id if directory else None
                 if source_id is not None:
                     with model.database(self.workspace) as db:
                         point = db.execute(
@@ -317,7 +389,7 @@ class GTNHBackupService:
                         raise BackupNotFound("指定操作不存在")
                     if not self._snapshot_available(point):
                         raise BackupConflict("该操作的回滚点不可用")
-                    backup_id, key = point["backup_id"], point["snapshot_key"]
+                    key = point["snapshot_key"]
                 else:
                     backup_file(self.workspace, self.server, backup_id)
                 restart_after = self._service_restart_after()
@@ -332,7 +404,7 @@ class GTNHBackupService:
                             operation_id,
                             str(self.server),
                             backup_id,
-                            source_id,
+                            None,
                             datetime.now(timezone.utc).isoformat(),
                             int(restart_after),
                         ),
@@ -384,25 +456,24 @@ class GTNHBackupService:
                 model.record_step(self.workspace, op, "stopping_service")
                 self.control.stop_for_maintenance()
             self._check_stopped()
-            state = "rolling_back" if source_id else "switching"
+            state = "switching"
             model.record_step(self.workspace, op, state)
             for src, dst in ((self.server, saved), (staging, self.server)):
                 for name in ROOTS:
                     _move(src / name, dst / name)
                     moved.append((src / name, dst / name))
                     model.record_step(self.workspace, op, state, len(moved))
+            key = snapshot_key(saved)
+            size, stamp = _file_io(point_info, saved)
             with model.database(self.workspace) as db:
-                result_state = (
-                    "starting_service"
-                    if restart_after
-                    else ("rolled_back" if source_id else "succeeded")
-                )
+                model.index_point(db, op, key, size, stamp)
+                result_state = "starting_service" if restart_after else "succeeded"
                 result = db.execute(
                     """UPDATE backup_history SET state=?, step=4, snapshot_key=?
                        WHERE id=?""",
                     (
                         result_state,
-                        snapshot_key(saved),
+                        key,
                         op,
                     ),
                 )
@@ -416,11 +487,7 @@ class GTNHBackupService:
                 try:
                     self.control.start_for_maintenance()
                 except Exception as ex:
-                    failed_state = (
-                        "rolled_back_start_failed"
-                        if source_id
-                        else "succeeded_start_failed"
-                    )
+                    failed_state = "succeeded_start_failed"
                     model.record_step(
                         self.workspace,
                         op,
@@ -437,7 +504,7 @@ class GTNHBackupService:
                     model.record_step(
                         self.workspace,
                         op,
-                        "rolled_back" if source_id else "succeeded",
+                        "succeeded",
                         4,
                     )
             log.info("存档切换完成 %s", op)

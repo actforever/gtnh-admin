@@ -85,11 +85,12 @@ Co-authored-by: Codex <codex@openai.com>
 ## GTNH 备份
 
 - POST /api/v1/gtnh/rcon/backup/start 随 gtnh.enabled 注册，无参数。在 control 独占维护窗口内确认 status.ready 后固定执行 ServerUtilities 的 backup start；202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
-- /api/v1/gtnh/backup 的 GET list/status/history、POST delete/restore/rollback 随 gtnh.enabled。备份模块依赖 control 与 RCON。restore/rollback 只接受服务终态 started 或 stopped，其他阶段返回 409。gtnh.backup.server_dir（GTNH_BACKUP_SERVER_DIR）为后端可见的绝对路径，留空时文件接口返回 1201/503。
-- 以 backups/ 文件为准，SQLite 放 runtime/gtnh/data.db，backup 表保存 ZIP 索引，backup_history 表保存恢复与回滚任务。初始化在同一事务中迁移旧表名 backups、restore_operations，遇新旧表并存须中止，不得覆盖。filename 始终来自 ServerUtilities 且只读；display_name（默认 filename）和 description 绑定 backup_id，可通过 metadata 接口更新，文件身份变化后不得继承旧元数据。写操作只认 UUID，重新校验文件身份，拒绝链接、穿越、写入中或无效的 ZIP。扫描和解压交给 gevent 线程池。
-- restore/rollback 记录 restart_after，持有独占 maintenance.lock 到任务结束。服务 started 时先校验和解压，再直接停止到 stopped、切换，最后启动并等待 started；服务 stopped 时结束后保持停止。外部生命周期接口无法插入该窗口，control status 返回 restoring/rolling_back。
-- 禁止原地覆盖、跨挂载复制删除。只切换 World/ 与 visualprospecting/。runtime/gtnh/backup/{staging,rollback}/<任务 UUID> 保留解压与撤销数据，须与存档共用可重命名的挂载。回滚须传 operation_id，复制该操作前存档至 staging，每次成功恢复/回滚均产生独立回滚点。按 gtnh.backup.max_rollback_points（默认 5）淘汰超额点，保留操作历史。
-- 切换成功但重新启动失败记录 succeeded_start_failed 或 rolled_back_start_failed，世界不得回退，服务保持停止。maintenance.lock 由启动、停止和重启从派发前共享持有到任务结束，restore/rollback 与手动备份独占。SQLite 记录目录切换和停服/启动进度，失败逆序还原，切换中断或补偿失败须阻止启动并人工核对。
+- GET /api/v1/gtnh/snapshot/list 返回 ZIP 与恢复前的目录快照。POST /api/v1/gtnh/restore?snapshot_id=UUID 为唯一恢复入口，每次成功切换将原进度保存为以 operation_id 标识的快照。backup 下保留 list（仅 ZIP）、status、history、metadata、delete。gtnh.backup.server_dir 需指向绝对路径，否则文件接口与手动创建返回 1201/503。
+- GTNHControl.iter_stdout(since) 增量读取标准输出。backup_events.py 按 server_dir 持久化游标和占用，事件锁跨 worker 串行补读。手动提交前预留名额，定时任务也计入 gtnh.backup.max_concurrent（默认 1），Created 对应文件 ready 后释放。冲突操作须先补读并检查。
+- 以 backups/ 文件为准，SQLite 放 runtime/gtnh/data.db，snapshot 表保存 ZIP 和目录索引，backup_history 表保存恢复与回滚任务。初始化在同一事务中迁移旧表名 backups 或 backup、restore_operations，遇新旧表并存须中止，不得覆盖。filename 始终来自 ServerUtilities 且只读；display_name（默认 filename）和 description 绑定 backup_id，可通过 metadata 接口更新，文件身份变化后不得继承旧元数据。写操作只认 UUID，重新校验文件身份，拒绝链接、穿越、写入中或无效的 ZIP。扫描和解压交给 gevent 线程池。
+- restore 记录 restart_after，持有独占 maintenance.lock 到任务结束。服务 started 时先校验和解压，再直接停止到 stopped、切换，最后启动并等待 started；服务 stopped 时结束后保持停止。外部生命周期接口无法插入该窗口，control status 返回 restoring。
+- 禁止原地覆盖、跨挂载复制删除。只切换 World/ 与 visualprospecting/。runtime/gtnh/backup/{staging,rollback}/<任务 UUID> 保留解压与撤销数据，须与存档共用可重命名的挂载。恢复目录快照须传 snapshot_id，复制该操作前存档至 staging，每次成功恢复/回滚均产生独立回滚点。按 gtnh.backup.max_rollback_points（默认 5）淘汰超额点，保留操作历史。
+- 切换成功但重新启动失败记录 succeeded_start_failed，世界不得回退，服务保持停止。maintenance.lock 由启动、停止和重启从派发前共享持有到任务结束，restore 与手动备份独占。SQLite 记录目录切换和停服/启动进度，失败逆序还原，切换中断或补偿失败须阻止启动并人工核对。
 - 修改备份行为须使用临时目录和 ZIP 验证失败、并发、进程退出、恢复与撤销，真实挂载和 GTNH 由用户验收。
 
 ## 文档与 GTNH 生命周期
@@ -111,7 +112,7 @@ Co-authored-by: Codex <codex@openai.com>
 - cleanup 同步独占维护锁，不调用 validate。仅对名称匹配的 created/exited 容器按固定 ID 执行 remove(force=False, v=False)，不存在时返回 removed=false。拒绝未确认启动或存档维护。API 摘要仅描述服务行为，驱动细节写入部署文档。
 - 启停需要执行时派发 gevent greenlet，返回 202、accepted=true、in_progress=true 与提交的具体动作。各启停请求不相互串行或去重，启动和重启须与存档切换互斥。in_progress 表示本次已提交任务或 Docker 正在移除。写接口不返回 operation 快照。
 - 后台执行前再次检查准确名称与当前状态，随后固定容器 ID 操作。并发请求由 Engine 处理冲突，后端不串行化多步操作，不承诺 start/stop/restart 组合原子性。
-- status 优先读取共享存档任务状态，存在活跃 restore/rollback 时返回 restoring/rolling_back。否则读取 Engine，data 返回 state/running/ready/checked_at（不暴露 container_id）。进程 running 时由 rcon_service 执行只读 list，成功返回 started/ready=true；连接失败或超时返回 starting/ready=false 和“服务正在启动”。已停止为 stopped，stopping 为“服务正在停止”。Engine 检查受 engine.timeout 限制，RCON 检查受 gtnh.rcon.timeout 限制。
+- status 优先读取共享存档任务状态，存在活跃 restore 时返回 restoring。否则读取 Engine，data 返回 state/running/ready/checked_at（不暴露 container_id）。进程 running 时由 rcon_service 执行只读 list，成功返回 started/ready=true；连接失败或超时返回 starting/ready=false 和“服务正在启动”。已停止为 stopped，stopping 为“服务正在停止”。Engine 检查受 engine.timeout 限制，RCON 检查受 gtnh.rcon.timeout 限制。
 - info 仅返回控制器 healthy 与 elapsed_ms，异常说明放顶层 message，不暴露 url、驱动类型、Engine/宿主机信息、凭据或证书；URL 配置仍只允许 Unix socket 或 HTTPS 双向 TLS。
 - 支持停止 restarting 容器。stop 不传 timeout，沿用 StopTimeout 或 Engine 默认宽限期，禁止无限等待。后台任务受 gtnh.control.timeout 限制，超时不取消 Engine 操作。复用 created/exited，不按退出码或 OOM 拦截。实际启停前校验停止信号及 AutoRemove，常规启停禁止删除容器或卷。普通 start/stop 后不追加查询。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。失败记录安全日志，不自动重试。
 - worker 退出不自动恢复任务；后续请求重新判断状态。名称生成锁随进程退出释放，文件可保留。升级须重启所有 worker，旧文件残留无需清理。

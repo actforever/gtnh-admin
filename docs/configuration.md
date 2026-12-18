@@ -49,9 +49,10 @@ RCON 是 GTNH 管理的必备能力，连接配置位于 gtnh.rcon。接口路�
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
 | gtnh.backup.server_dir | GTNH_BACKUP_SERVER_DIR | 空字符串，配置后须为后端本机绝对目录，如 /app/runtime/server |
+| gtnh.backup.max_concurrent | GTNH_BACKUP_MAX_CONCURRENT | 手动提交时允许的并发创建总数，正整数，默认 1，计入已观测到的自动任务 |
 | gtnh.backup.max_rollback_points | GTNH_BACKUP_MAX_ROLLBACK_POINTS | 每个游戏目录保留的操作前存档数，正整数，默认 5。修改后重启所有 worker |
 
-目录下应有 `backups/`、`World/` 和 `visualprospecting/`。留空时文件接口返回 1201/503。GTNH 文件接口与触发 ServerUtilities 备份的 RCON 接口均随 gtnh.enabled。
+目录下应有 `backups/`、`World/` 和 `visualprospecting/`。留空时手动创建和文件接口返回 1201/503。GTNH 文件接口与触发 ServerUtilities 备份的 RCON 接口均随 gtnh.enabled。
 
 启用文件管理时，GTNH 在 runtime/gtnh/data.db 初始化 SQLite，工作目录固定为 runtime/gtnh/backup。需确保存档与工作目录可以相互重命名。不要将工作目录放入备份或世界目录。安装示例及中断处理见[部署说明](deployment.md#备份部署与故障处理)。
 

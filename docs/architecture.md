@@ -48,16 +48,18 @@ GET status 仅读取状态，data 含 state/running/ready/checked_at（不暴露
 
 ## 备份文件与撤销
 
-SQLite 的 `backup` 表存储文件索引与展示元数据，`backup_history` 表存储恢复和回滚任务。启动时以 BEGIN IMMEDIATE 串行迁移旧表并补齐字段。即使未配置游戏目录，已有数据库仍需迁移，供启停控制检查存档状态。
+SQLite 的 `snapshot` 表存储 ZIP、目录快照索引与展示元数据，`backup_history` 表存储恢复和回滚任务。启动时以 BEGIN IMMEDIATE 串行迁移旧表并补齐字段。即使未配置游戏目录，已有数据库仍需迁移，供启停控制检查存档状态。
 
 应用工厂把 GTNHControl 实例注入 GTNHBackupService。备份依赖 control 与 RCON，control 依赖 RCON 做应用可用性检查。手动备份在 control 独占维护窗口内确认 ready 后发送 RCON 命令。文件服务独立扫描 backups/，无需连接游戏。列表、元数据更新与删除通过 backup-index.lock 串行更新索引，文件身份由设备、文件编号、时间和大小确定。文件变化或重新出现时发新 UUID。display_name 与 description 绑定备份 UUID；扫描使用保留元数据的 UPSERT，文件身份变化时清空旧展示元数据。每次 SQLite 事务使用独立连接，扫描和解压交给 gevent 线程池，事务不跨网络调用或解压。
 
 模组直接写入 ZIP，首次扫描及文件变化时检查中央目录、内部路径和所需文件，检查前后比较元数据。无法读取的包在修改后 30 秒内标记 pending，超过后为 invalid。恢复时重新验证文件身份，逐项解压选中的两个目录并校验 CRC。只接受普通文件和目录，拒绝链接、路径穿越、加密、重复目标和危险文件名。解压总量上限 256 GiB，并预留 64 MiB 空间。
 
-启动、停止和重启在派发前获取 maintenance.lock 共享锁，任务结束后释放。删除备份也需共享锁。restore 和 rollback 在 stopped 或 started 终态下独占该锁，记录 restart_after 后后台执行。服务运行时先解压和校验，再通过 control 的直接维护方法停止到 stopped、切换、重新启动并等待 started。生命周期接口无法插入该窗口。手动备份触发也在独占窗口内完成就绪检查与命令提交。ZIP 解压至运行目录后，先移出两份旧目录，再移入两份新目录。每步记录进度，失败反序还原。回滚将指定操作前的存档复制到 staging，当前进度成为新任务的回滚点。切换成功后重新启动失败记录 succeeded_start_failed 或 rolled_back_start_failed，世界不回退。成功状态和超额点过期标记在 SQLite 中记录，再校验并清理过期目录。数据库记录和目录重命名无法组成单个事务，进程异常退出后的处理见[部署说明](deployment.md#备份部署与故障处理)。
+启动、停止和重启在派发前获取 maintenance.lock 共享锁，任务结束后释放。删除备份也需共享锁。restore 在 stopped 或 started 终态下独占该锁，记录 restart_after 后后台执行。服务运行时先解压和校验，再通过 control 的直接维护方法停止到 stopped、切换、重新启动并等待 started。生命周期接口无法插入该窗口。手动备份触发也在独占窗口内完成就绪检查与命令提交。ZIP 解压至运行目录后，先移出两份旧目录，再移入两份新目录。每步记录进度，失败反序还原。恢复目录快照将指定操作前的存档复制到 staging，当前进度成为新任务的回滚点。切换成功后重新启动失败记录 succeeded_start_failed，世界不回退。成功状态和超额点过期标记在 SQLite 中记录，再校验并清理过期目录。数据库记录和目录重命名无法组成单个事务，进程异常退出后的处理见[部署说明](deployment.md#备份部署与故障处理)。
 
 ## 配置与日志
 
 utils/config.py 安全加载固定位置 config.yaml，环境变量优先，停用模块跳过业务校验；具体规则见 [配置说明](configuration.md)。运行目录不依赖 cwd；Docker 为 UID 10001 创建可写 /app/runtime。
 
 日志默认控制台，LOG_DIR 非空才写文件，使用 concurrent-log-handler 支持多进程轮转。Flask logger 共用业务日志器，请求 trace 不串用；不配置第三方/root logger，不记录凭据或原始敏感异常。详见 [日志说明](logging.md)。
+
+GTNHControl.iter_stdout(since) 分批读取带时间戳的标准输出。gevent 监听器通过 listener.lock 选主，每秒补读。events.lock 串行化游标、事件处理和手动预留，backup_stream 表持久化等待开始、运行中、待入库三类占用。事件总线将 Server Utilities 的 Suspended world saving 和 Created 分别投递为 backup.started 和 backup.created。每个结束事件仅抵消一次开始，文件进入 ready 后释放占用。控制写入与恢复前主动补读。外部调度不受该锁控制，检查后新启动的外部任务仍可能竞争。

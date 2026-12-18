@@ -125,7 +125,7 @@ def _rcon_response(schema, http=HTTPStatus.OK):
     HTTPStatus.CONFLICT, schema=ApiResponseSchema, headers=TRACE_ID_HEADERS
 )
 def backup_start():
-    """请求手动备份，已有任务时 accepted=false。完成情况请查询备份列表。"""
+    """申请创建快照，完成后自动入库。"""
     if request.args or request.stream.read(1):
         return fail("接口不接受参数或请求体")
     control = current_app.extensions["gtnh_control"]
@@ -133,7 +133,18 @@ def backup_start():
         status = control.status()
         if not status["ready"]:
             raise ControlConflict(status["message"])
-        data = rcon_service.start_backup(current_app.config["GTNH"]["rcon"])
+        monitor = current_app.extensions["gtnh_backup"].monitor
+        if monitor is None:
+            from common.http.api_response import CODE_BACKUP_NOT_CONFIGURED
+
+            return fail(
+                "尚未配置 GTNH 备份目录",
+                code=CODE_BACKUP_NOT_CONFIGURED,
+                http=HTTPStatus.SERVICE_UNAVAILABLE,
+            )
+        data = monitor.submit(
+            lambda: rcon_service.start_backup(current_app.config["GTNH"]["rcon"])
+        )
     message = "已提交备份操作" if data["accepted"] else "正在备份"
     return ok(data, message=message), HTTPStatus.ACCEPTED
 

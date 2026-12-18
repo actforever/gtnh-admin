@@ -180,10 +180,8 @@ class BackupQuerySchema(Schema):
     backup_id = fields.UUID(required=True)
 
 
-class RollbackQuerySchema(Schema):
-    operation_id = fields.UUID(
-        required=True, metadata={"description": "回到该操作之前的存档"}
-    )
+class SnapshotQuerySchema(Schema):
+    snapshot_id = fields.UUID(required=True)
 
 
 class OperationQuerySchema(Schema):
@@ -234,6 +232,19 @@ class BackupSchema(Schema):
     status = fields.String(
         required=True, metadata={"enum": ["pending", "ready", "invalid"]}
     )
+
+
+class SnapshotSchema(BackupSchema):
+    kind = fields.String(required=True, validate=validate.OneOf(["zip", "directory"]))
+
+
+class SnapshotListSchema(Schema):
+    count = fields.Integer(required=True)
+    snapshots = fields.List(fields.Nested(SnapshotSchema), required=True)
+
+
+class SnapshotListResponseSchema(ApiResponseSchema):
+    data = fields.Nested(SnapshotListSchema, required=True)
 
 
 class BackupListSchema(Schema):

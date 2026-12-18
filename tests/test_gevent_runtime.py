@@ -160,6 +160,9 @@ if mode == "success":
     client = application.test_client()
     assert client.get("/docs", headers={"Host": "127.0.0.1:8001"}).status_code == 404
 if mode == "backup":
+    application.extensions["gtnh_backup"].monitor = SimpleNamespace(
+        submit=lambda send: send()
+    )
     application.extensions["gtnh_control"] = SimpleNamespace(
         status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},
         exclusive_maintenance=nullcontext,

@@ -272,31 +272,29 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 
 ## GTNH 备份与恢复
 
-GTNH 2.8.4 通过 ServerUtilities 创建备份。先设置 `gtnh.backup.server_dir` 或 `GTNH_BACKUP_SERVER_DIR`，指向后端可见的游戏根目录。留空时文件接口返回 1201/503，RCON 与控制接口照常工作。所有接口暂未鉴权，请只开放给可信管理员。
+GTNH 2.8.4 通过 ServerUtilities 创建备份。先设置 `gtnh.backup.server_dir` 或 `GTNH_BACKUP_SERVER_DIR`，指向后端可见的游戏根目录。留空时手动创建和文件接口返回 1201/503，RCON 与控制接口照常工作。所有接口暂未鉴权，请只开放给可信管理员。
 
 | 方法与路径 | 用法 |
 | --- | --- |
 | POST /api/v1/gtnh/rcon/backup/start | 独占维护窗口内确认服务 ready 后返回 202。新提交为 accepted=true，已有任务为 false，完成情况查列表 |
 | GET /api/v1/gtnh/backup/list | 同步 backups/，返回 count、backups。按文件修改时间倒序，每项有 id、filename、display_name、description、created_at、size、status |
 | POST /api/v1/gtnh/backup/metadata | JSON 传入 backup_id，以及可选的 display_name、description。仅更新展示元数据，不修改 ZIP 文件名 |
-| POST /api/v1/gtnh/backup/delete?backup_id=UUID | 永久删除指定的 ready ZIP，成功返回 200 |
-| POST /api/v1/gtnh/backup/restore?backup_id=UUID | 服务 stopped 或 started 时恢复 ready 备份，返回 202 和 operation_id |
-| POST /api/v1/gtnh/backup/rollback?operation_id=UUID | 服务 stopped 或 started 时回到指定操作前的存档，同时保存当前进度，返回 202 和新 operation_id |
+| POST /api/v1/gtnh/backup/delete?backup_id=UUID | 永久删除指定的 ready 快照，成功返回 200 |
+| GET /api/v1/gtnh/snapshot/list | 返回 count、snapshots，kind 为 zip 或 directory |
+| POST /api/v1/gtnh/restore?snapshot_id=UUID | 恢复指定快照，返回 202 和 operation_id |
 | GET /api/v1/gtnh/backup/history | data.operations 按提交顺序倒序列出恢复和回滚，含 created_at、action、state、source_operation_id、restart_after 和 can_rollback |
 | GET /api/v1/gtnh/backup/status | 返回最新任务。用 operation_id 查询指定任务及其 restart_after、can_rollback |
 
-filename 始终来自 ServerUtilities，只读且不可修改。display_name 默认为 filename，可用 metadata 接口改名；description 用于说明用途。两者绑定 backup_id，ZIP 内容或身份变化并获得新 UUID 后不会继承旧元数据。删除和恢复只接受列表中的 UUID。等待 pending 变为 ready 后重新取最新 ID。invalid 表示 ZIP 无效或不符合恢复要求。模组自动轮换后，消失的文件会从列表移除。创建备份时请等 ZIP 就绪后再停服。
+ZIP 的 filename 来自 ServerUtilities，只读且不可修改。display_name 默认为 filename，可用 metadata 接口改名；description 用于说明用途。两者绑定 backup_id，ZIP 内容或身份变化并获得新 UUID 后不会继承旧元数据。删除和恢复只接受列表中的 UUID。等待 pending 变为 ready 后重新取最新 ID。invalid 表示 ZIP 无效或不符合恢复要求。模组自动轮换后，消失的文件会从列表移除。创建备份时请等 ZIP 就绪后再停服。
 
-1. 等待备份列表中的目标 ZIP 变为 ready。触发新备份要求 `status.ready=true`。调用 `POST /api/v1/gtnh/control/stop`，轮询控制接口 `status` 直到 `state=stopped`。
-2. 恢复时传入列表中的 backup_id。回滚时从 history 中选取 can_rollback=true 的记录，传入它的 operation_id，可回到那次恢复或回滚**之前**的进度。
-3. 轮询备份 `status?operation_id=...`。成功状态分别为 `succeeded` 和 `rolled_back`。请求前服务停止时，核对后手动启动；请求前服务运行时，任务会重新启动到 started。遇到 `failed` 查看 error，`recovery_required` 须先[人工核对目录](docs/deployment.md#备份部署与故障处理)。
+1. 创建前配置 server_dir。通过 snapshot/list 选择 ready 快照。手动创建受 gtnh.backup.max_concurrent 限制（默认 1），超过上限返回 409。服务端自行触发的任务也计入占用。
+2. 通过 restore 传入 snapshot_id。服务须为 started 或 stopped，在线恢复会自动停服、切换并重启。每次成功切换都以 operation_id 为 ID 保存切换前的目录快照。再次恢复该 ID 即可返回之前的进度。原 backup/restore 和 backup/rollback 已移除。
+3. 轮询 backup/status?operation_id=UUID。成功为 succeeded，失败看 error，recovery_required 须先[人工核对目录](docs/deployment.md#备份部署与故障处理)。恢复期间 control status 返回 restoring，控制写操作返回 409。
 
-restore 和 rollback 也接受 `state=started`。服务启动中、停止中、重启中或正在执行另一个存档操作时返回 409。运行中的服务会先完成备份校验和解压，再停止到 stopped、切换存档，最后重新启动到 started。请求前的终态记录在 `restart_after`。整个过程持有独占维护锁，control 写接口返回 409，control status 返回 restoring 或 rolling_back。
-
-如果存档切换成功但重新启动失败，任务状态为 succeeded_start_failed 或 rolled_back_start_failed。此时世界已经切换，服务保持停止，切换前的世界仍作为可回滚点保留。
+如果存档切换成功但重新启动失败，任务状态为 succeeded_start_failed。此时世界已经切换，服务保持停止，切换前的世界仍作为可回滚点保留。
 
 每个游戏目录默认保留最近 5 个成功操作的回滚点，由 `gtnh.backup.max_rollback_points` 配置。点在保留期内可重复选择。超出上限时清理最旧点的存档目录，历史记录仍可查询。失败任务不占名额。
 
-SQLite 使用 `runtime/gtnh/data.db`，表 `backup` 保存 ZIP 索引，`backup_history` 保存恢复和回滚任务。升级前停止所有旧 worker 并备份运行目录，启动时自动迁移旧表名，详见[部署说明](docs/deployment.md#备份部署与故障处理)。切换范围为 `World/` 和 `visualprospecting/`，两者与 `runtime/gtnh/backup/` 须支持同一挂载内重命名。
+SQLite 使用 `runtime/gtnh/data.db`，表 `snapshot` 保存 ZIP 和目录快照索引，`backup_history` 保存恢复和回滚任务。升级前停止所有旧 worker 并备份运行目录，启动时自动迁移旧表名，详见[部署说明](docs/deployment.md#备份部署与故障处理)。切换范围为 `World/` 和 `visualprospecting/`，两者与 `runtime/gtnh/backup/` 须支持同一挂载内重命名。
 
 业务码 1202/404 表示备份或任务不存在，1203/409 表示状态冲突，1204/503 表示存储不可用。控制器异常沿用 110x 业务码。

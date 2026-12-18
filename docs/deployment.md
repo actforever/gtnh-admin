@@ -119,7 +119,7 @@ POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed �
 
 新任务返回 202、accepted=true、in_progress=true，并使用“正在启动服务”“正在停止服务”或“正在重启服务”。进程运行但就绪检查失败时 start 返回 202、“服务正在启动”、in_progress=true；已停止服务的 start 提交启动任务，已停止服务的 stop 返回“服务已经停止”。Docker 正在停止时不创建任务，返回 202、accepted=false、in_progress=true、“服务正在停止”。各启停请求独立判断，启动、停止和重启受存档维护保护。预检查失败直接返回错误。
 
-status 的 data 包含 state/running/ready/checked_at；启停和重启接口的 data 仅包含 accepted/in_progress/state；info 仅返回 healthy 与 elapsed_ms。state 为 starting、started、stopping、stopped、restarting、restoring、rolling_back、unavailable。进程运行且探测成功时为 started/ready=true；进程运行但连接失败或超时时为 starting/ready=false；已停止为 stopped。存在活跃 restore/rollback 时返回 restoring 或 rolling_back，并拒绝其他生命周期操作。RCON 失败不会丢失生命周期状态，也不向 control 响应暴露 RCON 错误细节。
+status 的 data 包含 state/running/ready/checked_at；启停和重启接口的 data 仅包含 accepted/in_progress/state；info 仅返回 healthy 与 elapsed_ms。state 为 starting、started、stopping、stopped、restarting、restoring、rolling_back、unavailable。进程运行且探测成功时为 started/ready=true；进程运行但连接失败或超时时为 starting/ready=false；已停止为 stopped。存在活跃 restore 时返回 restoring 或 rolling_back，并拒绝其他生命周期操作。RCON 失败不会丢失生命周期状态，也不向 control 响应暴露 RCON 错误细节。
 
 status/info 同步访问 Engine，不创建查询任务、不等启停任务。Engine 查询受 engine.timeout 限制，进程运行时的就绪检查受 gtnh.rcon.timeout 限制。status 的 Engine 网络失败为 1101/502 或 1104/504；info 返回 healthy=false。running=true 只表示进程存在，ready=true 才表示服务端当前可用。
 
@@ -133,7 +133,7 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 
 ## 备份部署与故障处理
 
-升级前停止所有旧 worker，备份 data.db 和 backup/，并确认保留数量。首次启动会在同一事务内将 SQLite 表 `backups` 改为 `backup`、`restore_operations` 改为 `backup_history`，保留已有数据与时间，原先缺少 created_at 字段的历史记录该值为 null。新旧表并存时迁移会回滚并中止启动，请先离线核对数据库。不要混用新旧 worker 或用旧版本直接打开升级后的数据库。旧版已消耗的回滚点仅保留历史，仍具有两个存档目录的成功操作按保留策略接管。调低上限后重启会清理超额点，调高上限无法找回已清理的存档。需要长期保存的点请提前离线归档。
+升级前停止所有旧 worker，备份 data.db 和 backup/，并确认保留数量。首次启动会在同一事务内将 SQLite 表 `backups` 或 `backup` 改为 `snapshot`、`restore_operations` 改为 `backup_history`，保留已有数据与时间，原先缺少 created_at 字段的历史记录该值为 null。新旧表并存时迁移会回滚并中止启动，请先离线核对数据库。不要混用新旧 worker 或用旧版本直接打开升级后的数据库。旧版已消耗的回滚点仅保留历史，仍具有两个存档目录的成功操作按保留策略接管。调低上限后重启会清理超额点，调高上限无法找回已清理的存档。需要长期保存的点请提前离线归档。
 
 **让 redstinger 在同一个挂载内看到游戏目录和恢复工作区。** 例如沿用上面的 `/srv/redstinger/runtime` 到 `/app/runtime` 挂载，宿主机目录可按下表组织。已有部署如需迁移，先停服并保留独立备份。
 
@@ -145,11 +145,11 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 设置 `GTNH_BACKUP_SERVER_DIR=/app/runtime/server`。游戏服务的 volumes 将 `/srv/redstinger/runtime/server` 挂至其实际工作目录，例如 `/server`。游戏只需访问 server 子目录。后端和游戏用户均需能读写新旧存档，检查 UID、共享组和默认 ACL。恢复不会从 ZIP 继承文件属主。后端内将两处分别 bind mount 即便设备号相同也可能报 EXDEV，程序会中止并尝试回退。远程 Engine 连接本身不授予文件访问能力。
 
 - 触发 ServerUtilities 备份要求控制 status 的 ready=true，并在 control 独占维护窗口内提交 RCON 命令。等待列表中的目标 ZIP 变为 ready 后再停服。
-- restore/rollback 接受 state=stopped 或 started。服务的状态必须为终态，starting/stopping/restarting 返回 409。任务记录 restart_after，运行时先完成备份校验和解压，再停止、切换并重新启动。整个任务持有独占维护锁。
-- 切换成功后重新启动失败时，任务进入 succeeded_start_failed 或 rolled_back_start_failed。存档已经切换，服务保持 stopped，操作记录中的 can_rollback 表示恢复前世界是否仍可用。
+- restore 接受 state=stopped 或 started。服务的状态必须为终态，starting/stopping/restarting 返回 409。任务记录 restart_after，运行时先完成备份校验和解压，再停止、切换并重新启动。整个任务持有独占维护锁。
+- 切换成功后重新启动失败时，任务进入 succeeded_start_failed。存档已经切换，服务保持 stopped，操作记录中的 can_rollback 表示恢复前世界是否仍可用。
 - 多个 worker 必须共享同一 runtime 和配置。需验证 SQLite 事务、文件锁和重命名语义。网络共享盘需单独验收。备份期间避免外部脚本替换文件，恢复期间禁用其他启动入口。维护锁只能约束共用它的进程。
 - GTNH 2.8.4 使用 ServerUtilities 2.2.2。核对模组配置的备份路径、额外探矿文件和 `only_backup_claimed_chunks=false`。仅备份认领区块时，ZIP 校验通过也不能保证世界完整。先用非生产 ZIP 检查内部确有 World/level.dat 和 visualprospecting/ 下的文件，其他目录不恢复。
-- 首次验收在隔离服触发备份，等列表返回 ready。分别验证 stopped 和 started 状态下的 restore/rollback：运行态应自动停止、切换并重新启动，control status 全程显示 restoring/rolling_back，外部启停返回 409。恢复后检查两个目录、实际进服和写入权限，再验证撤销及试运行期间的新进度仍保存在 rollback/ 下。对独立副本验证删除和轮换，切勿用唯一备份做删除测试。
+- 首次验收在隔离服触发备份，等列表返回 ready。分别验证 stopped 和 started 状态下的 restore：运行态应自动停止、切换并重新启动，control status 全程显示 restoring，外部启停返回 409。恢复后检查两个目录、实际进服和写入权限，再验证撤销及试运行期间的新进度仍保存在 rollback/ 下。对独立副本验证删除和轮换，切勿用唯一备份做删除测试。
 - 历史中的 operation_id 对应该操作开始前的进度。回滚把所选快照复制到 staging 后再切换，请预留一份完整存档的临时空间并核验复制后游戏用户的读写权限。每次成功及重启加载较小的保留上限时会淘汰超额快照。清理异常会记录日志，需离线核对残留目录。
 - `start-*.pending` 表示某次启动未确认。先停止相关 worker，核实控制端没有待完成的启动请求、服务确已停止且无其他写入者，再人工移走对应标记。不要仅凭一次 stopped 判断未确认请求已结束。
 - preparing 或 extracting 中断后，下一次持独占锁核对时任务标记 failed。切换中断或自动回退未完成时为 `recovery_required`，禁止启动、重启和再次切换。停止所有 worker，保留 data.db 及其日志文件、游戏目录和整个 backup/ 的副本，再离线核对 `backup_history` 表中该任务的 id、source_id、step。前两步依次移出 World 与 visualprospecting 至 rollback/<任务 ID>，后两步从 staging/<任务 ID>（旧版撤销中断时也检查 rollback/<source_id>） 移入同名目录。进程可能在重命名和记账之间退出，以实际内容为准。先把新数据另存，成对还原原存档并验证一致性。确认安全后仅将该任务的 state 更新为 failed、step 归零并记录处理原因，再重启所有 worker。无法确认时保持停服，勿直接删除数据库或覆盖目录。
@@ -164,3 +164,7 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 6. 重建 redstinger 并复用 runtime，确认自动生成的名称不变；添加显式配置后应优先使用配置的容器。
 
 本地使用真实 SDK 与模拟 Engine/回环服务验证失败、并发和响应契约。停止过程中的 404、短暂 stopping 状态与其他冲突由本地集成测试覆盖。真实 RCON、完整游戏就绪、世界保存、镜像构建和证书握手仍需用户在 Linux/NAS 的隔离服务器上验收。
+
+### 快照事件排查
+
+配置 server_dir 后需允许 Engine 读取带时间戳的 stdout，保留 Server Utilities 的 INFO 输出。升级前确认没有进行中的备份。若日志丢失、结果未知或 ZIP 无效，系统会保留占用以防误停服。检查 backup_stream 表中当前 server_dir 的 waiting、running、files 和实际日志、ZIP。先停止所有后端 worker，备份数据库，独立确认游戏没有备份写入、核验和保存相关文件后，才可离线将对应行 waiting、running 置零、files 置为 []，保留 cursor，再启动并核对快照列表。不要在仍有任务时清空状态。模组自行触发的任务无法由 HTTP 限流。

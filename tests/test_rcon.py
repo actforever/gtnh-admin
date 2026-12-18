@@ -75,6 +75,7 @@ def fake_rcon(monkeypatch):
 @pytest.fixture
 def configured_client(app, settings):
     app.config["GTNH"]["rcon"] = settings
+    app.extensions["gtnh_backup"].monitor = SimpleNamespace(submit=lambda send: send())
     app.extensions["gtnh_control"] = SimpleNamespace(
         status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},
         exclusive_maintenance=nullcontext,

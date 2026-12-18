@@ -102,6 +102,18 @@ def create_app() -> Flask:
             runtime / "gtnh",
             config["gtnh"]["backup"]["max_rollback_points"],
         )
+        from gevent import monkey, spawn
+
+        from gtnh_admin.service.backup_events import BackupMonitor
+
+        backup = app.extensions["gtnh_backup"]
+        if backup.server:
+            backup.monitor = BackupMonitor(
+                backup, config["gtnh"]["backup"]["max_concurrent"]
+            )
+            backup.control.backup_guard = backup.monitor.guard
+            if monkey.is_module_patched("socket"):
+                spawn(backup.monitor.watch)
         api.register_blueprint(control_bp, url_prefix="/api/v1")
         api.register_blueprint(backup_bp, url_prefix="/api/v1")
         api.register_blueprint(rcon_bp, url_prefix="/api/v1/gtnh")

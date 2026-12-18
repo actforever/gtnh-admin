@@ -18,7 +18,8 @@ from gtnh_admin.schemas import (
     BackupStatusResponseSchema,
     OperationQuerySchema,
     RestoreResponseSchema,
-    RollbackQuerySchema,
+    SnapshotListResponseSchema,
+    SnapshotQuerySchema,
 )
 from gtnh_admin.service import backup_service as service
 from gtnh_admin.service.control_service import ControlError
@@ -53,6 +54,7 @@ def reject_extra_input():
         return response.fail("不接受请求体或重复参数")
     if request.args and request.endpoint in (
         "gtnh_backup.list_backups",
+        "gtnh_backup.list_snapshots",
         "gtnh_backup.history",
         "gtnh_backup.update_metadata",
     ):
@@ -61,7 +63,7 @@ def reject_extra_input():
 
 @bp.after_app_request
 def disable_cache(result):
-    if request.path.startswith("/api/v1/gtnh/backup/"):
+    if request.blueprint == bp.name:
         result.cache_control.no_store = True
     return result
 
@@ -107,23 +109,20 @@ def update_metadata(arguments):
     return response.ok(_backup().update_metadata(backup_id, arguments))
 
 
-@bp.route("/gtnh/backup/restore", methods=["POST"], parameters=TRACE_PARAMETERS)
-@bp.arguments(BackupQuerySchema, location="query", unknown=RAISE)
+@bp.route("/gtnh/snapshot/list", methods=["GET"], parameters=TRACE_PARAMETERS)
+@_response(SnapshotListResponseSchema)
+def list_snapshots():
+    """查询所有快照，包括恢复前自动保留的存档。"""
+    return response.ok(_backup().list_snapshots())
+
+
+@bp.route("/gtnh/restore", methods=["POST"], parameters=TRACE_PARAMETERS)
+@bp.arguments(SnapshotQuerySchema, location="query", unknown=RAISE)
 @_response(RestoreResponseSchema, HTTPStatus.ACCEPTED)
 def restore(arguments):
-    """服务终态下恢复备份，保留请求前的运行或停止状态。"""
-    result = _backup().restore(str(arguments["backup_id"]))
+    """恢复指定快照，保留当前存档为新快照。"""
+    result = _backup().restore(str(arguments["snapshot_id"]))
     return response.ok(result, message="已提交恢复操作"), HTTPStatus.ACCEPTED
-
-
-@bp.route("/gtnh/backup/rollback", methods=["POST"], parameters=TRACE_PARAMETERS)
-@bp.arguments(RollbackQuerySchema, location="query", unknown=RAISE)
-@_response(RestoreResponseSchema, HTTPStatus.ACCEPTED)
-def rollback(arguments):
-    """服务终态下回到指定操作之前的存档，同时保留回滚前进度。"""
-    return response.ok(
-        _backup().rollback(str(arguments["operation_id"])), message="已提交回滚操作"
-    ), HTTPStatus.ACCEPTED
 
 
 @bp.route("/gtnh/backup/history", methods=["GET"], parameters=TRACE_PARAMETERS)

@@ -311,6 +311,9 @@ def _server_dir(value):
 
 
 class _BackupSchema(Schema):
+    max_concurrent = fields.Integer(
+        strict=True, load_default=1, validate=validate.Range(min=1)
+    )
     server_dir = fields.String(load_default="", validate=_server_dir)
     max_rollback_points = fields.Integer(
         load_default=5, strict=True, validate=validate.Range(min=1)
@@ -469,9 +472,9 @@ def load_config():
             backup = _mapping(data["gtnh"], "backup", "gtnh.backup")
             _override(
                 backup,
-                ("server_dir", "max_rollback_points"),
+                ("server_dir", "max_rollback_points", "max_concurrent"),
                 "GTNH_BACKUP",
-                integers=("max_rollback_points",),
+                integers=("max_rollback_points", "max_concurrent"),
             )
             data["gtnh"]["control"] = _load_control(data["gtnh"].get("control", {}))
         return _ConfigSchema(exclude=tuple(disabled)).load(data) | disabled
