@@ -13,6 +13,7 @@ from gtnh_admin.api.rcon_api import handle_rcon_error
 from gtnh_admin.schemas import (
     OperationQuerySchema,
     RestoreResponseSchema,
+    SnapshotDeleteSchema,
     SnapshotListResponseSchema,
     SnapshotMetadataUpdateSchema,
     SnapshotQuerySchema,
@@ -51,7 +52,11 @@ def handle_snapshot_error(ex):
 def reject_extra_input():
     if request.endpoint != "gtnh_snapshot.update_metadata" and request.stream.read(1):
         return response.fail("不接受请求体或重复参数")
-    if any(len(v) != 1 for _, v in request.args.lists()):
+    if any(
+        len(v) != 1
+        and not (request.endpoint == "gtnh_snapshot.delete" and k == "snapshot_id")
+        for k, v in request.args.lists()
+    ):
         return response.fail("不接受请求体或重复参数")
     if request.args and request.endpoint in (
         "gtnh_snapshot.create",
@@ -104,12 +109,17 @@ def create():
 
 
 @bp.route("/gtnh/snapshot/delete", methods=["POST"], parameters=TRACE_PARAMETERS)
-@bp.arguments(SnapshotQuerySchema, location="query", unknown=RAISE)
+@bp.arguments(SnapshotDeleteSchema, location="query", unknown=RAISE)
 @_response(ApiResponseSchema)
 def delete(arguments):
-    """永久删除指定的已就绪快照。"""
-    _snapshot().delete(str(arguments["snapshot_id"]))
-    return response.ok(message="已删除快照")
+    """永久删除一个或多个已就绪快照。"""
+    ids = [str(uid) for uid in arguments["snapshot_id"]]
+    if len(set(ids)) != len(ids):
+        return response.fail("快照 ID 重复")
+    _snapshot().delete(ids)
+    return response.ok(
+        message="已删除快照" if len(ids) == 1 else f"已删除 {len(ids)} 个快照"
+    )
 
 
 @bp.route("/gtnh/snapshot/metadata", methods=["POST"], parameters=TRACE_PARAMETERS)

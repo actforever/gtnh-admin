@@ -284,9 +284,11 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 | POST /api/v1/gtnh/snapshot/create | 无参数。服务就绪后请求 Server Utilities 创建 ZIP，202 表示已受理，accepted 标明是否新提交 |
 | GET /api/v1/gtnh/snapshot/list | 统一返回 count、snapshots，按时间倒序排列。kind 为 zip 或 directory，status 为 pending、ready 或 invalid |
 | POST /api/v1/gtnh/snapshot/metadata | JSON 传入 snapshot_id 和至少一个 display_name、description。仅更新展示信息 |
-| POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID | 永久删除指定的可用快照 |
+| POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID | 永久删除一个或多个快照，批量时重复传入 snapshot_id |
 | POST /api/v1/gtnh/snapshot/restore?snapshot_id=UUID | 恢复指定快照，202 返回 operation_id |
 | GET /api/v1/gtnh/snapshot/status | 查询最近一次恢复状态，可用 operation_id 指定单个任务 |
+
+批量删除示例为 `POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID1&snapshot_id=UUID2`。传入不同的完整 UUID。整批预检失败时不删除任何快照。执行阶段按参数顺序逐个删除，出错即停止，已删除的快照无法撤销。遇到报错或超时请重新查询列表。
 
 1. 创建后等待列表中出现 ready 快照。默认同时允许 1 个创建任务，可用 gtnh.snapshot.max_concurrent 调整。已观测到的外部任务也计入占用，超限返回 409。
 2. 恢复时传入列表中的完整 id。服务须为 started 或 stopped。在线恢复会自动停服、切换并重启。恢复期间 control status 返回 restoring，控制写操作返回 409。

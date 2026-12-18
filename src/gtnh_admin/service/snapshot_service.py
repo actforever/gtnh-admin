@@ -27,6 +27,7 @@ from gtnh_admin.service.snapshot_files import (
     snapshot_file,
 )
 from gtnh_admin.service.snapshot_points import (
+    check_tree,
     copy_snapshot,
     delete_snapshot,
     snapshot_key,
@@ -200,7 +201,7 @@ class GTNHSnapshotService:
                 ).fetchone()
         return self._snapshot_item(row)
 
-    def delete(self, snapshot_id):
+    def delete(self, snapshot_ids):
         self._configured()
         with (
             _storage(),
@@ -210,10 +211,25 @@ class GTNHSnapshotService:
             if self.monitor:
                 self.monitor.guard()
             with self._index_lock():
-                self._delete_locked(snapshot_id)
-        log.info("已删除快照 %s", snapshot_id)
+                if len(snapshot_ids) > 1:
+                    for uid in snapshot_ids:
+                        path, key = self._delete_target(uid)
+                        if key:
+                            _file_io(check_tree, path, key)
+                for completed, uid in enumerate(snapshot_ids):
+                    try:
+                        with _storage():
+                            self._delete_locked(uid)
+                    except SnapshotError as ex:
+                        if len(snapshot_ids) == 1:
+                            raise
+                        raise type(ex)(
+                            f"已完成 {completed}/{len(snapshot_ids)} 个快照删除，"
+                            f"第 {completed + 1} 个执行失败：{ex}。请刷新列表核对"
+                        ) from ex
+                    log.info("已删除快照 %s", uid)
 
-    def _delete_locked(self, snapshot_id):
+    def _delete_target(self, snapshot_id):
         with model.database(self.workspace) as db:
             point = db.execute(
                 """SELECT h.* FROM snapshot_restore h JOIN snapshot s ON s.id=h.id
@@ -226,12 +242,18 @@ class GTNHSnapshotService:
             path = snapshot_path(self.root, snapshot_id)
             if self.server.resolve().is_relative_to(path.resolve()):
                 raise SnapshotConflict("游戏目录位于快照内")
-            _file_io(delete_snapshot, path, point["snapshot_key"])
+            return path, point["snapshot_key"]
+        path, _ = snapshot_file(self.workspace, self.server, snapshot_id)
+        return path, None
+
+    def _delete_locked(self, snapshot_id):
+        path, key = self._delete_target(snapshot_id)
+        if key:
+            _file_io(delete_snapshot, path, key)
         else:
-            path, _ = snapshot_file(self.workspace, self.server, snapshot_id)
             path.unlink()
         with model.database(self.workspace) as db:
-            if point:
+            if key:
                 db.execute(
                     "UPDATE snapshot_restore SET expired=1, snapshot_key=NULL "
                     "WHERE id=?",

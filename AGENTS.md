@@ -84,6 +84,8 @@ Co-authored-by: Codex <codex@openai.com>
 
 ## GTNH 快照
 
+- 仅 POST /api/v1/gtnh/snapshot/delete 接受多个 snapshot_id 查询参数。拒绝重复 UUID，在共享维护锁和索引锁内预检所有目标，逐项复核并删除。执行失败时停止并提示已完成数量，不自动重试。
+
 - POST /api/v1/gtnh/snapshot/create 随 gtnh.enabled 注册，无参数。在 control 独占维护窗口内确认 status.ready 后固定执行 ServerUtilities 的 backup start；202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
 - /api/v1/gtnh/snapshot 下统一提供 GET list、status 和 POST create、metadata、delete、restore。写操作使用 snapshot_id，恢复仅通过 POST restore?snapshot_id=UUID。每次成功切换将原进度保存为以 operation_id 标识的目录快照。status 只返回单次恢复状态，不提供历史列表和操作回滚。gtnh.snapshot.server_dir 须为绝对路径。
 - GTNHControl.iter_stdout(since, follow=True) 持续读取标准输出。stdout.py 的 StdoutListener 通过 listener.lock 选主，在 gevent greenlet 内监听。EventBus 同步发布到 LifecycleHandler 和 SnapshotHandler。stdout_cursor 记录续读位置，snapshot_stream 按 server_dir 存储快照事件去重位置和占用。手动提交前预留名额，定时任务也计入 gtnh.snapshot.max_concurrent（默认 1），Created 对应文件 ready 后释放。冲突操作须先补读并检查。

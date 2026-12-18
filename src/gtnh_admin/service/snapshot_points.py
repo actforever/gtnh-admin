@@ -33,7 +33,7 @@ def snapshot_key(path):
     return "/".join(parts)
 
 
-def _check_tree(path, expected):
+def check_tree(path, expected):
     if snapshot_key(path) != expected:
         raise SnapshotConflict("目录快照目录已变化")
     # 同一设备的 bind mount 无法通过 st_dev 或 ismount 可靠识别。
@@ -64,11 +64,11 @@ def _check_tree(path, expected):
 
 
 def delete_snapshot(path, expected):
-    _check_tree(path, expected)
+    check_tree(path, expected)
     shutil.rmtree(path)
 
 
 def copy_snapshot(path, expected, staging):
-    _check_tree(path, expected)
+    check_tree(path, expected)
     for name in ROOTS:
         shutil.copytree(path / name, staging / name)

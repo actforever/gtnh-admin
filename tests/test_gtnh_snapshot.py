@@ -135,6 +135,46 @@ def test_configuration_defaults_overrides_and_switch(
     assert "/api/v1/gtnh/snapshot/create" not in spec
 
 
+def test_batch_delete_mixed_snapshots(site):
+    op = finish(site)["operation_id"]
+    response = submit(site, "delete", snapshot_id=[site.id, op])
+    assert response.status_code == 200 and "2 个快照" in response.json["message"]
+    assert not site.path.exists() and not directory_ids(site)
+    check_world(site.server, b"new")
+
+
+def test_batch_delete_preflight(site):
+    for other, status in (
+        ("bad", 422),
+        (site.id.replace("-", ""), 400),
+        (str(uuid4()), 404),
+    ):
+        assert (
+            submit(site, "delete", snapshot_id=[site.id, other]).status_code == status
+        )
+        assert site.path.exists()
+    op = finish(site)["operation_id"]
+    assert submit(site, "restore", snapshot_id=[site.id, op]).status_code == 400
+    (site.service.root / "directories" / op / "extra").touch()
+    assert submit(site, "delete", snapshot_id=[site.id, op]).status_code == 404
+    assert site.path.exists()
+
+
+def test_batch_delete_io_failure_stops_at_failed_item(site, monkeypatch):
+    first = finish(site)["operation_id"]
+    last = finish(site)["operation_id"]
+
+    def denied(*args):
+        raise PermissionError("private")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", denied)
+        response = submit(site, "delete", snapshot_id=[first, site.id, last])
+    assert response.status_code == 503 and "1/3" in response.json["message"]
+    assert "private" not in response.text
+    assert site.path.exists() and directory_ids(site) == {last}
+
+
 def test_list_and_delete_with_persistent_ids(site):
     assert (site.workspace / "data.db").is_file()
     assert not (site.server / ".redstinger").exists()

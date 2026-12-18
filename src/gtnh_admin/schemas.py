@@ -178,6 +178,15 @@ class SnapshotQuerySchema(Schema):
     snapshot_id = fields.UUID(required=True)
 
 
+class SnapshotDeleteSchema(Schema):
+    snapshot_id = fields.List(
+        fields.UUID(),
+        required=True,
+        validate=validate.Length(min=1),
+        metadata={"description": "每个快照传一个 snapshot_id，不能重复指定同一快照"},
+    )
+
+
 class OperationQuerySchema(Schema):
     operation_id = fields.UUID(metadata={"description": "省略时返回最近一次任务"})
 
