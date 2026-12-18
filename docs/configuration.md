@@ -77,8 +77,9 @@ container 的环境变量统一使用前缀 GTNH_CONTROL_DRIVER_CONFIG_CONTAINER
 | --- | --- | --- |
 | image | IMAGE | 必填，已经存在于配置 Engine 的镜像，不拉取镜像 |
 | container_name | CONTAINER_NAME | 可省略、null 或空；配置优先，否则复用或生成持久名称 |
-| entrypoint | ENTRYPOINT | 字符串、字符串数组或 null，null 继承镜像 |
-| command | COMMAND | 字符串、字符串数组或 null，不隐式启动 shell |
+| jvm.xms | JVM_XMS | 默认 12G，Java 初始堆大小 |
+| jvm.xmx | JVM_XMX | 默认 12G，Java 最大堆大小 |
+| proxychains | PROXYCHAINS | 布尔值或字符串，默认 false。true 使用 proxychains4，字符串指定代理程序 |
 | network_mode | NETWORK_MODE | bridge（默认）、host、none |
 | ports | PORTS | 字符串数组，支持 HOST:CONTAINER 或 IPv4:HOST:CONTAINER[/tcp|udp] |
 | volumes | VOLUMES | 字符串数组，支持 SOURCE:/TARGET[:ro|rw] |
@@ -86,31 +87,25 @@ container 的环境变量统一使用前缀 GTNH_CONTROL_DRIVER_CONFIG_CONTAINER
 | working_dir | WORKING_DIR | 容器内绝对 POSIX 路径，如 /server；省略或 null 继承镜像 |
 | user | USER | 用户名、UID 或 user:group，如 "1000:1000"；YAML 也支持非负整数 UID |
 | hostname | HOSTNAME | 容器主机名 |
-| init | INIT | 是否使用转发信号和回收子进程的 init |
-| tty | TTY | 是否分配伪终端 |
-| stdin_open | STDIN_OPEN | 是否保持标准输入打开 |
-| read_only | READ_ONLY | 是否将根文件系统设为只读，挂载目录权限独立配置 |
 | mem_limit | MEM_LIMIT | 内存上限，字节整数或容量字符串，如 8g；0 不设上限 |
 | mem_reservation | MEM_RESERVATION | 内存软限制，如 4g；不能超过非零 mem_limit |
 | shm_size | SHM_SIZE | /dev/shm 容量，如 64m |
 | cpus | CPUS | CPU 配额，如 2.5；0 不限制，最多九位小数 |
-| pids_limit | PIDS_LIMIT | 进程数上限，-1 不限制，0 使用 Engine 默认值 |
 | dns | DNS | DNS 服务器 IPv4/IPv6 字符串数组 |
 | extra_hosts | EXTRA_HOSTS | 主机名到 IPv4/IPv6 或 host-gateway 的字符串映射 |
-| labels | LABELS | 自定义字符串标签映射，标签名不能为空 |
 | restart | RESTART | "no"、always、unless-stopped、on-failure 或 on-failure:3 |
 
 container_name 的非空配置优先（环境变量 > YAML）；否则读取 runtime/gtnh/container_name，不存在才生成 redstinger-gtnh-<UUID> 并在 container_name.lock 内原子持久化；该锁仅用于首次名称生成。空环境变量可覆盖 YAML 名称以启用自动命名。配置名称不会覆盖已有的备用名称文件；配置指定的同名容器可直接管理，不检查 owner 标签。
 
-其余可选字段省略或设为 null 时不覆盖镜像/Engine 默认值；列表和映射也可使用 [] / {}。YAML 中 init/tty/stdin_open/read_only 只接受布尔值，环境变量只接受大小写不敏感的 true/false。restart 的 "no" 在 YAML 中须加引号，避免被解析为布尔值。
+其余可选字段省略或设为 null 时不覆盖镜像/Engine 默认值；列表和映射也可使用 [] / {}。restart 的 "no" 在 YAML 中须加引号，避免被解析为布尔值。
 
 容量单位接受 b、k/kb、m/mb、g/gb，大小写不敏感，以 1024 换算，支持如 1.5g；无单位整数按字节处理，最终必须为非负整数字节数。资源限制影响容器内进程，JVM 堆和原生内存总量应留在 mem_limit 范围内。
 
-字段保持 Compose 命名：cpus 转为 Docker 的 NanoCpus，restart 转为 RestartPolicy，working_dir 等字段透传给 [Docker SDK 容器创建接口](https://docker-py.readthedocs.io/en/stable/containers.html)。自定义 labels 原样传给 Docker，不附加 owner 标签。
+字段保持 Compose 命名：cpus 转为 Docker 的 NanoCpus，restart 转为 RestartPolicy，working_dir 等字段透传给 [Docker SDK 容器创建接口](https://docker-py.readthedocs.io/en/stable/containers.html)。
 
 这是受限的 Compose 风格配置，**不是完整 Compose 文件**。未知键直接报错，不支持任意 Docker flags、privileged、auto_remove、端口范围、匿名卷、相对源路径或变量插值。host/none 网络不能同时配置 ports；host 网络应设置 ports: []。volumes 的源为 Engine 主机的绝对 POSIX 路径或具名卷，不是 redstinger 容器内的路径；目标必须为唯一的绝对路径。世界、配置和需要保留的文件必须正确挂载，以免外部更换容器时丢失数据。
 
-环境变量中的 ENTRYPOINT、COMMAND、PORTS、VOLUMES、ENVIRONMENT、DNS、EXTRA_HOSTS、LABELS 使用 JSON；布尔值用 true/false，其他字段使用普通字符串或数值文本。例如：
+环境变量中的 PORTS、VOLUMES、ENVIRONMENT、DNS、EXTRA_HOSTS 使用 JSON；布尔值用 true/false，其他字段使用普通字符串或数值文本。例如：
 
 ~~~sh
 export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_WORKING_DIR=/server
@@ -120,12 +115,19 @@ export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_CPUS=2.5
 export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_RESTART=unless-stopped
 export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_NETWORK_MODE=host
 export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PORTS='[]'
-export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_COMMAND='["java","-jar","server.jar"]'
 export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_VOLUMES='["/srv/gtnh:/server:rw"]'
 export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_ENVIRONMENT='{"EULA":"true"}'
 ~~~
 
-command/entrypoint 为 null 时继承默认行为；提供 entrypoint 而 command 为 null 时清空镜像 CMD，遵循 Compose 语义。复杂参数建议使用数组。
+DockerGTNHControl 在创建容器时覆盖镜像的 ENTRYPOINT 和 CMD，使用以下命令直接启动 Java。工作目录必须含有两个命令中引用的文件。
+
+```sh
+java -Xms12G -Xmx12G -Dfml.readTimeout=180 @java9args.txt -jar lwjgl3ify-forgePatches.jar nogui
+```
+
+堆大小为正整数加 K、M 或 G，单位忽略大小写。xms 不能大于 xmx。请根据可用内存调整两项，并为 JVM 堆外内存留出空间。环境变量分别为 GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_JVM_XMS、GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_JVM_XMX 和 GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PROXYCHAINS。代理环境变量中的 true 和 false 忽略大小写，其他值作为程序名或绝对路径保留原始大小写。
+
+YAML 中请使用未加引号的布尔值。设置 `proxychains: true` 时，控制器在 java 前添加 `proxychains4 -f /etc/proxychains.conf`。设置 `proxychains: proxychains` 或 `proxychains: /usr/local/bin/proxychains4` 可替换可执行文件。只接受单个文件名或容器内绝对路径，不支持相对路径、空格、额外参数或 shell 表达式。镜像原有的初始化脚本不会执行，所需文件和环境应提前准备好。
 
 restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)，不是 redstinger 对失败 API 操作的自动重试；POST stop 保留容器。处于 restarting 的容器也会先停止；stop 不覆盖容器 StopTimeout 或 Engine 默认宽限期，等待到期由 Engine 终止进程。stop 成功后不追加状态确认查询。退出码和 OOM 记录不阻止再次启动。
 
@@ -142,6 +144,7 @@ restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/
 - engine_url、cert_dir 移到 driver.config.engine.url/cert_dir。
 - container_name 移到 driver.config.container.container_name，并配置 image 和持久化挂载。
 - 旧 GTNH_CONTROL_ENGINE_URL/CONTAINER_NAME/CERT_DIR/DRIVER 环境变量不再读取。
+- 升级时从 container 中删除 entrypoint、command、labels、pids_limit、tty、stdin_open、read_only 和 init，即使值为 null 或空映射也要删除。启用 GTNH 时这些旧键会触发未知字段错误。对应环境变量不再读取。
 - 直接使用配置的 container_name 管理同名容器，不再校验归属标签；旧 operation.lock、owner、owner.lock、operation.json 不再读取，残留无需清理。升级后重启所有 worker。
 
 ## 运行目录与日志

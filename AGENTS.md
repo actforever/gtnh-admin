@@ -100,8 +100,9 @@ Co-authored-by: Codex <codex@openai.com>
 - 路径 /api/v1/gtnh/control/*：GET status/info，POST start/stop/restart/validate/cleanup；不接受外部参数，不提供任意目标接口。
 - driver 为对象，type=docker，config.engine/container 声明引擎与受限 Compose 风格参数。只使用 Engine 已有镜像，不拉取；未知配置项拒绝。
 - container_name 可省略、null 或空字符串。有效配置值优先；未配置时读取 runtime/gtnh/container_name，不存在才生成 redstinger-gtnh-<UUID>，在独立 container_name.lock 内原子持久化；已有名称直接读取，名称锁不用于启停。配置值不覆盖已有备用名称文件；生成文件损坏时拒绝重新生成，显式配置可覆盖。
-- 容器仅通过准确名称选择，后续写操作固定 ID；允许管理已有同名容器，不校验 owner 标签，不创建或读取 operation.lock/owner/owner.lock/operation.json，不继承历史 unconfirmed_stop。自定义 labels 原样传入。
+- 容器仅通过准确名称选择，后续写操作固定 ID；允许管理已有同名容器，不校验 owner 标签，不创建或读取 operation.lock/owner/owner.lock/operation.json，不继承历史 unconfirmed_stop。不支持配置 labels、pids_limit、tty、stdin_open、read_only 或 init。
 - 常用容器参数同时覆盖 YAML/环境变量校验和 SDK 映射；cpus 转 nano_cpus，restart 转 restart_policy，可选 null 不传给 Engine。配置加载器不得导入 Docker，保持停用模块依赖隔离。
+- DockerGTNHControl 固定生成容器入口和命令，以 Java 启动 GTNH，使用整合包 @java9args.txt，container.jvm.xms/xmx 默认 12G。不接受 entrypoint 或 command 配置。container.proxychains 为 bool | str，默认 false，true 使用 proxychains4，字符串指定单个可执行文件名或容器内绝对路径。启用时在 java 前添加代理程序和 -f /etc/proxychains.conf，镜像和代理配置由部署方提供。
 - DockerGTNHControl 构造时显式传入 engine_timeout、control_timeout；应用工厂分别从 engine.timeout、gtnh.control.timeout 读取。查询与后台任务使用各自的 timeout，不使用 write 布尔开关选择超时。
 - DockerGTNHControl 的 start/stop/restart 各自包含预检查、后台任务和返回逻辑，不通过 action 字符串统一分派；只复用连接、镜像校验、底层命令和错误处理。
 - GTNHControl.validate 是抽象方法，由各驱动负责检查并按需准备资源，不启动服务。DockerGTNHControl.validate 按准确名称检查容器，缺失时使用本地镜像创建，创建受共享维护锁和 engine.timeout 限制。start 和 restart 自动调用 validate。status 和 stop 在容器缺失时返回 stopped，不创建资源。已有容器沿用原配置，普通重启不会应用新的镜像、环境变量、端口或挂载。 存档任务期间 status 仅读取实况，info 和 maintenance_service_state 不创建容器。应用初始化不访问 Engine。

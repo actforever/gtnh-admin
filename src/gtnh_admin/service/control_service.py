@@ -629,29 +629,37 @@ class DockerGTNHControl(GTNHControl):
 
     def _create_options(self):
         options = self.driver_config["container"]
+        jvm = options["jvm"]
+        entrypoint = ["java"]
+        proxy = options["proxychains"]
+        if proxy:
+            binary = "proxychains4" if proxy is True else proxy
+            entrypoint = [binary, "-f", "/etc/proxychains.conf", "java"]
         result = {
             "name": self.container_name,
-            "command": options["command"],
-            "entrypoint": options["entrypoint"],
+            "entrypoint": entrypoint,
+            "command": [
+                f"-Xms{jvm['xms']}",
+                f"-Xmx{jvm['xmx']}",
+                "-Dfml.readTimeout=180",
+                "@java9args.txt",
+                "-jar",
+                "lwjgl3ify-forgePatches.jar",
+                "nogui",
+            ],
             "network_mode": options["network_mode"],
             "ports": port_bindings(options["ports"]),
             "volumes": options["volumes"],
             "environment": options["environment"],
-            "labels": options.get("labels") or {},
             "auto_remove": False,
         }
         for key in (
             "working_dir",
             "user",
             "hostname",
-            "init",
-            "tty",
-            "stdin_open",
-            "read_only",
             "mem_limit",
             "mem_reservation",
             "shm_size",
-            "pids_limit",
             "dns",
             "extra_hosts",
         ):
@@ -665,7 +673,4 @@ class DockerGTNHControl(GTNHControl):
                 "Name": name,
                 "MaximumRetryCount": int(retries or 0),
             }
-        # Compose 指定 entrypoint 后不再沿用镜像 CMD。
-        if options["entrypoint"] is not None and options["command"] is None:
-            result["command"] = []
         return result

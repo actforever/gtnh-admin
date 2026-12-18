@@ -46,14 +46,17 @@ gtnh:
           # GTNH_CONTROL_DRIVER_CONFIG_ENGINE_TIMEOUT：同步检查、按需创建或清理容器的总秒数。
           timeout: 5
         container:
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_IMAGE：Engine 中已准备好的镜像。
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_IMAGE：镜像须提供 java，创建容器时控制器覆盖镜像入口和命令。
           image: gtnh:local
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_CONTAINER_NAME：容器名，留空自动生成并持久化。
           container_name: redstinger-gtnh
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_ENTRYPOINT：入口命令，null 继承镜像。
-          entrypoint: null
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_COMMAND：启动参数，null 使用默认值。
-          command: null
+          # 默认 Java 启动命令的堆内存，GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_JVM_XMS / XMX。
+          jvm:
+            xms: 12G
+            xmx: 12G
+          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PROXYCHAINS：false 关闭，true 使用 proxychains4。
+          # 也可填 proxychains 或 /usr/local/bin/proxychains4，配置文件固定为 /etc/proxychains.conf。
+          proxychains: false
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_NETWORK_MODE：bridge、host 或 none。
           network_mode: bridge
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PORTS：端口映射，host 网络须留空。
@@ -69,14 +72,6 @@ gtnh:
           user: null
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_HOSTNAME：容器主机名。
           hostname: null
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_INIT：启用转发信号和回收子进程的 init。
-          init: null
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_TTY：分配伪终端。
-          tty: null
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_STDIN_OPEN：保持标准输入打开。
-          stdin_open: null
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_READ_ONLY：将容器根文件系统设为只读。
-          read_only: null
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_MEM_LIMIT：内存上限，如 8g。
           mem_limit: null
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_MEM_RESERVATION：内存软限制，如 4g。
@@ -85,14 +80,10 @@ gtnh:
           shm_size: null
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_CPUS：CPU 配额，如 2.5，0 不限制。
           cpus: null
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PIDS_LIMIT：进程数上限，-1 不限制。
-          pids_limit: null
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_DNS：DNS 服务器 IP 列表。
           dns: []
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_EXTRA_HOSTS：主机名到 IP 或 host-gateway 的映射。
           extra_hosts: {}
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_LABELS：自定义容器标签。
-          labels: {}
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_RESTART：容器自动重启策略，如 unless-stopped。
           restart: "no"
 

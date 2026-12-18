@@ -18,8 +18,9 @@ uv run ruff format --check .
 - 并发：隔离 Python 子进程先 gevent patch，再启动回环 HTTP/RCON 假服务，覆盖 gevent WSGIServer 与 Werkzeug threaded 服务。验证慢请求期间健康响应、总时限不被分段数据重置、写入后超时未知、trace 不串用，不污染 pytest 主进程。
 - 独立文档地址覆盖配置继承、环境变量、Gunicorn 双监听、同端口不同主机、回环 HTTP 文档读取、业务隔离和 Host 头伪造。
 - cleanup 覆盖按固定 ID 非强制删除、保留卷、重复调用、后续启动重建、名称不符、非停止状态、维护互斥、未确认启动与删除失败。
+- 模拟 Engine 创建请求验证 GTNH 默认 Java 参数、JVM 堆大小覆盖、proxychains 布尔开关、文件名和容器内绝对路径，以及对相对路径和夹带参数的拒绝行为。真实代理连通性在部署环境验收。
 - Docker 控制使用 Flask 和真实 SDK，仅模拟 HTTP 传输。检查 status 和 stop 在资源缺失时不创建、validate 重复调用只创建一次且不启动、准确名称、启动和重启按需创建、创建冲突复查、既有实例免镜像查询、启停及存档维护前后 ID 不变、常规启停无删除和拉取请求。验证 stop 不传 t，支持 restarting，非零退出码或 OOM 不阻止复用。覆盖不安全信号、AutoRemove、不支持状态、镜像缺失、创建失败和停止超时。
-- 容器参数：使用 YAML 加载并检查 SDK 实际创建请求的 WorkingDir/User/Hostname、布尔选项、资源限制、DNS/ExtraHosts、标签与 RestartPolicy；验证所有新增字段的环境覆盖、严格类型、单位换算、自定义标签透传及 restarting 容器停止。
+- 容器参数：使用 YAML 加载并检查 SDK 实际创建请求的 WorkingDir/User/Hostname、资源限制、DNS/ExtraHosts 与 RestartPolicy；验证所有新增字段的环境覆盖、严格类型、单位换算、已移除字段的拒绝行为及 restarting 容器停止。
 - 后台任务覆盖同 worker 与跨 worker 重复请求独立提交、后台再次核对名称、超时后显式调用重新查状态、停止失败不继续启动、普通启停后不追加查询。预检查允许创建未启动实例，派发失败不会启动服务。旧任务、owner 文件与旧 operation.lock 不阻塞新操作。
 - 容器名称：配置可省略/null/空字符串，环境优先；验证首次生成使用独立名称锁、跨进程一致、已有名称不等待锁、重启复用、配置覆盖后恢复备用名、无效持久名称拒绝，以及创建/查询实际使用解析后的名称。
 - 文档与路由：GTNH control 的 GET 查询/POST 写，/api/v1/gtnh/rcon 的查询及 POST 白名单写，旧 /api/v1/rcon 路径 404，GET/HEAD 写路径 405，OPTIONS 不执行写操作；运行时数据对照 Marshmallow Schema。

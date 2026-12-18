@@ -60,7 +60,23 @@ gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENA
 
 目标容器缺失时，validate、start 和 restart 会使用 Engine 已有镜像创建容器。validate 不会启动它。日常启停和重启复用同一容器 ID。世界、模组配置等所有需保留的数据必须正确配置 volumes，不能依赖容器可写层。挂载源路径属于 Engine 主机，远程 Engine 亦如此。
 
-先在隔离环境准备 GTNH 镜像和测试世界，验证入口能转发或处理 SIGTERM/SIGINT、保存世界并退出。循环重启 Java 的脚本须调整为能正常结束的入口。按 config.example.yaml 配置 image、container_name、entrypoint/command、network_mode、ports、volumes、environment 后，通过 gtnh.enabled 统一开启模块和控制接口。需要固定启动目录时配置 container.working_dir，例如 /server；可再配置 user、资源限制和 restart。设置 read_only 时，世界和临时文件仍需有可写挂载。修改创建参数后须重启 redstinger 并重建 GTNH 容器，已运行的容器不会因 start 再次调用而更新。
+要直接运行整合包，请让镜像提供兼容的 Java，将游戏目录挂载到工作目录，保留整合包的 java9args.txt 和 lwjgl3ify-forgePatches.jar。以下为 gtnh.control.driver.config.container 的配置示例，按实际路径和镜像名修改。
+
+```yaml
+image: gtnh-proxychains:local
+working_dir: /gtnh
+jvm:
+  xms: 12G
+  xmx: 12G
+proxychains: true
+volumes:
+  - /srv/gtnh:/gtnh
+  - /srv/proxychains.conf:/etc/proxychains.conf:ro
+```
+
+启用代理前在游戏镜像内安装兼容的代理程序。true 默认使用 PATH 中的 proxychains4。若只有 proxychains，可填写 `proxychains: proxychains`。程序不在 PATH 中时填写容器内绝对路径。运行用户须能执行该程序并读取 /etc/proxychains.conf。配置文件可随镜像提供或如上只读挂载。控制器不会安装软件或验证代理连通性。请在重建后核对 Mojang 登录、DNS 解析及停服保存日志。关闭代理时可省略代理配置挂载。
+
+先在隔离环境准备 GTNH 镜像和测试世界，验证 Java 收到停止信号后能保存世界并退出。新建容器跳过镜像入口和整合包启动脚本。按 config.example.yaml 配置 image、container_name、jvm、proxychains、network_mode、ports、volumes、environment 后，通过 gtnh.enabled 统一开启模块和控制接口。需要固定启动目录时配置 container.working_dir，例如 /server；可再配置 user、资源限制和 restart。确保世界和临时文件目录可写。修改创建参数后须重启 redstinger 并重建 GTNH 容器，已运行的容器不会因 start 再次调用而更新。
 
 container_name 可选：显式配置的名称直接作为控制目标，已有同名容器也会被管理；未配置时在 runtime/gtnh/container_name 生成并保存名称。后续配置值优先，详见配置说明。
 
@@ -107,7 +123,7 @@ status 的 data 包含 state/running/ready/checked_at；启停和重启接口的
 
 status/info 同步访问 Engine，不创建查询任务、不等启停任务。Engine 查询受 engine.timeout 限制，进程运行时的就绪检查受 gtnh.rcon.timeout 限制。status 的 Engine 网络失败为 1101/502 或 1104/504；info 返回 healthy=false。running=true 只表示进程存在，ready=true 才表示服务端当前可用。
 
-[Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 不指定 timeout，使用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒）；先发送停止信号，到期仍未退出则由 Engine 发送 SIGKILL。后端在 stop 成功返回后保留容器，不追加状态确认查询，也不再用 -1 覆盖为无限等待。gtnh.control.timeout 是后台任务总时限，超时不会撤销 Engine 操作，也不触发自动重试。镜像入口应正确转发停止信号并在宽限期内保存退出，否则 Engine 终止进程可能导致未保存的数据丢失。
+[Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 不指定 timeout，使用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒）；先发送停止信号，到期仍未退出则由 Engine 发送 SIGKILL。后端在 stop 成功返回后保留容器，不追加状态确认查询，也不再用 -1 覆盖为无限等待。gtnh.control.timeout 是后台任务总时限，超时不会撤销 Engine 操作，也不触发自动重试。Java 应在宽限期内保存退出，否则 Engine 终止进程可能导致未保存的数据丢失。
 
 后台错误日志包含动作和安全业务错误。启动请求未确认时保留保护标记。普通 start/stop 后不追加查询，实际状态由 status 核对。创建前检查本地镜像，启停前拒绝不安全停止信号及 AutoRemove。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。容器已退出不保证世界已保存。
 

@@ -222,6 +222,10 @@ POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed �
 
 需要执行时 accepted=true、in_progress=true。各启停请求独立提交，启动、停止和重启受存档维护保护。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。
 
+升级前请按[配置说明](docs/configuration.md)删除已移除的容器选项，保留旧键会导致 GTNH 配置校验失败。
+
+DockerGTNHControl 创建容器时覆盖镜像入口和命令，直接运行 GTNH 的 Java 命令，无需修改整合包启动脚本。默认 jvm.xms 和 jvm.xmx 均为 12G。设置 `proxychains: true` 使用 proxychains4。镜像中程序名为 proxychains 时填写 `proxychains: proxychains`，也可指定容器内绝对路径。启用代理时需能读取 /etc/proxychains.conf。详见[部署示例](docs/deployment.md#docker-生命周期)。
+
 validate 按准确名称检查容器，缺失时使用本地镜像创建，创建受共享维护锁和 engine.timeout 限制。start 和 restart 自动调用 validate。status 和 stop 在容器缺失时返回 stopped，不创建资源。已有容器沿用原配置，普通重启不会应用新的镜像、环境变量、端口或挂载。
 
 status 的 data 包含 state、running、ready、checked_at。state 使用 starting、started、stopping、stopped、restarting、restoring、rolling_back、unavailable，对外文案分别为“服务正在启动”“服务已经启动”“服务正在停止”“服务已经停止”“服务正在重启”“服务正在恢复”“服务正在回滚”“服务状态异常”。running 只表示进程存在，ready 表示当前可以处理游戏命令。RCON 探测失败时 status 仍返回生命周期快照，ready=false，不向 control 接口暴露 RCON 错误细节。写接口的 data 仅含 accepted、in_progress、state；info 的 data 仅含 healthy、elapsed_ms。

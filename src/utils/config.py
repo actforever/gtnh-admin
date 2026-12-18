@@ -4,7 +4,6 @@ import ipaddress
 import json
 import os
 import re
-import shlex
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -59,19 +58,6 @@ class _AppSchema(Schema):
     )
 
 
-class _Command(fields.Field):
-    def _deserialize(self, value, attr, data, **kwargs):
-        if isinstance(value, str):
-            try:
-                shlex.split(value)
-            except ValueError as ex:
-                raise ValidationError("命令引号未闭合") from ex
-            return value
-        if isinstance(value, list) and all(isinstance(item, str) for item in value):
-            return value
-        raise ValidationError("须为字符串或字符串数组")
-
-
 def port_bindings(values):
     """受限 Compose 短格式：HOST:CONTAINER 或 IPv4:HOST:CONTAINER[/协议]。"""
     result = {}
@@ -120,10 +106,19 @@ def _volumes(values):
         targets.add(target)
 
 
-class _StrictBoolean(fields.Boolean):
+class _ProxyChains(fields.Field):
     def _deserialize(self, value, attr, data, **kwargs):
-        if not isinstance(value, bool):
-            raise ValidationError("须为布尔值")
+        if isinstance(value, bool):
+            return value
+        if (
+            not isinstance(value, str)
+            or value.lower() in {"true", "false", "null", "0", "1"}
+            or not re.fullmatch(
+                r"(?:/(?:[a-zA-Z0-9_.+-]+/)*)?[a-zA-Z0-9_][a-zA-Z0-9_.+-]*", value
+            )
+            or any(part in {".", ".."} for part in value.split("/"))
+        ):
+            raise ValidationError("须为布尔值、可执行文件名或容器内绝对路径")
         return value
 
 
@@ -187,23 +182,33 @@ def _restart(value):
         raise ValidationError("restart 须为 no/always/unless-stopped/on-failure[:次数]")
 
 
-def _label_key(value):
-    if not value.strip():
-        raise ValidationError("标签名不能为空")
-
-
 CONTAINER_NAME_PATTERN = r"[a-zA-Z0-9][a-zA-Z0-9_.-]*"
 
 
+class _JvmSchema(Schema):
+    xms = fields.String(
+        load_default="12G", validate=validate.Regexp(r"\A[1-9][0-9]{0,15}[kKmMgG]\Z")
+    )
+    xmx = fields.String(
+        load_default="12G", validate=validate.Regexp(r"\A[1-9][0-9]{0,15}[kKmMgG]\Z")
+    )
+
+    @validates_schema
+    def validate_heap(self, data, **kwargs):
+        size = _MemorySize()
+        if size.deserialize(data["xms"]) > size.deserialize(data["xmx"]):
+            raise ValidationError("jvm.xms 不能超过 jvm.xmx")
+
+
 class _ContainerSchema(Schema):
+    jvm = fields.Nested(_JvmSchema, required=True)
+    proxychains = _ProxyChains(load_default=False)
     image = fields.String(required=True, validate=validate.Regexp(r"\A\S+\Z"))
     container_name = fields.String(
         load_default=None,
         allow_none=True,
         validate=validate.Regexp(rf"\A(?:{CONTAINER_NAME_PATTERN})?\Z"),
     )
-    command = _Command(load_default=None, allow_none=True)
-    entrypoint = _Command(load_default=None, allow_none=True)
     network_mode = fields.String(
         load_default="bridge", validate=validate.OneOf(["bridge", "host", "none"])
     )
@@ -222,26 +227,14 @@ class _ContainerSchema(Schema):
     hostname = fields.String(
         allow_none=True, validate=validate.Regexp(r"\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\Z")
     )
-    init = _StrictBoolean(allow_none=True)
-    tty = _StrictBoolean(allow_none=True)
-    stdin_open = _StrictBoolean(allow_none=True)
-    read_only = _StrictBoolean(allow_none=True)
     mem_limit = _MemorySize(allow_none=True)
     mem_reservation = _MemorySize(allow_none=True)
     shm_size = _MemorySize(allow_none=True)
     cpus = fields.Decimal(allow_none=True, validate=_cpu_count)
-    pids_limit = fields.Integer(
-        allow_none=True, strict=True, validate=validate.Range(min=-1, max=2**63 - 1)
-    )
     dns = fields.List(fields.String(validate=_ip_address), allow_none=True)
     extra_hosts = fields.Dict(
         keys=fields.String(validate=validate.Regexp(r"\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\Z")),
         values=fields.String(validate=_extra_host),
-        allow_none=True,
-    )
-    labels = fields.Dict(
-        keys=fields.String(validate=_label_key),
-        values=fields.String(),
         allow_none=True,
     )
     restart = fields.String(allow_none=True, validate=_restart)
@@ -366,18 +359,14 @@ def _mapping(parent, key, path):
     return value
 
 
-def _override(settings, fields_, prefix, *, integers=(), structured=(), booleans=()):
+def _override(settings, fields_, prefix, *, integers=(), structured=()):
     for field in fields_:
         name = f"{prefix}_{field.upper()}"
         if name not in os.environ:
             continue
         value = os.environ[name]
         try:
-            if field in booleans:
-                if value.lower() not in ("true", "false"):
-                    raise ValueError
-                value = value.lower() == "true"
-            elif field in integers:
+            if field in integers:
                 value = int(value, 10)
             elif field in structured:
                 value = json.loads(value)
@@ -396,6 +385,8 @@ def _load_control(settings):
     engine = _mapping(options, "engine", "gtnh.control.driver.config.engine")
     container = _mapping(options, "container", "gtnh.control.driver.config.container")
     prefix = "GTNH_CONTROL_DRIVER_CONFIG_"
+    jvm = _mapping(container, "jvm", "gtnh.control.driver.config.container.jvm")
+    _override(jvm, ("xms", "xmx"), prefix + "CONTAINER_JVM")
     _override(
         engine, ("url", "cert_dir", "timeout"), prefix + "ENGINE", integers=("timeout",)
     )
@@ -419,36 +410,26 @@ def _load_control(settings):
     _override(
         container,
         (
-            "command",
-            "entrypoint",
             "ports",
             "volumes",
             "environment",
             "dns",
             "extra_hosts",
-            "labels",
         ),
         prefix + "CONTAINER",
         structured=(
-            "command",
-            "entrypoint",
             "ports",
             "volumes",
             "environment",
             "dns",
             "extra_hosts",
-            "labels",
         ),
     )
-    _override(
-        container,
-        ("init", "tty", "stdin_open", "read_only"),
-        prefix + "CONTAINER",
-        booleans=("init", "tty", "stdin_open", "read_only"),
-    )
-    _override(
-        container, ("pids_limit",), prefix + "CONTAINER", integers=("pids_limit",)
-    )
+    proxy = os.getenv(prefix + "CONTAINER_PROXYCHAINS")
+    if proxy is not None:
+        container["proxychains"] = {"true": True, "false": False}.get(
+            proxy.lower(), proxy
+        )
     return _ControlSchema().load(settings)
 
 

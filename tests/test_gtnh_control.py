@@ -104,7 +104,7 @@ def engine(monkeypatch):
             assert parse_qs(url.query)["name"] == [state.lookup_name]
             state.created_body = json.loads(request.body)
             assert state.created_body["Image"] == "sha256:" + "b" * 64
-            state.labels = state.created_body["Labels"]
+            state.labels = state.created_body.get("Labels") or {}
             state.created += 1
             state.id = str(state.created) * 64
             state.status, state.exists = "created", True
@@ -198,11 +198,61 @@ def writes(engine):
     return [(method, path) for method, path, _ in engine.calls if method != "GET"]
 
 
+def test_default_java_command_without_jvm_settings(engine, config_file):
+    doc = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    container = doc["gtnh"]["control"]["driver"]["config"]["container"]
+    del container["jvm"], container["proxychains"]
+    config_file.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    assert create_app().test_client().post(BASE + "/validate").status_code == 200
+    assert engine.created_body["Entrypoint"] == ["java"]
+    assert engine.created_body["Cmd"] == [
+        "-Xms12G",
+        "-Xmx12G",
+        "-Dfml.readTimeout=180",
+        "@java9args.txt",
+        "-jar",
+        "lwjgl3ify-forgePatches.jar",
+        "nogui",
+    ]
+
+
+@pytest.mark.parametrize("binary", ["proxychains", "/usr/local/bin/proxychains4"])
+def test_proxychains_binary_from_yaml(engine, config_file, binary):
+    doc = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    doc["gtnh"]["control"]["driver"]["config"]["container"]["proxychains"] = binary
+    config_file.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    assert create_app().test_client().post(BASE + "/validate").status_code == 200
+    assert engine.created_body["Entrypoint"] == [
+        binary,
+        "-f",
+        "/etc/proxychains.conf",
+        "java",
+    ]
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("TRUE", ["proxychains4", "-f", "/etc/proxychains.conf", "java"]),
+        ("false", ["java"]),
+        (
+            "/opt/bin/ProxyChains",
+            ["/opt/bin/ProxyChains", "-f", "/etc/proxychains.conf", "java"],
+        ),
+    ],
+)
+def test_proxychains_and_heap_environment(engine, monkeypatch, value, expected):
+    monkeypatch.setenv(PREFIX + "CONTAINER_JVM_XMS", "512M")
+    monkeypatch.setenv(PREFIX + "CONTAINER_JVM_XMX", "2G")
+    monkeypatch.setenv(PREFIX + "CONTAINER_PROXYCHAINS", value)
+    assert create_app().test_client().post(BASE + "/validate").status_code == 200
+    assert engine.created_body["Entrypoint"] == expected
+    assert engine.created_body["Cmd"][:2] == ["-Xms512M", "-Xmx2G"]
+
+
 def test_start_creates_with_compose_options_without_pulling(engine):
     options = engine.control.driver_config["container"]
     options.update(
-        command=["java", "-jar", "server.jar"],
-        entrypoint=["/entrypoint.sh"],
         ports=["127.0.0.1:25565:25565", "25566:25565/udp"],
         volumes=["/srv/gtnh:/server:rw", "gtnh-cache:/cache:ro"],
         environment={"EULA": "true"},
@@ -215,8 +265,6 @@ def test_start_creates_with_compose_options_without_pulling(engine):
     engine.control.task.join(timeout=2)
     assert engine.control.task.value["status"] == "succeeded"
     body = engine.created_body
-    assert body["Cmd"] == options["command"]
-    assert body["Entrypoint"] == options["entrypoint"]
     assert body["Env"] == ["EULA=true"]
     assert body["HostConfig"]["NetworkMode"] == "bridge"
     assert body["HostConfig"]["Binds"] == options["volumes"]
@@ -229,13 +277,10 @@ def test_start_creates_with_compose_options_without_pulling(engine):
     )
 
 
-def test_host_network_and_overridden_entrypoint_clear_image_command(engine):
-    engine.control.driver_config["container"].update(
-        network_mode="host", ports=[], entrypoint=["/entrypoint.sh"], command=None
-    )
+def test_host_network_reaches_engine(engine):
+    engine.control.driver_config["container"].update(network_mode="host", ports=[])
     assert finish(engine, "start")["status"] == "succeeded"
     assert engine.created_body["HostConfig"]["NetworkMode"] == "host"
-    assert engine.created_body["Cmd"] == []
 
 
 def test_stop_keeps_container(engine):
@@ -799,8 +844,6 @@ def test_disabling_gtnh_skips_driver_validation_and_initialization(monkeypatch):
         ("CONTAINER_VOLUMES", '["../world:/server"]'),
         ("CONTAINER_VOLUMES", '["/srv:/server:garbage"]'),
         ("CONTAINER_VOLUMES", '["data:/server", "other:/server"]'),
-        ("CONTAINER_COMMAND", "not json"),
-        ("CONTAINER_COMMAND", "123"),
         ("CONTAINER_ENVIRONMENT", '{"KEY": true}'),
     ],
 )
@@ -956,18 +999,12 @@ def test_common_container_options_from_yaml_reach_engine(engine, config_file):
         working_dir="/server",
         user=1000,
         hostname="gtnh",
-        init=True,
-        tty=True,
-        stdin_open=True,
-        read_only=True,
         mem_limit="8g",
         mem_reservation="4g",
         shm_size="128m",
         cpus=2.5,
-        pids_limit=512,
         dns=["1.1.1.1", "2001:4860:4860::8888"],
         extra_hosts={"host.docker.internal": "host-gateway", "nas": "192.0.2.10"},
-        labels={"app": "gtnh"},
         restart="unless-stopped",
     )
     config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
@@ -979,14 +1016,11 @@ def test_common_container_options_from_yaml_reach_engine(engine, config_file):
     assert body["WorkingDir"] == "/server"
     assert body["User"] == "1000"
     assert body["Hostname"] == "gtnh"
-    assert body["Tty"] is True and body["OpenStdin"] is True
-    assert body["Labels"] == {"app": "gtnh"}
     host = body["HostConfig"]
-    assert host["Init"] is True and host["ReadonlyRootfs"] is True
     assert host["Memory"] == 8 * 1024**3
     assert host["MemoryReservation"] == 4 * 1024**3
     assert host["ShmSize"] == 128 * 1024**2
-    assert host["NanoCpus"] == 2_500_000_000 and host["PidsLimit"] == 512
+    assert host["NanoCpus"] == 2_500_000_000
     assert host["Dns"] == ["1.1.1.1", "2001:4860:4860::8888"]
     assert set(host["ExtraHosts"]) == {
         "host.docker.internal:host-gateway",
@@ -1032,18 +1066,12 @@ def test_stop_can_stop_a_container_in_restart_loop(engine):
         ("working_dir", "/opt/gtnh", "/opt/gtnh"),
         ("user", "1000:1000", "1000:1000"),
         ("hostname", "gtnh", "gtnh"),
-        ("init", "TRUE", True),
-        ("tty", "false", False),
-        ("stdin_open", "true", True),
-        ("read_only", "false", False),
         ("mem_limit", "8GB", 8 * 1024**3),
         ("mem_reservation", "512mb", 512 * 1024**2),
         ("shm_size", "1.5m", 1572864),
         ("cpus", "2.5", 2.5),
-        ("pids_limit", "-1", -1),
         ("dns", '["1.1.1.1"]', ["1.1.1.1"]),
         ("extra_hosts", '{"nas":"192.0.2.10"}', {"nas": "192.0.2.10"}),
-        ("labels", '{"app":"gtnh"}', {"app": "gtnh"}),
         ("restart", "on-failure:5", "on-failure:5"),
     ],
 )
@@ -1068,10 +1096,6 @@ def test_common_option_environment_overrides_yaml(
         ("user", True),
         ("user", -1),
         ("hostname", "bad hostname"),
-        ("init", "false"),
-        ("tty", 1),
-        ("stdin_open", "off"),
-        ("read_only", 0),
         ("mem_limit", True),
         ("mem_limit", -1),
         ("mem_limit", 1.5),
@@ -1086,20 +1110,27 @@ def test_common_option_environment_overrides_yaml(
         ("cpus", "inf"),
         ("cpus", "0.0000000001"),
         ("cpus", "10000000000"),
-        ("pids_limit", True),
-        ("pids_limit", -2),
-        ("pids_limit", 1.5),
         ("dns", "1.1.1.1"),
         ("dns", ["dns.example"]),
         ("extra_hosts", {"nas": "invalid"}),
         ("extra_hosts", {"bad host": "127.0.0.1"}),
-        ("labels", {"": "invalid"}),
-        ("labels", {"app": True}),
         ("restart", False),
         ("restart", "always:3"),
         ("restart", "on-failure:-1"),
         ("restart", "on-failure:2147483648"),
         ("restart", "on-failure:3\n"),
+        ("jvm", {"xms": "1025M", "xmx": "1G"}),
+        ("jvm", {"xms": "0G"}),
+        ("jvm", {"xmx": "12G -jar other"}),
+        ("jvm", {"args": []}),
+        ("proxychains", {"enabled": True}),
+        ("proxychains", "false"),
+        ("proxychains", 1),
+        ("proxychains", None),
+        ("proxychains", "proxychains -q"),
+        ("proxychains", "bin/proxychains"),
+        ("proxychains", "/opt/../bin/proxychains"),
+        ("proxychains", "proxychains;java"),
         ("privileged", True),
         ("auto_remove", True),
         ("restart_policy", {"Name": "always"}),
@@ -1115,6 +1146,33 @@ def test_invalid_common_container_option_fails_at_config_load(
         load_config()
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        "entrypoint",
+        "command",
+        "labels",
+        "pids_limit",
+        "tty",
+        "stdin_open",
+        "read_only",
+        "init",
+    ],
+)
+def test_removed_container_options(config_file, monkeypatch, field):
+    monkeypatch.setenv(PREFIX + "CONTAINER_" + field.upper(), "unused")
+    assert (
+        field not in load_config()["gtnh"]["control"]["driver"]["config"]["container"]
+    )
+    doc = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    doc["gtnh"]["control"]["driver"]["config"]["container"][field] = (
+        {} if field == "labels" else None
+    )
+    config_file.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    with pytest.raises(ConfigError, match=field):
+        load_config()
+
+
 def test_memory_reservation_cannot_exceed_limit(config_file):
     document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
     document["gtnh"]["control"]["driver"]["config"]["container"].update(
@@ -1126,16 +1184,17 @@ def test_memory_reservation_cannot_exceed_limit(config_file):
 
 
 @pytest.mark.parametrize("value", ["1", " false", "", "null"])
-def test_invalid_container_boolean_environment_is_not_coerced(monkeypatch, value):
-    monkeypatch.setenv(PREFIX + "CONTAINER_INIT", value)
+def test_invalid_proxychains_environment_is_rejected(monkeypatch, value):
+    monkeypatch.setenv(PREFIX + "CONTAINER_PROXYCHAINS", value)
     with pytest.raises(ConfigError):
         load_config()
 
 
 def test_new_fields_are_skipped_when_gtnh_is_disabled(monkeypatch):
     monkeypatch.setenv("GTNH_ENABLED", "false")
+    monkeypatch.setenv(PREFIX + "CONTAINER_JVM_XMS", "invalid")
+    monkeypatch.setenv(PREFIX + "CONTAINER_PROXYCHAINS", "1")
     monkeypatch.setenv(PREFIX + "CONTAINER_CPUS", "invalid")
-    monkeypatch.setenv(PREFIX + "CONTAINER_INIT", "1")
     assert load_config()["gtnh"] == {"enabled": False}
 
 
@@ -1249,7 +1308,7 @@ def test_generated_name_is_used_for_inspection_and_creation(engine):
     assert finish(engine, "start")["status"] == "succeeded"
     assert engine.created == 1
     assert engine.client.get(BASE + "/status").json["data"]["state"] == "started"
-    assert engine.created_body["Labels"] == {}
+    assert not engine.created_body.get("Labels")
     assert finish(engine, "stop")["status"] == "succeeded"
 
 
@@ -1357,16 +1416,6 @@ def test_optional_container_name_and_environment_priority(
         ]
         == ""
     )
-
-
-def test_owner_label_is_now_an_ordinary_custom_label(engine):
-    engine.control.driver_config["container"]["labels"] = {
-        "io.redstinger.gtnh-control.owner": "custom"
-    }
-    assert finish(engine, "start")["status"] == "succeeded"
-    assert engine.created_body["Labels"] == {
-        "io.redstinger.gtnh-control.owner": "custom"
-    }
 
 
 @pytest.mark.parametrize("action", ["start", "stop", "restart"])
