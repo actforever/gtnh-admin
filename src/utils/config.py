@@ -35,8 +35,23 @@ class _EnabledSchema(Schema):
     enabled = fields.Boolean(load_default=True)
 
 
+class _DocsSchema(_EnabledSchema):
+    host = fields.String(validate=validate.Regexp(r"\A\S+\Z"))
+    port = fields.Integer(strict=True, validate=validate.Range(min=1, max=65535))
+
+
+def docs_address(settings):
+    docs = settings["docs"]
+    if docs["enabled"]:
+        main = settings["host"], settings["port"]
+        address = docs.get("host", main[0]), docs.get("port", main[1])
+        if address != main:
+            return address
+    return None
+
+
 class _AppSchema(Schema):
-    docs = fields.Nested(_EnabledSchema, required=True)
+    docs = fields.Nested(_DocsSchema, required=True)
     name = fields.String(required=True, validate=_not_blank)
     host = fields.String(required=True, validate=validate.Regexp(r"\A\S+\Z"))
     port = fields.Integer(
@@ -459,6 +474,7 @@ def load_config():
         if section == "app":
             _override(settings, ("name", "host", "port"), "APP", integers=("port",))
     docs = _mapping(data["app"], "docs", "app.docs")
+    _override(docs, ("host", "port"), "APP_DOCS", integers=("port",))
     docs["enabled"] = _load_enabled(docs, "app.docs", "APP_DOCS_ENABLED")
     try:
         if "gtnh" in data:

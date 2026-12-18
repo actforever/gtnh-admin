@@ -110,6 +110,20 @@ uv run python deploy/run_werkzeug.py
 
 接口文档默认开启，浏览器访问 `http://127.0.0.1:8000/docs` 查看 Swagger UI，可按模块浏览接口、查看参数和响应模型，并通过 **Try it out → Execute** 在线调用。页面读取 `/api/v1/openapi.json`，新接口通过 Flask-Smorest 的 `Blueprint`、`bp.arguments`、`bp.response` 和 Marshmallow Schema 声明后自动展示，无需单独维护接口列表。
 
+如需单独监听文档，可在 `app` 下配置以下内容。省略 host 或 port 时分别继承主服务对应值。
+
+```yaml
+app:
+  host: 0.0.0.0
+  port: 8000
+  docs:
+    enabled: true
+    host: 127.0.0.1
+    port: 8001
+```
+
+上述配置将文档移到 `http://127.0.0.1:8001/docs`。独立地址仅提供 Swagger UI 和 OpenAPI JSON，关闭 Try it out。业务接口和健康检查仍使用主地址。两者地址相同时沿用原有在线调用功能。
+
 通过 `app.docs.enabled: false` 或环境变量 `APP_DOCS_ENABLED=false` 关闭文档，重启后 `/docs` 和 `/api/v1/openapi.json` 均返回 404，业务接口和已启用的健康检查不受影响；环境变量优先。
 
 Swagger UI 的 JavaScript/CSS 固定使用 jsDelivr 上的 5.36.0，浏览器需能访问该 CDN；OpenAPI JSON 和 API 请求由当前后端提供，已关闭外部在线校验器。离线环境可后续改为本地托管静态资源。

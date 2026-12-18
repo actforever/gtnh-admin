@@ -16,6 +16,7 @@ uv run ruff format --check .
 - RCON：每次连接配置与关闭、info 健康/认证/耗时及隐藏目标地址、固定命令、新旧英文名单、颜色和分隔符、未知/重复/非法名字；写接口使用 POST，GET/HEAD 无副作用，参数仍为查询字符串。验证移除不存在成员的新旧回复、重复调用、大小写及早期短名；错误目标名、权限失败及未知回复仍不作为成功。所有业务错误保留独立 HTTP 映射，不重试。实际 OpenAPI 名字正则在本机 Node.js 可用时额外验证 JavaScript 兼容性。
 - 生命周期就绪：进程运行时执行 RCON list，成功返回 state=started、ready=true；连接失败或超时返回 state=starting、ready=false 和“服务正在启动”。start/stop/restart 使用同一阶段模型，备份触发要求 ready，恢复和撤销继续要求 state=stopped。
 - 并发：隔离 Python 子进程先 gevent patch，再启动回环 HTTP/RCON 假服务，覆盖 gevent WSGIServer 与 Werkzeug threaded 服务。验证慢请求期间健康响应、总时限不被分段数据重置、写入后超时未知、trace 不串用，不污染 pytest 主进程。
+- 独立文档地址覆盖配置继承、环境变量、Gunicorn 双监听、同端口不同主机、回环 HTTP 文档读取、业务隔离和 Host 头伪造。
 - cleanup 覆盖按固定 ID 非强制删除、保留卷、重复调用、后续启动重建、名称不符、非停止状态、维护互斥、未确认启动与删除失败。
 - Docker 控制使用 Flask 和真实 SDK，仅模拟 HTTP 传输。检查 status 和 stop 在资源缺失时不创建、validate 重复调用只创建一次且不启动、准确名称、启动和重启按需创建、创建冲突复查、既有实例免镜像查询、启停及存档维护前后 ID 不变、常规启停无删除和拉取请求。验证 stop 不传 t，支持 restarting，非零退出码或 OOM 不阻止复用。覆盖不安全信号、AutoRemove、不支持状态、镜像缺失、创建失败和停止超时。
 - 容器参数：使用 YAML 加载并检查 SDK 实际创建请求的 WorkingDir/User/Hostname、布尔选项、资源限制、DNS/ExtraHosts、标签与 RestartPolicy；验证所有新增字段的环境覆盖、严格类型、单位换算、自定义标签透传及 restarting 容器停止。

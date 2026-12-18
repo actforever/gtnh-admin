@@ -48,6 +48,32 @@ def test_gunicorn_and_probe_follow_environment(monkeypatch, host, bind, probe_ho
     connection.close.assert_called_once_with()
 
 
+def test_gunicorn_routes_by_socket_on_same_port(monkeypatch):
+    from app import create_app
+
+    monkeypatch.setenv("APP_DOCS_HOST", "127.0.0.2")
+    client = create_app().test_client()
+    for host, docs in [("127.0.0.1", False), ("127.0.0.2", True)]:
+        sock = Mock()
+        sock.getsockname.return_value = (host, 8000)
+        for path in ("/docs", "/api/v1/openapi.json", "/api/v1/health"):
+            result = client.get(path, environ_overrides={"gunicorn.socket": sock})
+            assert result.status_code == (
+                200 if docs == (path != "/api/v1/health") else 404
+            )
+
+
+def test_gunicorn_docs_binding(monkeypatch):
+    monkeypatch.setenv("APP_DOCS_HOST", "::1")
+    monkeypatch.setenv("APP_DOCS_PORT", "8001")
+    assert runpy.run_path(str(GUNICORN_CONFIG))["bind"] == [
+        "127.0.0.1:8000",
+        "[::1]:8001",
+    ]
+    monkeypatch.setenv("APP_DOCS_ENABLED", "false")
+    assert runpy.run_path(str(GUNICORN_CONFIG))["bind"] == "127.0.0.1:8000"
+
+
 def test_werkzeug_entry_uses_app_config_and_keeps_gevent(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "path", sys.path.copy())

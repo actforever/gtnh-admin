@@ -7,8 +7,11 @@ app:
   # APP_PORT：HTTP 监听端口。
   port: 8000
   docs:
-    # APP_DOCS_ENABLED：开启文档，默认访问 http://127.0.0.1:8000/docs。
+    # APP_DOCS_ENABLED：开启 /docs 和 /api/v1/openapi.json。
     enabled: true
+    # 以下两项省略时分别沿用 app.host 和 app.port。
+    # host: 127.0.0.1  # APP_DOCS_HOST
+    # port: 8001       # APP_DOCS_PORT
 
 gtnh:
   # GTNH_ENABLED：统一开启 GTNH 模块及控制接口。

@@ -491,6 +491,35 @@ def test_invalid_docs_environment_does_not_fall_back(config_file, monkeypatch, v
         config.load_config()
 
 
+@pytest.mark.parametrize(
+    "host,port",
+    [
+        ("", 8001),
+        ("a b", 8001),
+        ("localhost", True),
+        ("localhost", 65536),
+        ("localhost", 0),
+    ],
+)
+def test_invalid_docs_listener(config_file, host, port):
+    write_config(config_file, docs={"host": host, "port": port})
+    with pytest.raises(config.ConfigError):
+        config.load_config()
+
+
+def test_docs_listener_inherits_and_overrides(config_file, monkeypatch):
+    write_config(config_file, docs={"port": 9000})
+    assert config.docs_address(config.load_config()["app"]) == ("127.0.0.1", 9000)
+    monkeypatch.setenv("APP_DOCS_HOST", "127.0.0.2")
+    monkeypatch.setenv("APP_DOCS_PORT", "8000")
+    assert config.docs_address(config.load_config()["app"]) == ("127.0.0.2", 8000)
+    monkeypatch.setenv("APP_DOCS_HOST", "127.0.0.1")
+    assert config.docs_address(config.load_config()["app"]) is None
+    monkeypatch.setenv("APP_DOCS_PORT", "not-a-port")
+    with pytest.raises(config.ConfigError):
+        config.load_config()
+
+
 def test_docs_environment_supplies_missing_section(config_file, monkeypatch):
     write_config(config_file)
     monkeypatch.setenv("APP_DOCS_ENABLED", "false")

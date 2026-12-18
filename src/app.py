@@ -7,13 +7,16 @@ if __name__ == "__main__":
 
     monkey.patch_all()
 
-from flask import Flask
+from contextlib import contextmanager
+from socket import getaddrinfo
+
+from flask import Flask, abort, request
 from flask_smorest import Api
 from werkzeug.exceptions import HTTPException
 
 from common.http.api_response import error
 from common.http.schemas import TRACE_ID_HEADERS, ApiResponseSchema
-from utils.config import load_config
+from utils.config import docs_address, load_config
 from utils.log import configure_logging, log
 from utils.runtime import init_runtime
 from utils.trace_context import get_trace_id
@@ -39,6 +42,26 @@ def create_app() -> Flask:
         OPENAPI_SWAGGER_UI_URL="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/",
         OPENAPI_SWAGGER_UI_CONFIG={"deepLinking": True, "validatorUrl": None},
     )
+    address = docs_address(settings)
+    app.config["DOCS_ADDRESS"] = address
+    if address:
+        app.config["OPENAPI_SWAGGER_UI_CONFIG"]["supportedSubmitMethods"] = []
+        host, port = address
+        same_port = port == settings["port"]
+        hosts = {item[4][0] for item in getaddrinfo(host, port)} if same_port else set()
+
+        @app.before_request
+        def isolate_docs():
+            # 只信任监听器提供的标记或实际套接字，不能按客户端 Host 头分流。
+            sock = request.environ.get("gunicorn.socket")
+            if sock is not None:
+                local_host, local_port = sock.getsockname()[:2]
+                is_docs = local_port == port and (not same_port or local_host in hosts)
+            else:
+                is_docs = request.environ.get("redstinger.docs", False)
+            if is_docs != (request.blueprint == "api-docs"):
+                abort(404)
+
     api = Api()
     api.ERROR_SCHEMA = ApiResponseSchema
     api.init_app(app)
@@ -108,9 +131,27 @@ def create_app() -> Flask:
     return app
 
 
+@contextmanager
+def serve_local_docs(app):
+    address = app.config["DOCS_ADDRESS"]
+    if not address:
+        yield
+        return
+
+    from gevent.pywsgi import WSGIServer
+
+    server = WSGIServer(address, app, spawn=64, environ={"redstinger.docs": True})
+    server.start()
+    try:
+        yield server
+    finally:
+        server.stop()
+
+
 if __name__ == "__main__":
     from gevent.pywsgi import WSGIServer
 
     app = create_app()
     server = WSGIServer((app.config["APP_HOST"], app.config["APP_PORT"]), app, spawn=64)
-    server.serve_forever()
+    with serve_local_docs(app):
+        server.serve_forever()

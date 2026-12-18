@@ -52,6 +52,10 @@ gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENA
 
 在 Linux/NAS 隔离环境验证慢 RCON、慢 Engine 停止期间，健康检查与其他只读请求仍能响应；X-Trace-ID 不串用。让连接或读取超过总时限，核对 RCON 1004/504、写入后 1007/502，不自动重试。
 
+## 独立文档地址
+
+设置 APP_DOCS_HOST 和 APP_DOCS_PORT 后重启所有 worker。独立监听时，主端口访问 /docs 应返回 404，文档端口访问 /docs 和 /api/v1/openapi.json 应返回 200，访问 /api/v1/health 应返回 404。健康探针继续使用主端口。容器内如需映射文档端口，可设置 APP_DOCS_HOST=0.0.0.0、APP_DOCS_PORT=8001 并使用 `-p 127.0.0.1:8001:8001` 限制到宿主机本地。
+
 ## Docker 生命周期
 
 目标容器缺失时，validate、start 和 restart 会使用 Engine 已有镜像创建容器。validate 不会启动它。日常启停和重启复用同一容器 ID。世界、模组配置等所有需保留的数据必须正确配置 volumes，不能依赖容器可写层。挂载源路径属于 Engine 主机，远程 Engine 亦如此。

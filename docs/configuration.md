@@ -18,12 +18,16 @@ if (-not (Test-Path -LiteralPath config.yaml)) {
 | app.host | APP_HOST | 必填，HTTP 监听地址，不含空白 |
 | app.port | APP_PORT | 必填，1–65535 的整数 |
 | app.docs.enabled | APP_DOCS_ENABLED | true；Swagger UI 在 /docs，OpenAPI 在 /api/v1/openapi.json |
+| app.docs.host | APP_DOCS_HOST | 可选，文档监听地址，省略继承最终 app.host |
+| app.docs.port | APP_DOCS_PORT | 可选，1–65535 的整数，省略继承最终 app.port |
 | gtnh.enabled | GTNH_ENABLED | true；GTNH 管理模块 |
 | health_check.enabled | HEALTH_CHECK_ENABLED | true；健康检查模块 |
 
 模块关闭时不导入、初始化、注册路由、hooks 或 OpenAPI，结果只保留 enabled: false，跳过业务字段与业务环境变量校验。关闭 gtnh.enabled 会同时跳过 gtnh.rcon、备份和控制配置。GTNH 与健康检查都关闭时仍能启动。YAML 语法、根未知字段、app、模块映射结构和开关本身始终校验；启用模块拒绝未知字段。
 
 YAML 开关只接受布尔值；开关环境变量只接受大小写不敏感的 true/false，不接受空值、空白或 1/0。先覆盖环境变量再校验，合法环境值可以替换文件中的错误值。整数环境变量按十进制读取；整数 YAML 字段不接受字符串、布尔值或小数。
+
+文档开启且监听地址与主服务不同时，主服务不再提供文档。独立监听仅提供 /docs 和 /api/v1/openapi.json，Swagger UI 禁用 Try it out。文档关闭时不额外监听。共用端口需要两个可分别绑定的地址，例如 127.0.0.1 与 127.0.0.2。主服务监听 0.0.0.0 时请为独立文档选择其他端口，避免绑定冲突。
 
 镜像设置 APP_HOST=0.0.0.0；本地入口、Gunicorn 和健康探针使用相同配置。健康模块关闭时部署须加 --no-healthcheck，独立探针会明确失败。
 

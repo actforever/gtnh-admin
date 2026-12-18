@@ -118,7 +118,10 @@ rcon_server = StreamServer(("127.0.0.1", 0), rcon_handler)
 rcon_server.start()
 Path(config_path).write_text(
     json.dumps({
-        "app": {"name": "gevent-test", "host": "127.0.0.1", "port": 8000},
+        "app": {
+            "name": "gevent-test", "host": "127.0.0.1", "port": 8000,
+            "docs": {"port": 8001},
+        },
         "gtnh": {
             "control": {"driver": {"config": {"container": {"image": "test"}}}},
             "rcon": {
@@ -133,9 +136,29 @@ Path(config_path).write_text(
 config.CONFIG_PATH = Path(config_path)
 from utils import runtime
 runtime.RUNTIME_PATH = Path(config_path).parent / "runtime"
-from app import create_app
+from app import create_app, serve_local_docs
 
 application = create_app()
+if mode == "success":
+    application.config["DOCS_ADDRESS"] = ("127.0.0.1", 0)
+    with serve_local_docs(application) as docs:
+        for path, expected in [
+            ("/docs", 200), ("/api/v1/openapi.json", 200),
+            ("/api/v1/health", 404), ("/api/v1/gtnh/control/start", 404),
+        ]:
+            conn = HTTPConnection("127.0.0.1", docs.server_port, timeout=3)
+            method = "POST" if path.endswith("start") else "GET"
+            conn.request(method, path, headers={"Host": "127.0.0.1:8000"})
+            reply = conn.getresponse()
+            assert reply.status == expected, (path, reply.status)
+            body = reply.read()
+            if path == "/docs":
+                assert b'"supportedSubmitMethods": []' in body
+            if path.endswith(".json"):
+                assert "/api/v1/health" in json.loads(body)["paths"]
+            conn.close()
+    client = application.test_client()
+    assert client.get("/docs", headers={"Host": "127.0.0.1:8001"}).status_code == 404
 if mode == "backup":
     application.extensions["gtnh_control"] = SimpleNamespace(
         status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},

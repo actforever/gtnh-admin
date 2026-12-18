@@ -12,7 +12,7 @@ JSON envelope 只有 code、message、data，业务码常量位于 common/http/a
 
 X-Trace-ID 只出现在请求/响应头和请求日志中，合法上游值原样透传，缺省或无效时生成新值。它不是身份或幂等凭据。RCON 协议不支持 HTTP 头，不发送 X-Trace-ID；后台启停日志仅记录简洁动作结果与安全业务错误，当前不自动继承请求日志上下文。
 
-接口为动作式路径，读 GET、写 POST。全部业务路径位于 /api/v1，健康检查为 /api/v1/health；Swagger UI 为 /docs，OpenAPI 为 /api/v1/openapi.json，app.docs.enabled 同时控制两者。HTTP 当前公开，后续统一增加鉴权。
+接口为动作式路径，读 GET、写 POST。全部业务路径位于 /api/v1，健康检查为 /api/v1/health；Swagger UI 为 /docs，OpenAPI 为 /api/v1/openapi.json，app.docs.enabled 同时控制两者。独立文档地址复用同一个 Flask 应用，本地入口额外启动 gevent 监听器，Gunicorn 使用多地址绑定。按本地监听标记或套接字区分文档与业务请求，忽略客户端 Host 头。HTTP 当前公开，后续统一增加鉴权。
 
 ## GTNH RCON
 
