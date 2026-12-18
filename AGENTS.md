@@ -46,6 +46,7 @@ def submit_tool_result(arguments): ...
 - gevent 并发测试在 Windows 本地隔离子进程中执行，使用回环假 RCON 与真实 gevent HTTP 请求，避免 monkey patch 污染 pytest 主进程；Linux Gunicorn、Docker 和真实 GTNH 仍由用户验收。
 - 容器使用 Docker Hub 官方 Python 基础镜像，通过 pip 安装固定版本 uv，不引用 GHCR 镜像。
 - Linux/NAS 代理构建入口为 `sh docker/build.sh`，先填写脚本内的 `PROXY_HOST`。代理通过预定义 build args 传入，不写入 Dockerfile 的 ENV。
+- `docker/compose.yml` 从项目根目录构建，默认只发布回环端口，只读挂载根目录配置，持久化 /app/runtime。宿主机 Docker socket 和对应 group_add 必须默认注释，由部署者显式启用。
 - 本地不调用 Docker（包括 config）。镜像构建和 Linux/NAS/GTNH 验收由用户在部署环境完成；准确记录未验证内容。
 - `health_check.enabled=false` 时健康接口为 404，Docker 部署必须禁用镜像探针（`--no-healthcheck`）；独立探针检测到模块关闭后明确失败且不发送 HTTP，不伪装健康。
 - 不提交虚拟环境、密钥、环境文件、缓存、日志或 IDE 状态。按当前用户要求，HTTP 接口暂不鉴权，未来统一实现；不设置独立 GTNH API token，不提供通用 shell、任意 RCON 命令或任意路径接口。

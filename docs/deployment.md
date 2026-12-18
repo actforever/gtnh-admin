@@ -8,25 +8,47 @@
 
 两种入口均按环境变量 > 根目录 `config.yaml` 读取 `app.name`、`app.host`、`app.port`。原 `uv run python src/app.py` 仍启动 gevent WSGIServer。
 
-## 构建与运行
+## Compose 部署
+
+在项目根目录执行。只部署 redstinger 后端，GTNH 镜像、游戏目录及 RCON 服务需另行准备。
+
+```sh
+test -e config.yaml || cp config.example.yaml config.yaml
+# 编辑 config.yaml，确保容器 UID 10001 能读取它。启用 GTNH 时必须填写 RCON 密码。
+docker compose -f docker/compose.yml config -q
+docker compose -f docker/compose.yml up -d --build
+docker compose -f docker/compose.yml ps
+docker compose -f docker/compose.yml logs --tail=50 redstinger
+curl -fsS http://127.0.0.1:8000/api/v1/health
+```
+
+- 配置文件只读挂载到 `/app/config.yaml`。容器固定监听 `0.0.0.0:8000`，宿主机只绑定回环地址。可用 `REDSTINGER_PORT` 改宿主机端口。独立文档端口需另外发布。停用健康模块时在服务下增加 `healthcheck: {disable: true}`。
+- 只验证 HTTP 时将 `gtnh.enabled` 设为 `false`。启用时将 `gtnh.rcon.host` 指向容器内可达的游戏服地址，容器内的 `127.0.0.1` 指向后端自身。健康检查通过仅表示 HTTP 可用，可分别访问 `/api/v1/gtnh/control/info` 和 `/api/v1/gtnh/rcon/info` 检查引擎与 RCON。
+- 默认不挂载宿主机 Docker 套接字。使用本机 Engine 时，在 `docker/compose.yml` 中同时取消套接字挂载和 `group_add` 的注释，运行 `export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)` 后再执行 Compose 命令。该权限可控制宿主机，请限制 HTTP 入口。未授权访问 Engine 时，控制和日志监听不可用。远程引擎可使用下文的双向 TLS 配置。
+- 默认具名卷 `runtime` 持久化数据库和锁。要复用已有数据或操作游戏存档，首次启动前设置 `export REDSTINGER_RUNTIME=/srv/redstinger/runtime`，确保 UID 10001 可写。按下文快照目录布局将游戏根目录放在同一挂载下，设置 `gtnh.snapshot.server_dir: /app/runtime/server`。切换挂载不会自动迁移数据。
+
+## 单独构建与运行
 
 在项目根目录执行，Dockerfile 位于 `docker/`，构建上下文必须是项目根目录：
 
 ```sh
 docker build -f docker/Dockerfile -t redstinger:local .
-docker run -d --name redstinger --restart unless-stopped -p 8000:8000 redstinger:local
+docker run -d --name redstinger --restart unless-stopped -p 127.0.0.1:8000:8000 \
+  --mount type=bind,src="$PWD/config.yaml",dst=/app/config.yaml,readonly \
+  -v redstinger-runtime:/app/runtime redstinger:local
 ```
 
 需要代理时，填写 `docker/build.sh` 的 `PROXY_HOST` 后运行 `sh docker/build.sh`。镜像复制 `deploy/` 中的 Gunicorn 配置与启动脚本，通过 `sh /app/deploy/run_gunicorn.sh` 启动。
 
-默认访问 `http://<NAS地址>:8000/api/v1/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。接口文档默认开启，交互式页面位于 `/docs`，原始 OpenAPI 位于 `/api/v1/openapi.json`；设置 `app.docs.enabled: false` 或 `APP_DOCS_ENABLED=false` 并重启后关闭两者，不影响业务接口和健康探针。
+在宿主机访问 `http://127.0.0.1:8000/api/v1/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。接口文档默认开启，交互式页面位于 `/docs`，原始 OpenAPI 位于 `/api/v1/openapi.json`；设置 `app.docs.enabled: false` 或 `APP_DOCS_ENABLED=false` 并重启后关闭两者，不影响业务接口和健康探针。
 
 配置优先级是环境变量 > `/app/config.yaml`。镜像仅将仓库的 `config.example.yaml` 复制为默认配置，不包含开发机真实 `config.yaml`；默认预设 `APP_HOST=0.0.0.0`。自定义名称和端口可改用下面的启动命令：
 
 ```sh
 docker run -d --name redstinger --restart unless-stopped \
   -e APP_NAME=redstinger-nas -e APP_PORT=9000 \
-  -p 9000:9000 redstinger:local
+  --mount type=bind,src="$PWD/config.yaml",dst=/app/config.yaml,readonly \
+  -p 127.0.0.1:9000:9000 redstinger:local
 ```
 
 Gunicorn 和健康探针都通过同一个加载器读取 `APP_HOST`、`APP_PORT`，不再固定端口。修改容器端口后必须同步调整 `-p` 右侧的容器端口；Dockerfile 的 `EXPOSE 8000` 仅描述默认端口。若更改主机地址，请保持它能接收所需的容器外连接。
