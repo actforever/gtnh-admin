@@ -152,7 +152,7 @@ class DockerGTNHControl(GTNHControl):
             if container is None:
                 return
             # SDK 的 since 只用整秒，保留同秒重叠部分供游标去重。
-            start = int(datetime.fromisoformat(since).timestamp()) if since else 0
+            start = int(datetime.fromisoformat(since).timestamp()) if since else None
             chunks = container.logs(
                 stdout=True,
                 stderr=False,

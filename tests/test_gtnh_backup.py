@@ -937,3 +937,22 @@ def test_invalid_limit(monkeypatch, config_file):
     monkeypatch.setenv("GTNH_BACKUP_MAX_CONCURRENT", "0")
     with pytest.raises(ConfigError):
         load_config()
+
+
+def test_stdout_cursor_and_chunks(monkeypatch):
+    from contextlib import nullcontext
+
+    driver = object.__new__(control.DockerGTNHControl)
+    driver.engine_timeout = 1
+    calls = []
+
+    def logs(**kwargs):
+        calls.append(kwargs["since"])
+        return [b"2026-12-18T06:55:26.550389385Z he", b"llo\n"]
+
+    monkeypatch.setattr(driver, "_client", lambda **kw: nullcontext())
+    monkeypatch.setattr(driver, "_container", lambda client: SimpleNamespace(logs=logs))
+    [(stamp, line)] = driver.iter_stdout("")
+    assert line == "hello"
+    assert list(driver.iter_stdout(stamp)) == [(stamp, line)]
+    assert calls[0] is None and calls[1] > 0
