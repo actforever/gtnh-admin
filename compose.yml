@@ -9,20 +9,26 @@ services:
     ports:
       - "0.0.0.0:8000:8000"
     environment:
+      APP_HOST: 127.0.0.1
       APP_PORT: "8000"
+      APP_DOCS_ENABLED: true
       # java -Xms {XMS} -Xmx {XMX}
       GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_JVM_XMS: 12G
       GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_JVM_XMX: 12G
       # true|false - proxychains4; /path/to/proxychains
-      GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PROXYCHAINS: /usr/local/bin/proxychains
+      GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PROXYCHAINS: false
       GTNH_CONTROL_DRIVER_CONFIG_ENGINE_URL: unix:///var/run/docker.sock
       GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_NETWORK_MODE: bridge
-      GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PORTS: '["25565:25565"]'
+      GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PORTS: '["25565:25565", "25575:25575"]'
       GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_VOLUMES: '["/path/to/gtnh:/gtnh"]'
       # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_VOLUMES: '["./proxychains.conf:/etc/proxychains.conf", "/path/to/gtnh:/gtnh"]'
       GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_WORKING_DIR: /gtnh
       GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_IMAGE: gtnh:local
       GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_CONTAINER_NAME: gtnh
+      GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_EXTRA_HOSTS: '{"host.docker.internal":"host-gateway"}'
+      GTNH_RCON_HOST: host.docker.internal
+      GTNH_RCON_PORT: 25575
+      GTNH_RCON_PASSWORD: ${RCON_PASSWORD:?}
     # group_add:
     #   - ${DOCKER_GID:?}  # 执行 export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)
     volumes:
