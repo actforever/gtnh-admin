@@ -64,7 +64,7 @@ headers = {"X-Trace-ID": get_trace_id()}
 
 ## 容器文件日志
 
-默认无需修改镜像或增加挂载，使用 `docker logs` 查看。确需文件输出时，在 Linux/NAS 上预先创建对 UID 10001 可写的目录，例如 `/srv/redstinger/logs`：
+默认无需修改镜像或增加挂载，使用 `docker logs` 查看。确需文件输出时，在 Linux/NAS 上预先创建对容器运行用户（默认 root）可写的目录，例如 `/srv/redstinger/logs`：
 
 ```sh
 docker run -d --name redstinger --restart unless-stopped -p 8000:8000 \

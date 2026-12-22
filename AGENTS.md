@@ -46,7 +46,7 @@ def submit_tool_result(arguments): ...
 - gevent 并发测试在 Windows 本地隔离子进程中执行，使用回环假 RCON 与真实 gevent HTTP 请求，避免 monkey patch 污染 pytest 主进程；Linux Gunicorn、Docker 和真实 GTNH 仍由用户验收。
 - 容器使用 Docker Hub 官方 Python 基础镜像，通过 pip 安装固定版本 uv，不引用 GHCR 镜像。
 - Linux/NAS 代理通过预定义 build args 传入，不写入 Dockerfile 的 ENV。
-- 根目录 `compose.yml` 默认只发布回环端口，只读挂载 ./config.yaml，将 ./runtime 挂载到 /app/runtime。宿主机 Docker socket 和对应 group_add 必须默认注释，由部署者显式启用。
+- 根目录 `compose.yml` 默认发布到 `0.0.0.0:8000`，只读挂载 `./config.yaml`，将 `./runtime` 挂载到 `/app/runtime`，并挂载宿主机 Docker 套接字。`group_add` 默认注释。HTTP 无鉴权，部署时须限制访问，不使用本地 Engine 时移除套接字挂载。
 - 本地不调用 Docker（包括 config）。镜像构建和 Linux/NAS/GTNH 验收由用户在部署环境完成；准确记录未验证内容。
 - `health_check.enabled=false` 时健康接口为 404，Docker 部署必须禁用镜像探针（`--no-healthcheck`）；独立探针检测到模块关闭后明确失败且不发送 HTTP，不伪装健康。
 - 不提交虚拟环境、密钥、环境文件、缓存、日志或 IDE 状态。按当前用户要求，HTTP 接口暂不鉴权，未来统一实现；不设置独立 GTNH API token，不提供通用 shell、任意 RCON 命令或任意路径接口。
@@ -101,7 +101,7 @@ Co-authored-by: Codex <codex@openai.com>
 
 - app.docs.enabled / APP_DOCS_ENABLED 同时控制 /docs 和 /api/v1/openapi.json。app.docs.host/port 分别继承主地址。独立监听时仅提供只读文档，禁用 Try it out，主地址不提供文档，禁止通过 Host 头分流。业务 Blueprint 统一 /api/v1，健康检查 /api/v1/health。
 - gtnh_admin 使用 `api/`、`service/` 子包，当前包含生命周期控制（`control_api.py`、`control_service.py`）、资源文件快照恢复（`snapshot_api.py`、`snapshot_service.py`）与 RCON（`rcon_api.py`、`rcon_service.py`）。初始化和全部 GTNH 接口跟随 gtnh.enabled；启动只初始化本地工作区，不连接 Engine。
-- runtime/ 启动时创建并被 Git 忽略；GTNH 使用 runtime/gtnh/。Docker 中 /app/runtime 为 UID 10001 可写目录，所有 worker 共享目录与配置。
+- runtime/ 启动时创建并被 Git 忽略；GTNH 使用 runtime/gtnh/。镜像默认以 root（UID 0）运行，/app/runtime 须对运行用户可写，所有 worker 共享目录与配置。
 - 路径 /api/v1/gtnh/control/*：GET status/info，POST start/stop/restart/validate/cleanup；不接受外部参数，不提供任意目标接口。
 - driver 为对象，type=docker，config.engine/container 声明引擎与受限 Compose 风格参数。只使用 Engine 已有镜像，不拉取；未知配置项拒绝。
 - container_name 可省略、null 或空字符串。有效配置值优先；未配置时读取 runtime/gtnh/container_name，不存在才生成 redstinger-gtnh-<UUID>，在独立 container_name.lock 内原子持久化；已有名称直接读取，名称锁不用于启停。配置值不覆盖已有备用名称文件；生成文件损坏时拒绝重新生成，显式配置可覆盖。

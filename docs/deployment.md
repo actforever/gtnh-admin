@@ -12,11 +12,15 @@
 
 在项目根目录执行。只部署 redstinger 后端，GTNH 镜像、游戏目录及 RCON 服务需另行准备。
 
+启用 GTNH 前，检查 `compose.yml` 中优先于 YAML 的环境变量，替换 `/path/to/gtnh`，并确认游戏镜像内有指定的代理程序和 `/etc/proxychains.conf`。不使用代理时将 `GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PROXYCHAINS` 设为 `"false"`。
+
+> **部署前请限制访问。** Compose 默认发布 `0.0.0.0:8000` 并挂载宿主机 Docker 套接字，HTTP 接口尚未鉴权。仅本机使用时将端口映射改为 `127.0.0.1:8000:8000`。仅测试 HTTP 时请移除套接字挂载，关闭 GTNH 不会取消挂载。
+
 ```sh
 test -e config.yaml || cp config.example.yaml config.yaml
-# 编辑 config.yaml，确保容器 UID 10001 能读取它。启用 GTNH 时必须填写 RCON 密码。
-# 已有目录请检查 UID 10001 的写权限，不要覆盖原有数据。
-test -d "${REDSTINGER_RUNTIME:-./runtime}" || sudo install -d -o 10001 -g 10001 -m 0750 "${REDSTINGER_RUNTIME:-./runtime}"
+# 编辑 config.yaml，确保容器运行用户 能读取它。启用 GTNH 时必须填写 RCON 密码。
+# 已有目录请检查 容器运行用户的写权限，不要覆盖原有数据。
+test -d ./runtime || mkdir -m 0750 ./runtime
 docker compose config -q
 docker compose up -d --build
 docker compose ps
@@ -24,10 +28,11 @@ docker compose logs --tail=50 redstinger
 curl -fsS http://127.0.0.1:8000/api/v1/health
 ```
 
-- 配置文件只读挂载到 `/app/config.yaml`。容器固定监听 `0.0.0.0:8000`，宿主机只绑定回环地址。宿主机端口固定为 `8000`，如需修改，请编辑 `compose.yml` 中端口映射的中间一项。独立文档端口需另外发布。停用健康模块时在服务下增加 `healthcheck: {disable: true}`。
+- 配置文件只读挂载到 `/app/config.yaml`。容器固定监听 `0.0.0.0:8000`，宿主机默认发布到所有 IPv4 接口。宿主机端口固定为 `8000`，如需修改，请编辑 `compose.yml` 中端口映射的中间一项。独立文档端口需另外发布。停用健康模块时在服务下增加 `healthcheck: {disable: true}`。
 - 只验证 HTTP 时将 `gtnh.enabled` 设为 `false`。启用时将 `gtnh.rcon.host` 指向容器内可达的游戏服地址，容器内的 `127.0.0.1` 指向后端自身。健康检查通过仅表示 HTTP 可用，可分别访问 `/api/v1/gtnh/control/info` 和 `/api/v1/gtnh/rcon/info` 检查引擎与 RCON。
-- 默认不挂载宿主机 Docker 套接字。使用本机 Engine 时，在根目录 `compose.yml` 中同时取消套接字挂载和 `group_add` 的注释，运行 `export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)` 后再执行 Compose 命令。该权限可控制宿主机，请限制 HTTP 入口。未授权访问 Engine 时，控制和日志监听不可用。远程引擎可使用下文的双向 TLS 配置。
-- 默认将项目根目录的 `./runtime` 挂载到 `/app/runtime`。从旧版具名卷升级时，请先停止旧服务，备份并迁移整个卷的数据，避免丢失快照索引和控制状态。要复用已有数据或操作游戏存档，首次启动前设置 `export REDSTINGER_RUNTIME=/srv/redstinger/runtime`，确保 UID 10001 可写。按下文快照目录布局将游戏根目录放在同一挂载下，设置 `gtnh.snapshot.server_dir: /app/runtime/server`。切换挂载不会自动迁移数据。
+- 默认挂载 `/var/run/docker.sock`。常规 Linux 环境下，容器内 root 通常可直接访问该套接字，`group_add` 保持注释。若改用非 root 用户且套接字允许所属组读写，可取消 `group_add` 的注释，并在启动前执行 `export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)`。使用远程引擎时移除本地套接字挂载，按下文配置双向 TLS。
+- 默认将项目根目录的 `./runtime` 挂载到 `/app/runtime`。从旧版具名卷升级时，请先停止旧服务，备份并迁移整个卷的数据，避免丢失快照索引和控制状态。要复用已有数据或操作游戏存档，请修改 `compose.yml` 中对应的 `source` 并确认目录可写。按下文快照目录布局将游戏根目录放在同一挂载下，设置 `gtnh.snapshot.server_dir: /app/runtime/server`。切换挂载不会自动迁移数据。
+- 镜像默认以 root（UID 0）运行。由旧版 UID 10001 升级时，保留已有数据和属主。新文件可能归宿主机 root 所有，回退旧镜像或改用非 root 用户前，检查运行目录、快照和日志的读写权限。
 
 ## 单独构建与运行
 
@@ -104,7 +109,7 @@ volumes:
 
 container_name 可选：显式配置的名称直接作为控制目标，已有同名容器也会被管理；未配置时在 runtime/gtnh/container_name 生成并保存名称。后续配置值优先，详见配置说明。
 
-为 redstinger 持久挂载 /app/runtime，运行用户 UID 为 10001，宿主机 bind mount 必须可写。自动生成的容器名位于 /app/runtime/gtnh/container_name，所有 worker 共享此目录和同一配置。container_name.lock 仅用于首次名称生成，不参与启停；不要在运行时删除名称文件或名称锁文件。
+为 redstinger 持久挂载 /app/runtime，容器默认以 root（UID 0）运行，宿主机 bind mount 必须可写。自动生成的容器名位于 /app/runtime/gtnh/container_name，所有 worker 共享此目录和同一配置。container_name.lock 仅用于首次名称生成，不参与启停；不要在运行时删除名称文件或名称锁文件。
 
 以下仅供已准备好配置文件与可写 runtime 目录的 Linux 隔离环境使用：
 
@@ -113,13 +118,12 @@ docker run -d --name redstinger -p 127.0.0.1:8000:8000 \
   --mount type=bind,src=/srv/redstinger/config.yaml,dst=/app/config.yaml,readonly \
   --mount type=bind,src=/srv/redstinger/runtime,dst=/app/runtime \
   --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock \
-  --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   redstinger:local
 ~~~
 
 Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API 写操作。当前 HTTP 接口公开，入口应限定可信管理员。Engine 授权代理需允许版本/info、镜像检查、目标容器检查、创建、启动、停止，使用 cleanup 时还需允许按 ID 删除指定容器。无需拉取或删除镜像，也无需删除卷。
 
-远程使用 GTNH_CONTROL_DRIVER_CONFIG_ENGINE_URL=https://主机:2376 和 GTNH_CONTROL_DRIVER_CONFIG_ENGINE_CERT_DIR=/run/docker-certs，目录只读挂载 ca.pem、cert.pem、key.pem，确保 UID 10001 可读。验证证书主机名，参见 [Docker Engine 访问保护](https://docs.docker.com/engine/security/protect-access/)。
+远程使用 GTNH_CONTROL_DRIVER_CONFIG_ENGINE_URL=https://主机:2376 和 GTNH_CONTROL_DRIVER_CONFIG_ENGINE_CERT_DIR=/run/docker-certs，目录只读挂载 ca.pem、cert.pem、key.pem，确保容器运行用户可读。验证证书主机名，参见 [Docker Engine 访问保护](https://docs.docker.com/engine/security/protect-access/)。
 
 要求 API >= 1.41；应用启动只初始化本地工作区，info 请求才检查引擎健康。参数是 [Compose 风格](https://docs.docker.com/reference/compose-file/services/) 的受限子集，host 网络须 ports: []；完整规则见 [配置说明](configuration.md)。
 

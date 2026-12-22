@@ -73,7 +73,7 @@ redstinger/
 │   ├── run_gunicorn.sh           # Gunicorn 启动脚本
 │   └── run_werkzeug.py           # Werkzeug 开发服务入口
 ├── Dockerfile                   # 后端镜像
-├── compose.yml                  # 单独部署后端，默认不挂载 Docker 套接字
+├── compose.yml                  # 单独部署后端，默认挂载宿主机 Docker 套接字
 ├── runtime/                     # 启动创建，Git 忽略；GTNH 使用 gtnh/ 子目录
 ├── docs/                        # 项目文档
 └── tests/
@@ -173,20 +173,24 @@ export APP_PORT=8000
 
 ## 容器部署
 
+> **部署前请限制访问。** Compose 默认发布 `0.0.0.0:8000` 并挂载宿主机 Docker 套接字，HTTP 接口尚未鉴权。仅本机使用时将端口映射改为 `127.0.0.1:8000:8000`。仅测试 HTTP 时请移除套接字挂载，关闭 GTNH 不会取消挂载。
+
+启用 GTNH 前请按[部署说明](docs/deployment.md#compose-部署)替换 Compose 中的游戏目录占位路径并检查代理配置。
+
 在 Linux/NAS 项目根目录准备 `config.yaml`。首次部署可复制 `config.example.yaml`，启用 GTNH 时必须填写 RCON 密码。仅试运行 HTTP 服务时将 `gtnh.enabled` 设为 `false`。
 
 ```sh
-# 首次部署时创建运行目录。已有目录请检查 UID 10001 的写权限。
-test -d ./runtime || sudo install -d -o 10001 -g 10001 -m 0750 ./runtime
+# 首次部署时创建运行目录。已有目录请检查 容器运行用户的写权限。
+test -d ./runtime || mkdir -m 0750 ./runtime
 docker compose up -d --build
 curl -fsS http://127.0.0.1:8000/api/v1/health
 ```
 
-[Compose 配置](compose.yml)只读挂载配置文件，默认发布到宿主机 `127.0.0.1:8000`，运行数据保存在 `./runtime`。Docker 套接字默认关闭，控制 GTNH 容器前须配置引擎访问。详见[部署说明](docs/deployment.md#compose-部署)。
+[Compose 配置](compose.yml)只读挂载配置文件，运行数据保存在 `./runtime`。升级和挂载权限见[部署说明](docs/deployment.md#compose-部署)。
 
 需要代理构建时，使用 `docker compose build --build-arg HTTP_PROXY --build-arg HTTPS_PROXY` 传入当前环境中的代理，再执行 `docker compose up -d --no-build`。
 
-镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn/gevent，由非 root 用户运行，默认监听容器的 `0.0.0.0:8000`。生产配置为 2 个 gevent worker、每个 worker 连接上限 64，关闭应用预加载；保留镜像的 Gunicorn 启动方式。通过 `APP_NAME`、`APP_HOST`、`APP_PORT` 覆盖应用配置，Gunicorn 和健康探针读取同一配置；更改端口时同步调整 `-p` 映射。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。关闭健康检查模块时，Docker 启动必须加 `--no-healthcheck`；独立探针会明确报错，不会把停用状态当作健康。
+镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn/gevent，默认以 root（UID 0）运行，默认监听容器的 `0.0.0.0:8000`。生产配置为 2 个 gevent worker、每个 worker 连接上限 64，关闭应用预加载；保留镜像的 Gunicorn 启动方式。通过 `APP_NAME`、`APP_HOST`、`APP_PORT` 覆盖应用配置，Gunicorn 和健康探针读取同一配置；更改端口时同步调整 `-p` 映射。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。关闭健康检查模块时，Docker 启动必须加 `--no-healthcheck`；独立探针会明确报错，不会把停用状态当作健康。
 
 
 ## 日志

@@ -58,7 +58,7 @@ SQLite 的 `snapshot` 表存储 ZIP、目录快照索引与展示元数据，`sn
 
 ## 配置与日志
 
-utils/config.py 安全加载固定位置 config.yaml，环境变量优先，停用模块跳过业务校验；具体规则见 [配置说明](configuration.md)。运行目录不依赖 cwd；Docker 为 UID 10001 创建可写 /app/runtime。
+utils/config.py 安全加载固定位置 config.yaml，环境变量优先，停用模块跳过业务校验；具体规则见 [配置说明](configuration.md)。运行目录不依赖 cwd；镜像默认以 root（UID 0）运行，应用启动时创建 /app/runtime。使用绑定挂载时须预先创建可写的宿主机目录。
 
 日志默认控制台，LOG_DIR 非空才写文件，使用 concurrent-log-handler 支持多进程轮转。Flask logger 共用业务日志器，请求 trace 不串用；不配置第三方/root logger，不记录凭据或原始敏感异常。详见 [日志说明](logging.md)。
 

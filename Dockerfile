@@ -19,13 +19,7 @@ COPY config.example.yaml ./config.yaml
 COPY deploy/gunicorn.conf.py deploy/run_gunicorn.sh ./deploy/
 COPY src ./src
 
-RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin redstinger \
-    && mkdir -p /app/runtime \
-    && chown redstinger:redstinger /app/runtime
-USER redstinger
-
 EXPOSE 8000
-
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python", "-m", "health_check.probe"]
 
