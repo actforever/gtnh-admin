@@ -26,8 +26,8 @@ from gtnh_admin.service import control_service as service
 from utils import runtime
 from utils.config import ConfigError, load_config
 
-BASE = "/api/v1/gtnh/control"
-PREFIX = "GTNH_CONTROL_DRIVER_CONFIG_"
+BASE = "/api/v1/gtnh/server"
+PREFIX = "GTNH_SERVER_DRIVER_CONFIG_"
 
 
 @pytest.fixture
@@ -199,7 +199,7 @@ def writes(engine):
 
 def test_default_java_command_without_jvm_settings(engine, config_file):
     doc = yaml.safe_load(config_file.read_text(encoding="utf-8"))
-    container = doc["gtnh"]["control"]["driver"]["config"]["container"]
+    container = doc["gtnh"]["server"]["driver"]["config"]["container"]
     del container["jvm"], container["proxychains"]
     config_file.write_text(yaml.safe_dump(doc), encoding="utf-8")
     assert create_app().test_client().post(BASE + "/validate").status_code == 200
@@ -218,7 +218,7 @@ def test_default_java_command_without_jvm_settings(engine, config_file):
 @pytest.mark.parametrize("binary", ["proxychains", "/usr/local/bin/proxychains4"])
 def test_proxychains_binary_from_yaml(engine, config_file, binary):
     doc = yaml.safe_load(config_file.read_text(encoding="utf-8"))
-    doc["gtnh"]["control"]["driver"]["config"]["container"]["proxychains"] = binary
+    doc["gtnh"]["server"]["driver"]["config"]["container"]["proxychains"] = binary
     config_file.write_text(yaml.safe_dump(doc), encoding="utf-8")
     assert create_app().test_client().post(BASE + "/validate").status_code == 200
     assert engine.created_body["Entrypoint"] == [
@@ -782,6 +782,9 @@ def test_parameters_are_rejected_and_docs_match_new_routes(engine):
     for action in ("start", "stop", "restart", "validate", "cleanup", "status", "info"):
         method = "get" if action in ("status", "info") else "post"
         assert method in spec["paths"][BASE + "/" + action]
+        old = "/api/v1/gtnh/control/" + action
+        assert old not in spec["paths"]
+        assert engine.client.open(old, method=method.upper()).status_code == 404
         assert engine.client.get("/api/v1/gtnh/" + action).status_code == 404
     for action in ("start", "stop"):
         assert {"200", "202"} <= spec["paths"][BASE + "/" + action]["post"][
@@ -803,8 +806,23 @@ def test_runtime_initializes_even_with_modules_disabled(monkeypatch):
     assert app.test_client().get("/api/v1/openapi.json").json["paths"] == {}
 
 
+@pytest.mark.parametrize("source", ["yaml", "env"])
+def test_old_control_settings_require_migration(config_file, monkeypatch, source):
+    if source == "yaml":
+        document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+        gtnh = document["gtnh"]
+        gtnh["control"] = gtnh.pop("server")
+        config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
+    else:
+        monkeypatch.setenv("GTNH_CONTROL_TIMEOUT", "10")
+    with pytest.raises(ConfigError, match="GTNH_SERVER_"):
+        load_config()
+    monkeypatch.setenv("GTNH_ENABLED", "false")
+    assert load_config()["gtnh"] == {"enabled": False}
+
+
 def test_disabling_gtnh_skips_driver_validation_and_initialization(monkeypatch):
-    monkeypatch.setenv("GTNH_CONTROL_TIMEOUT", "invalid")
+    monkeypatch.setenv("GTNH_SERVER_TIMEOUT", "invalid")
     monkeypatch.setenv("GTNH_RCON_PORT", "invalid")
     monkeypatch.setenv("GTNH_ENABLED", "false")
     app = create_app()
@@ -862,7 +880,7 @@ def test_host_network_rejects_ports_and_environment_supplies_missing_sections(
     monkeypatch.setenv(PREFIX + "CONTAINER_PORTS", "[]")
     loaded = load_config()
     assert (
-        loaded["gtnh"]["control"]["driver"]["config"]["container"]["image"]
+        loaded["gtnh"]["server"]["driver"]["config"]["container"]["image"]
         == "test:local"
     )
 
@@ -969,7 +987,7 @@ def test_control_follows_only_gtnh_switch(
     if environment is not None:
         monkeypatch.setenv("GTNH_ENABLED", environment)
     # 旧环境变量不再影响控制器，模块开关是唯一依据。
-    monkeypatch.setenv("GTNH_CONTROL_ENABLED", "false")
+    monkeypatch.setenv("GTNH_SERVER_ENABLED", "false")
     app = create_app()
     assert ("gtnh_control" in app.extensions) is expected
     assert (runtime.RUNTIME_PATH / "gtnh").exists() is expected
@@ -980,7 +998,7 @@ def test_control_follows_only_gtnh_switch(
 
 def test_removed_control_switch_is_rejected_in_enabled_module(config_file):
     document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
-    document["gtnh"]["control"]["enabled"] = False
+    document["gtnh"]["server"]["enabled"] = False
     config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
     with pytest.raises(ConfigError, match="enabled"):
         load_config()
@@ -988,7 +1006,7 @@ def test_removed_control_switch_is_rejected_in_enabled_module(config_file):
 
 def test_common_container_options_from_yaml_reach_engine(engine, config_file):
     document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
-    document["gtnh"]["control"]["driver"]["config"]["container"].update(
+    document["gtnh"]["server"]["driver"]["config"]["container"].update(
         working_dir="/server",
         user=1000,
         hostname="gtnh",
@@ -1037,7 +1055,7 @@ def test_restart_policy_translates_to_engine(
     engine, monkeypatch, value, policy, retries
 ):
     monkeypatch.setenv(PREFIX + "CONTAINER_RESTART", value)
-    engine.control.driver_config = load_config()["gtnh"]["control"]["driver"]["config"]
+    engine.control.driver_config = load_config()["gtnh"]["server"]["driver"]["config"]
     assert finish(engine, "start")["status"] == "succeeded"
     assert engine.created_body["HostConfig"]["RestartPolicy"] == {
         "Name": policy,
@@ -1072,12 +1090,12 @@ def test_common_option_environment_overrides_yaml(
     config_file, monkeypatch, field, value, expected
 ):
     document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
-    document["gtnh"]["control"]["driver"]["config"]["container"][field] = {
+    document["gtnh"]["server"]["driver"]["config"]["container"][field] = {
         "invalid": True
     }
     config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
     monkeypatch.setenv(PREFIX + "CONTAINER_" + field.upper(), value)
-    container = load_config()["gtnh"]["control"]["driver"]["config"]["container"]
+    container = load_config()["gtnh"]["server"]["driver"]["config"]["container"]
     assert container[field] == expected
 
 
@@ -1133,7 +1151,7 @@ def test_invalid_common_container_option_fails_at_config_load(
     config_file, field, value
 ):
     document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
-    document["gtnh"]["control"]["driver"]["config"]["container"][field] = value
+    document["gtnh"]["server"]["driver"]["config"]["container"][field] = value
     config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
     with pytest.raises(ConfigError):
         load_config()
@@ -1154,11 +1172,9 @@ def test_invalid_common_container_option_fails_at_config_load(
 )
 def test_removed_container_options(config_file, monkeypatch, field):
     monkeypatch.setenv(PREFIX + "CONTAINER_" + field.upper(), "unused")
-    assert (
-        field not in load_config()["gtnh"]["control"]["driver"]["config"]["container"]
-    )
+    assert field not in load_config()["gtnh"]["server"]["driver"]["config"]["container"]
     doc = yaml.safe_load(config_file.read_text(encoding="utf-8"))
-    doc["gtnh"]["control"]["driver"]["config"]["container"][field] = (
+    doc["gtnh"]["server"]["driver"]["config"]["container"][field] = (
         {} if field == "labels" else None
     )
     config_file.write_text(yaml.safe_dump(doc), encoding="utf-8")
@@ -1168,7 +1184,7 @@ def test_removed_container_options(config_file, monkeypatch, field):
 
 def test_memory_reservation_cannot_exceed_limit(config_file):
     document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
-    document["gtnh"]["control"]["driver"]["config"]["container"].update(
+    document["gtnh"]["server"]["driver"]["config"]["container"].update(
         mem_limit="1g", mem_reservation="2g"
     )
     config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
@@ -1372,25 +1388,25 @@ def test_optional_container_name_and_environment_priority(
     config_file, monkeypatch, name
 ):
     document = yaml.safe_load(config_file.read_text(encoding="utf-8"))
-    container = document["gtnh"]["control"]["driver"]["config"]["container"]
+    container = document["gtnh"]["server"]["driver"]["config"]["container"]
     container["container_name"] = name
     config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
     assert (
-        load_config()["gtnh"]["control"]["driver"]["config"]["container"][
+        load_config()["gtnh"]["server"]["driver"]["config"]["container"][
             "container_name"
         ]
         == name
     )
     monkeypatch.setenv(PREFIX + "CONTAINER_CONTAINER_NAME", "environment-gtnh")
     assert (
-        load_config()["gtnh"]["control"]["driver"]["config"]["container"][
+        load_config()["gtnh"]["server"]["driver"]["config"]["container"][
             "container_name"
         ]
         == "environment-gtnh"
     )
     monkeypatch.setenv(PREFIX + "CONTAINER_CONTAINER_NAME", "")
     assert (
-        load_config()["gtnh"]["control"]["driver"]["config"]["container"][
+        load_config()["gtnh"]["server"]["driver"]["config"]["container"][
             "container_name"
         ]
         == ""
@@ -1531,7 +1547,7 @@ def test_image_lookup_failure_does_not_accept_task(engine):
 
 def test_app_passes_configured_timeouts_to_controller(engine, monkeypatch):
     monkeypatch.setenv(PREFIX + "ENGINE_TIMEOUT", "3")
-    monkeypatch.setenv("GTNH_CONTROL_TIMEOUT", "17")
+    monkeypatch.setenv("GTNH_SERVER_TIMEOUT", "17")
     control = create_app().extensions["gtnh_control"]
     assert control.engine_timeout == 3
     assert control.control_timeout == 17

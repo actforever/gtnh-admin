@@ -64,17 +64,17 @@ gtnh.enabled 是 GTNH 模块唯一开关：启用时校验驱动与 RCON 配置�
 
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
-| gtnh.control.timeout | GTNH_CONTROL_TIMEOUT | 120，整次后台任务总秒数，重启两步共用，不是 Docker 停止宽限期 |
-| gtnh.control.driver.type | GTNH_CONTROL_DRIVER_TYPE | docker |
-| gtnh.control.driver.config.engine.url | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_URL | unix:///var/run/docker.sock |
-| gtnh.control.driver.config.engine.cert_dir | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_CERT_DIR | 空；HTTPS 时为包含 ca.pem、cert.pem、key.pem 的绝对目录 |
-| gtnh.control.driver.config.engine.timeout | GTNH_CONTROL_DRIVER_CONFIG_ENGINE_TIMEOUT | 5，Engine 同步检查、按需创建或清理的总秒数 |
+| gtnh.server.timeout | GTNH_SERVER_TIMEOUT | 120，整次后台任务总秒数，重启两步共用，不是 Docker 停止宽限期 |
+| gtnh.server.driver.type | GTNH_SERVER_DRIVER_TYPE | docker |
+| gtnh.server.driver.config.engine.url | GTNH_SERVER_DRIVER_CONFIG_ENGINE_URL | unix:///var/run/docker.sock |
+| gtnh.server.driver.config.engine.cert_dir | GTNH_SERVER_DRIVER_CONFIG_ENGINE_CERT_DIR | 空；HTTPS 时为包含 ca.pem、cert.pem、key.pem 的绝对目录 |
+| gtnh.server.driver.config.engine.timeout | GTNH_SERVER_DRIVER_CONFIG_ENGINE_TIMEOUT | 5，Engine 同步检查、按需创建或清理的总秒数 |
 
-应用工厂将 engine.timeout 作为 engine_timeout、gtnh.control.timeout 作为 control_timeout 显式传入 DockerGTNHControl，分别限制同步操作（含创建和清理）和后台启停；配置文件与环境变量仍使用上表名称。
+应用工厂将 engine.timeout 作为 engine_timeout、gtnh.server.timeout 作为 control_timeout 显式传入 DockerGTNHControl，分别限制同步操作（含创建和清理）和后台启停；配置文件与环境变量仍使用上表名称。
 
 Engine 支持显式 Unix socket 或 https://主机:端口 加双向 TLS，不使用 Docker CLI 的当前 context，不接受带凭据的 URL。要求 Engine API >= 1.41。
 
-container 的环境变量统一使用前缀 GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_：
+container 的环境变量统一使用前缀 GTNH_SERVER_DRIVER_CONFIG_CONTAINER_：
 
 | container 字段 | 环境变量后缀 | 规则 |
 | --- | --- | --- |
@@ -111,15 +111,15 @@ container_name 的非空配置优先（环境变量 > YAML）；否则读取 run
 环境变量中的 PORTS、VOLUMES、ENVIRONMENT、DNS、EXTRA_HOSTS 使用 JSON；布尔值用 true/false，其他字段使用普通字符串或数值文本。例如：
 
 ~~~sh
-export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_WORKING_DIR=/server
-export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_USER=1000:1000
-export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_MEM_LIMIT=8g
-export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_CPUS=2.5
-export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_RESTART=unless-stopped
-export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_NETWORK_MODE=host
-export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PORTS='[]'
-export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_VOLUMES='["/srv/gtnh:/server:rw"]'
-export GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_ENVIRONMENT='{"EULA":"true"}'
+export GTNH_SERVER_DRIVER_CONFIG_CONTAINER_WORKING_DIR=/server
+export GTNH_SERVER_DRIVER_CONFIG_CONTAINER_USER=1000:1000
+export GTNH_SERVER_DRIVER_CONFIG_CONTAINER_MEM_LIMIT=8g
+export GTNH_SERVER_DRIVER_CONFIG_CONTAINER_CPUS=2.5
+export GTNH_SERVER_DRIVER_CONFIG_CONTAINER_RESTART=unless-stopped
+export GTNH_SERVER_DRIVER_CONFIG_CONTAINER_NETWORK_MODE=host
+export GTNH_SERVER_DRIVER_CONFIG_CONTAINER_PORTS='[]'
+export GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES='["/srv/gtnh:/server:rw"]'
+export GTNH_SERVER_DRIVER_CONFIG_CONTAINER_ENVIRONMENT='{"EULA":"true"}'
 ~~~
 
 DockerGTNHControl 在创建容器时覆盖镜像的 ENTRYPOINT 和 CMD，使用以下命令直接启动 Java。工作目录必须含有两个命令中引用的文件。
@@ -128,25 +128,27 @@ DockerGTNHControl 在创建容器时覆盖镜像的 ENTRYPOINT 和 CMD，使用�
 java -Xms12G -Xmx12G -Dfml.readTimeout=180 @java9args.txt -jar lwjgl3ify-forgePatches.jar nogui
 ```
 
-堆大小为正整数加 K、M 或 G，单位忽略大小写。xms 不能大于 xmx。请根据可用内存调整两项，并为 JVM 堆外内存留出空间。环境变量分别为 GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_JVM_XMS、GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_JVM_XMX 和 GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PROXYCHAINS。代理环境变量中的 true 和 false 忽略大小写，其他值作为程序名或绝对路径保留原始大小写。
+堆大小为正整数加 K、M 或 G，单位忽略大小写。xms 不能大于 xmx。请根据可用内存调整两项，并为 JVM 堆外内存留出空间。环境变量分别为 GTNH_SERVER_DRIVER_CONFIG_CONTAINER_JVM_XMS、GTNH_SERVER_DRIVER_CONFIG_CONTAINER_JVM_XMX 和 GTNH_SERVER_DRIVER_CONFIG_CONTAINER_PROXYCHAINS。代理环境变量中的 true 和 false 忽略大小写，其他值作为程序名或绝对路径保留原始大小写。
 
 YAML 中请使用未加引号的布尔值。设置 `proxychains: true` 时，控制器在 java 前添加 `proxychains4 -f /etc/proxychains.conf`。设置 `proxychains: proxychains` 或 `proxychains: /usr/local/bin/proxychains4` 可替换可执行文件。只接受单个文件名或容器内绝对路径，不支持相对路径、空格、额外参数或 shell 表达式。镜像原有的初始化脚本不会执行，所需文件和环境应提前准备好。
 
 restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)，不是 redstinger 对失败 API 操作的自动重试；POST stop 保留容器。处于 restarting 的容器也会先停止；stop 不覆盖容器 StopTimeout 或 Engine 默认宽限期，等待到期由 Engine 终止进程。stop 成功后不追加状态确认查询。退出码和 OOM 记录不阻止再次启动。
 
-参数只在创建容器时应用。若需更换镜像、挂载或其他创建参数，请先备份并核对持久化数据，停止游戏并确认 stopped，调用 POST /api/v1/gtnh/control/cleanup 清理旧容器，再更新配置并重启全部 worker。新配置加载后，首次 validate、start 或 restart 会在缺失时创建实例。普通 restart 不会重建容器。
+参数只在创建容器时应用。若需更换镜像、挂载或其他创建参数，请先备份并核对持久化数据，停止游戏并确认 stopped，调用 POST /api/v1/gtnh/server/cleanup 清理旧容器，再更新配置并重启全部 worker。新配置加载后，首次 validate、start 或 restart 会在缺失时创建实例。普通 restart 不会重建容器。
 
 ## 旧配置迁移
 
+- 生命周期接口改用 /api/v1/gtnh/server/*。将 gtnh.control 整节改名为 gtnh.server，并把 GTNH_CONTROL_* 改为 GTNH_SERVER_*，包括本地 compose.yml 中的变量。启用 GTNH 时旧名称会触发启动错误。
+
 - 顶层 rcon 映射移到 gtnh.rcon；RCON_HOST/PORT/PASSWORD/TIMEOUT 改为 GTNH_RCON_HOST/PORT/PASSWORD/TIMEOUT。删除 RCON_ENABLED 或早期 GTNH_RCON_ENABLED，接口统一随 gtnh.enabled。
 - /api/v1/rcon/* 改为 /api/v1/gtnh/rcon/*，旧路径返回 404。
-- 删除 gtnh.control.enabled；GTNH_CONTROL_ENABLED 不再读取，统一使用 gtnh.enabled / GTNH_ENABLED。
+- 删除旧 gtnh.control.enabled 和 GTNH_CONTROL_ENABLED，统一使用 gtnh.enabled / GTNH_ENABLED。
 - gtnh.enabled 缺省仍为 true；启用时必须提供驱动的 image，container_name 可选，只运行其他模块时设置 gtnh.enabled: false。
 - 更早的 gtnh.rcon_host/rcon_port/rcon_password/rcon_timeout 扁平字段改为 gtnh.rcon.host/port/password/timeout。
-- 字符串 gtnh.control.driver 改为对象，驱动名放在 driver.type。
+- 字符串 gtnh.server.driver 改为对象，驱动名放在 driver.type。
 - engine_url、cert_dir 移到 driver.config.engine.url/cert_dir。
 - container_name 移到 driver.config.container.container_name，并配置 image 和持久化挂载。
-- 旧 GTNH_CONTROL_ENGINE_URL/CONTAINER_NAME/CERT_DIR/DRIVER 环境变量不再读取。
+- 删除旧 GTNH_CONTROL_ENGINE_URL/CONTAINER_NAME/CERT_DIR/DRIVER 环境变量。
 - 升级时从 container 中删除 entrypoint、command、labels、pids_limit、tty、stdin_open、read_only 和 init，即使值为 null 或空映射也要删除。启用 GTNH 时这些旧键会触发未知字段错误。对应环境变量不再读取。
 - 直接使用配置的 container_name 管理同名容器，不再校验归属标签；旧 operation.lock、owner、owner.lock、operation.json 不再读取，残留无需清理。升级后重启所有 worker。
 

@@ -88,7 +88,7 @@ def create_app() -> Flask:
         from gtnh_admin.service.control_service import DockerGTNHControl
         from gtnh_admin.service.snapshot_service import GTNHSnapshotService
 
-        control = config["gtnh"]["control"]
+        control = config["gtnh"]["server"]
         app.extensions["gtnh_control"] = DockerGTNHControl(
             control,
             runtime / "gtnh",

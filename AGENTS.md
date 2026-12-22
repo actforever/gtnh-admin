@@ -92,7 +92,7 @@ Co-authored-by: Codex <codex@openai.com>
 - /api/v1/gtnh/snapshot 下统一提供 GET list、status 和 POST create、metadata、delete、restore。写操作使用 snapshot_id，恢复仅通过 POST restore?snapshot_id=UUID。每次成功切换将原进度保存为以 operation_id 标识的目录快照。status 只返回单次恢复状态，不提供历史列表和操作回滚。gtnh.snapshot.server_dir 须为绝对路径。
 - GTNHControl.iter_stdout(since, follow=True) 持续读取标准输出。stdout.py 的 StdoutListener 通过 listener.lock 选主，在 gevent greenlet 内监听。EventBus 同步发布到 LifecycleHandler 和 SnapshotHandler。stdout_cursor 记录续读位置，snapshot_stream 按 server_dir 存储快照事件去重位置和占用。手动提交前预留名额，定时任务也计入 gtnh.snapshot.max_concurrent（默认 1），Created 对应文件 ready 后释放。冲突操作须先补读并检查。
 - SQLite 位于 runtime/gtnh/data.db。snapshot 表保存 ZIP 和目录索引，snapshot_restore 保留恢复状态和目录校验信息，snapshot_stream 保存日志游标及占用。升级时事务迁移旧表，冲突时拒绝覆盖。模组 ZIP 存在 backups/，文件名只读。display_name 和 description 绑定 snapshot_id，文件身份变化后不得继承旧元数据。写操作只认 UUID，拒绝链接、穿越、写入中或无效的 ZIP。扫描和解压交给 gevent 线程池。
-- restore 记录 restart_after，持有独占 maintenance.lock 到任务结束。服务 started 时先校验和解压，再直接停止到 stopped、切换，最后启动并等待 started；服务 stopped 时结束后保持停止。外部生命周期接口无法插入该窗口，control status 返回 restoring。
+- restore 记录 restart_after，持有独占 maintenance.lock 到任务结束。服务 started 时先校验和解压，再直接停止到 stopped、切换，最后启动并等待 started；服务 stopped 时结束后保持停止。外部生命周期接口无法插入该窗口，server status 返回 restoring。
 - 禁止原地覆盖、跨挂载复制删除。只切换 World/ 与 visualprospecting/。runtime/gtnh/snapshot/{staging,directories}/<任务 UUID> 保留解压数据与目录快照，须与存档共用可重命名的挂载。恢复目录快照须传 snapshot_id，复制该操作前存档至 staging，每次成功恢复均产生独立目录快照。按 gtnh.snapshot.max_pre_restore（默认 5）清理超额快照。
 - 切换成功但重新启动失败记录 succeeded_start_failed，世界不得回退，服务保持停止。maintenance.lock 由启动、停止和重启从派发前共享持有到任务结束，restore 与手动快照独占。SQLite 记录目录切换和停服/启动进度，失败逆序还原，切换中断或补偿失败须阻止启动并人工核对。
 - 修改快照行为须使用临时目录和 ZIP 验证失败、并发、进程退出、两类快照的恢复，真实挂载和 GTNH 由用户验收。
@@ -102,13 +102,13 @@ Co-authored-by: Codex <codex@openai.com>
 - app.docs.enabled / APP_DOCS_ENABLED 同时控制 /docs 和 /api/v1/openapi.json。app.docs.host/port 分别继承主地址。独立监听时仅提供只读文档，禁用 Try it out，主地址不提供文档，禁止通过 Host 头分流。业务 Blueprint 统一 /api/v1，健康检查 /api/v1/health。
 - gtnh_admin 使用 `api/`、`service/` 子包，当前包含生命周期控制（`control_api.py`、`control_service.py`）、资源文件快照恢复（`snapshot_api.py`、`snapshot_service.py`）与 RCON（`rcon_api.py`、`rcon_service.py`）。初始化和全部 GTNH 接口跟随 gtnh.enabled；启动只初始化本地工作区，不连接 Engine。
 - runtime/ 启动时创建并被 Git 忽略；GTNH 使用 runtime/gtnh/。镜像默认以 root（UID 0）运行，/app/runtime 须对运行用户可写，所有 worker 共享目录与配置。
-- 路径 /api/v1/gtnh/control/*：GET status/info，POST start/stop/restart/validate/cleanup；不接受外部参数，不提供任意目标接口。
+- 生命周期配置为 gtnh.server.*，环境变量为 GTNH_SERVER_*。路径 /api/v1/gtnh/server/*：GET status/info，POST start/stop/restart/validate/cleanup；不接受外部参数，不提供任意目标接口。
 - driver 为对象，type=docker，config.engine/container 声明引擎与受限 Compose 风格参数。只使用 Engine 已有镜像，不拉取；未知配置项拒绝。
 - container_name 可省略、null 或空字符串。有效配置值优先；未配置时读取 runtime/gtnh/container_name，不存在才生成 redstinger-gtnh-<UUID>，在独立 container_name.lock 内原子持久化；已有名称直接读取，名称锁不用于启停。配置值不覆盖已有备用名称文件；生成文件损坏时拒绝重新生成，显式配置可覆盖。
 - 容器仅通过准确名称选择，后续写操作固定 ID；允许管理已有同名容器，不校验 owner 标签，不创建或读取 operation.lock/owner/owner.lock/operation.json，不继承历史 unconfirmed_stop。不支持配置 labels、pids_limit、tty、stdin_open、read_only 或 init。
 - 常用容器参数同时覆盖 YAML/环境变量校验和 SDK 映射；cpus 转 nano_cpus，restart 转 restart_policy，可选 null 不传给 Engine。配置加载器不得导入 Docker，保持停用模块依赖隔离。
 - DockerGTNHControl 固定生成容器入口和命令，以 Java 启动 GTNH，使用整合包 @java9args.txt，container.jvm.xms/xmx 默认 12G。不接受 entrypoint 或 command 配置。container.proxychains 为 bool | str，默认 false，true 使用 proxychains4，字符串指定单个可执行文件名或容器内绝对路径。启用时在 java 前添加代理程序和 -f /etc/proxychains.conf，镜像和代理配置由部署方提供。
-- DockerGTNHControl 构造时显式传入 engine_timeout、control_timeout；应用工厂分别从 engine.timeout、gtnh.control.timeout 读取。查询与后台任务使用各自的 timeout，不使用 write 布尔开关选择超时。
+- DockerGTNHControl 构造时显式传入 engine_timeout、control_timeout；应用工厂分别从 engine.timeout、gtnh.server.timeout 读取。查询与后台任务使用各自的 timeout，不使用 write 布尔开关选择超时。
 - DockerGTNHControl 的 start/stop/restart 各自包含预检查、后台任务和返回逻辑，不通过 action 字符串统一分派；只复用连接、镜像校验、底层命令和错误处理。
 - GTNHControl.validate 是抽象方法，由各驱动负责检查并按需准备资源，不启动服务。DockerGTNHControl.validate 按准确名称检查容器，缺失时使用本地镜像创建，创建受共享维护锁和 engine.timeout 限制。start 和 restart 自动调用 validate。status 和 stop 在容器缺失时返回 stopped，不创建资源。已有容器沿用原配置，普通重启不会应用新的镜像、环境变量、端口或挂载。 存档任务期间 status 仅读取实况，info 和 maintenance_service_state 不创建容器。应用初始化不访问 Engine。
 - GTNH 的 message 简洁描述当前阶段、提交动作或直接错误，对外统一以“服务”表述，不暴露“容器”“Docker”“镜像”“RCON”等底层实现细节；保留“未确认”“未执行”等必要区别。阶段文案使用“服务正在启动/已经启动/正在停止/已经停止/正在重启”，详细语义写入文档。
@@ -118,7 +118,7 @@ Co-authored-by: Codex <codex@openai.com>
 - 后台执行前再次检查准确名称与当前状态，随后固定容器 ID 操作。并发请求由 Engine 处理冲突，后端不串行化多步操作，不承诺 start/stop/restart 组合原子性。
 - status 优先读取共享存档任务状态，存在活跃 restore 时返回 restoring。否则读取 Engine，data 返回 state/running/ready/checked_at（不暴露 container_id）。进程运行时使用 service_phase 中不早于 Docker StartedAt 的事件。启动完成为 started，开始停服为 stopping，进程退出才为 stopped。控制器不调用 RCON。
 - info 仅返回控制器 healthy 与 elapsed_ms，异常说明放顶层 message，不暴露 url、驱动类型、Engine/宿主机信息、凭据或证书；URL 配置仍只允许 Unix socket 或 HTTPS 双向 TLS。
-- 支持停止 restarting 容器。stop 不传 timeout，沿用 StopTimeout 或 Engine 默认宽限期，禁止无限等待。后台任务受 gtnh.control.timeout 限制，超时不取消 Engine 操作。复用 created/exited，不按退出码或 OOM 拦截。实际启停前校验停止信号及 AutoRemove，常规启停禁止删除容器或卷。普通 start/stop 后不追加查询。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。失败记录安全日志，不自动重试。
+- 支持停止 restarting 容器。stop 不传 timeout，沿用 StopTimeout 或 Engine 默认宽限期，禁止无限等待。后台任务受 gtnh.server.timeout 限制，超时不取消 Engine 操作。复用 created/exited，不按退出码或 OOM 拦截。实际启停前校验停止信号及 AutoRemove，常规启停禁止删除容器或卷。普通 start/stop 后不追加查询。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。失败记录安全日志，不自动重试。
 - worker 退出不自动恢复任务；后续请求重新判断状态。名称生成锁随进程退出释放，文件可保留。升级须重启所有 worker，旧文件残留无需清理。
 - 本地用真实 SDK 加模拟 HTTP 验证缺失时创建、启停复用、失败和并发；覆盖重复请求独立提交、旧操作锁忽略、容器名跨进程复用与配置优先级。真实 Linux/Gunicorn/Engine/GTNH 验收由用户完成，见 docs/deployment.md。
 

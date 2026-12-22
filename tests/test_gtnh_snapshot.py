@@ -399,11 +399,10 @@ def test_online_restore_preserves_running_service(site, monkeypatch):
     def stop():
         check_world(site.server, b"old")
         assert (
-            other.get("/api/v1/gtnh/control/status").json["data"]["state"]
-            == "restoring"
+            other.get("/api/v1/gtnh/server/status").json["data"]["state"] == "restoring"
         )
         for action in ("stop", "restart", "cleanup"):
-            assert other.post("/api/v1/gtnh/control/" + action).status_code == 409
+            assert other.post("/api/v1/gtnh/server/" + action).status_code == 409
         calls.append("stop")
         container.status = "exited"
         return {"status": "succeeded"}
@@ -411,7 +410,7 @@ def test_online_restore_preserves_running_service(site, monkeypatch):
     def start():
         assert container.status == "exited"
         check_world(site.server, b"new")
-        assert other.post("/api/v1/gtnh/control/start").status_code == 409
+        assert other.post("/api/v1/gtnh/server/start").status_code == 409
         assert other.post(BASE + "/create").status_code == 409
         calls.append("start")
         container.status = "running"
@@ -424,7 +423,7 @@ def test_online_restore_preserves_running_service(site, monkeypatch):
     assert result["restart_after"] is True
     assert calls == ["stop", "start"]
     check_world(site.service.root / "directories" / result["operation_id"], b"old")
-    assert other.get("/api/v1/gtnh/control/status").json["data"]["state"] == "started"
+    assert other.get("/api/v1/gtnh/server/status").json["data"]["state"] == "started"
     check_world(site.server, b"new")
 
 
@@ -692,7 +691,7 @@ def test_failed_compensation_blocks_launch_and_further_writes(site, monkeypatch)
     )
     client = create_app().test_client()
     for action in ("start", "restart"):
-        assert client.post("/api/v1/gtnh/control/" + action).status_code == 409
+        assert client.post("/api/v1/gtnh/server/" + action).status_code == 409
     assert (
         site.service.root / "directories" / result["operation_id"] / "World/level.dat"
     ).read_bytes() == b"old"
@@ -751,8 +750,8 @@ def test_active_restore_excludes_start_and_delete_across_apps(site, monkeypatch)
     other = create_app().test_client()
     assert other.get(BASE + "/status").json["data"]["state"] == "preparing"
     for action in ("start", "restart"):
-        assert other.post("/api/v1/gtnh/control/" + action).status_code == 409
-    stopped = other.post("/api/v1/gtnh/control/stop")
+        assert other.post("/api/v1/gtnh/server/" + action).status_code == 409
+    stopped = other.post("/api/v1/gtnh/server/stop")
     assert stopped.status_code == 200
     assert stopped.json["data"]["state"] == "stopped"
     assert submit(site, "delete", snapshot_id=site.id).status_code == 409
@@ -846,7 +845,7 @@ snapshot.task.get(timeout=5)
     )
     other = create_app().test_client()
     assert other.get(BASE + "/status").json["data"]["state"] == "recovery_required"
-    assert other.post("/api/v1/gtnh/control/start").status_code == 409
+    assert other.post("/api/v1/gtnh/server/start").status_code == 409
     assert not (site.server / "World").exists()
     assert len(list((site.service.root / "directories").glob("*/World/level.dat"))) == 1
 

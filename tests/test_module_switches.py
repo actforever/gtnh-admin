@@ -37,7 +37,7 @@ def write_config(path, *, gtnh=True, health=True, docs=True):
                         "password": "test-rcon-password",
                         "timeout": 1,
                     },
-                    "control": {"driver": {"config": {"container": {"image": "test"}}}},
+                    "server": {"driver": {"config": {"container": {"image": "test"}}}},
                 },
                 "health_check": {"enabled": health},
             }

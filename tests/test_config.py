@@ -29,7 +29,7 @@ def disable_unrelated_gtnh(monkeypatch, config_file):
 @pytest.fixture
 def enabled_gtnh(monkeypatch, disable_unrelated_gtnh):
     monkeypatch.setenv("GTNH_ENABLED", "true")
-    monkeypatch.setenv("GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_IMAGE", "test")
+    monkeypatch.setenv("GTNH_SERVER_DRIVER_CONFIG_CONTAINER_IMAGE", "test")
 
 
 def write_config(path, **overrides):

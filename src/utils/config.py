@@ -298,7 +298,7 @@ class _DriverSchema(Schema):
     config = fields.Nested(_DockerConfigSchema, required=True)
 
 
-class _ControlSchema(Schema):
+class _ServerSchema(Schema):
     driver = fields.Nested(_DriverSchema, required=True)
     timeout = fields.Integer(
         load_default=120, strict=True, validate=validate.Range(min=1)
@@ -332,7 +332,7 @@ class _RconSchema(Schema):
 
 
 class _GtnhSchema(_EnabledSchema):
-    control = fields.Dict(required=True)
+    server = fields.Dict(required=True)
     snapshot = fields.Nested(_SnapshotSchema, required=True)
     rcon = fields.Nested(_RconSchema, required=True, unknown=RAISE)
 
@@ -378,17 +378,17 @@ def _override(settings, fields_, prefix, *, integers=(), structured=()):
         settings[field] = value
 
 
-def _load_control(settings):
+def _load_server(settings):
     if not isinstance(settings, dict):
-        raise ConfigError("gtnh.control 必须为映射")
-    _override(settings, ("timeout",), "GTNH_CONTROL", integers=("timeout",))
-    driver = _mapping(settings, "driver", "gtnh.control.driver")
-    _override(driver, ("type",), "GTNH_CONTROL_DRIVER")
-    options = _mapping(driver, "config", "gtnh.control.driver.config")
-    engine = _mapping(options, "engine", "gtnh.control.driver.config.engine")
-    container = _mapping(options, "container", "gtnh.control.driver.config.container")
-    prefix = "GTNH_CONTROL_DRIVER_CONFIG_"
-    jvm = _mapping(container, "jvm", "gtnh.control.driver.config.container.jvm")
+        raise ConfigError("gtnh.server 必须为映射")
+    _override(settings, ("timeout",), "GTNH_SERVER", integers=("timeout",))
+    driver = _mapping(settings, "driver", "gtnh.server.driver")
+    _override(driver, ("type",), "GTNH_SERVER_DRIVER")
+    options = _mapping(driver, "config", "gtnh.server.driver.config")
+    engine = _mapping(options, "engine", "gtnh.server.driver.config.engine")
+    container = _mapping(options, "container", "gtnh.server.driver.config.container")
+    prefix = "GTNH_SERVER_DRIVER_CONFIG_"
+    jvm = _mapping(container, "jvm", "gtnh.server.driver.config.container.jvm")
     _override(jvm, ("xms", "xmx"), prefix + "CONTAINER_JVM")
     _override(
         engine, ("url", "cert_dir", "timeout"), prefix + "ENGINE", integers=("timeout",)
@@ -433,7 +433,7 @@ def _load_control(settings):
         container["proxychains"] = {"true": True, "false": False}.get(
             proxy.lower(), proxy
         )
-    return _ControlSchema().load(settings)
+    return _ServerSchema().load(settings)
 
 
 def load_config():
@@ -470,6 +470,13 @@ def load_config():
                 integers=("port", "timeout"),
             )
             gtnh = data["gtnh"]
+            if "control" in gtnh or any(
+                k.startswith("GTNH_CONTROL_") for k in os.environ
+            ):
+                raise ConfigError(
+                    "请将 gtnh.control 和 GTNH_CONTROL_* "
+                    "迁移至 gtnh.server 和 GTNH_SERVER_*"
+                )
             if "backup" in gtnh:
                 if "snapshot" in gtnh:
                     raise ConfigError("gtnh.backup 和 gtnh.snapshot 不能同时配置")
@@ -497,7 +504,7 @@ def load_config():
                 "GTNH_SNAPSHOT",
                 integers=("max_pre_restore", "max_concurrent"),
             )
-            data["gtnh"]["control"] = _load_control(data["gtnh"].get("control", {}))
+            gtnh["server"] = _load_server(gtnh.get("server", {}))
         return _ConfigSchema(exclude=tuple(disabled)).load(data) | disabled
     except ValidationError as ex:
         raise ConfigError(f"合并后的应用配置无效：{ex.messages}") from ex

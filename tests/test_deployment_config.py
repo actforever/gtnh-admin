@@ -35,7 +35,7 @@ def test_compose_builds_from_root_and_shares_gtnh_directory():
     env = service["environment"]
     assert env["GTNH_SNAPSHOT_SERVER_DIR"] == "/gtnh"
     game = mounts["/gtnh"]
-    volumes = json.loads(env["GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_VOLUMES"])
+    volumes = json.loads(env["GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES"])
     assert f"{game['source']}:/gtnh" in volumes
 
 

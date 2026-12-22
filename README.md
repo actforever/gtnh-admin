@@ -203,19 +203,19 @@ curl -fsS http://127.0.0.1:8000/api/v1/health
 
 ## GTNH 生命周期
 
-gtnh.enabled 控制模块初始化和全部控制接口；gtnh.control.driver 声明 Docker Engine 与容器启动配置。只使用 Engine 已有镜像，参数采用受限 Compose 风格，参见 [配置说明](docs/configuration.md#生命周期驱动)。
+gtnh.enabled 控制模块初始化和全部控制接口；gtnh.server.driver 声明 Docker Engine 与容器启动配置。只使用 Engine 已有镜像，参数采用受限 Compose 风格，参见 [配置说明](docs/configuration.md#生命周期驱动)。
 
-容器名使用 gtnh.control.driver.config.container.container_name（环境变量优先）。省略、null 或空字符串时读取 runtime/gtnh/container_name；首次生成 redstinger-gtnh-<UUID> 并持久化，重启后复用。以后配置名称时优先使用配置，已有备用名称文件保留。同名容器即为控制目标，无需 owner 标签。
+容器名使用 gtnh.server.driver.config.container.container_name（环境变量优先）。省略、null 或空字符串时读取 runtime/gtnh/container_name；首次生成 redstinger-gtnh-<UUID> 并持久化，重启后复用。以后配置名称时优先使用配置，已有备用名称文件保留。同名容器即为控制目标，无需 owner 标签。
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| GET /api/v1/gtnh/control/status | 查询服务状态 |
-| GET /api/v1/gtnh/control/info | 控制器健康状态与响应耗时 |
-| POST /api/v1/gtnh/control/validate | 检查并按需准备服务资源 |
-| POST /api/v1/gtnh/control/start | 启动已有实例，缺失时先创建 |
-| POST /api/v1/gtnh/control/stop | 停止服务，保留已有资源 |
-| POST /api/v1/gtnh/control/restart | 重启服务，缺失时先创建 |
-| POST /api/v1/gtnh/control/cleanup | 清理已停止服务的资源 |
+| GET /api/v1/gtnh/server/status | 查询服务状态 |
+| GET /api/v1/gtnh/server/info | 控制器健康状态与响应耗时 |
+| POST /api/v1/gtnh/server/validate | 检查并按需准备服务资源 |
+| POST /api/v1/gtnh/server/start | 启动已有实例，缺失时先创建 |
+| POST /api/v1/gtnh/server/stop | 停止服务，保留已有资源 |
+| POST /api/v1/gtnh/server/restart | 重启服务，缺失时先创建 |
+| POST /api/v1/gtnh/server/cleanup | 清理已停止服务的资源 |
 
 POST validate 同步检查资源是否存在，缺失时创建，不启动服务。创建成功或已有资源时均返回 HTTP 200，data 为 null。该操作不检查游戏是否就绪。
 
@@ -283,6 +283,8 @@ RCON 代码位于 `gtnh_admin`，配置位于 `gtnh.rcon.host/port/password/time
 
 HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace ID 仅在 X-Trace-ID 头中。HTTP 当前公开，后续统一鉴权。
 
+生命周期接口由 `/api/v1/gtnh/control/*` 迁至 `/api/v1/gtnh/server/*`，旧路径返回 404。请同步升级 AstrBot 插件至 0.1.18，使用 `/rs server`。将 YAML 配置节 gtnh.control 改为 gtnh.server，环境变量前缀 GTNH_CONTROL_ 改为 GTNH_SERVER_。
+
 旧 /api/v1/rcon/* 已迁至 /api/v1/gtnh/rcon/* 并返回 404；RCON status、/api/v1/gtnh/{start,stop,status,restart} 已移除。顶层 rcon 配置、RCON_* 环境变量与扁平 control 配置须按 [迁移说明](docs/configuration.md#旧配置迁移) 更新。存档 /save 和性能监控暂未实现。
 
 
@@ -302,7 +304,7 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 批量删除示例为 `POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID1&snapshot_id=UUID2`。传入不同的完整 UUID。整批预检失败时不删除任何快照。执行阶段按参数顺序逐个删除，出错即停止，已删除的快照无法撤销。遇到报错或超时请重新查询列表。
 
 1. 创建后等待列表中出现 ready 快照。默认同时允许 1 个创建任务，可用 gtnh.snapshot.max_concurrent 调整。已观测到的外部任务也计入占用，超限返回 409。
-2. 恢复时传入列表中的完整 id。服务须为 started 或 stopped。在线恢复会自动停服、切换并重启。恢复期间 control status 返回 restoring。需要改变服务状态的操作、资源清理、快照创建、删除、修改元数据、再次恢复及白名单增删均返回 409。快照列表和任务状态仍可查询。
+2. 恢复时传入列表中的完整 id。服务须为 started 或 stopped。在线恢复会自动停服、切换并重启。恢复期间 server status 返回 restoring。需要改变服务状态的操作、资源清理、快照创建、删除、修改元数据、再次恢复及白名单增删均返回 409。快照列表和任务状态仍可查询。
 3. 轮询 snapshot/status?operation_id=UUID。成功为 succeeded。启动失败时 succeeded_start_failed 表示存档已切换。failed 时查看 error，recovery_required 须先[人工核对目录](docs/deployment.md#快照部署与故障处理)。
 
 每次成功切换会将原存档保存为目录快照，ID 等于本次 operation_id。可用同一个 restore 接口再次恢复。gtnh.snapshot.max_pre_restore 默认保留最近 5 份目录快照，ZIP 的保留由模组管理。文件身份变化后会分配新 ID，原有展示名称和描述不会继承。

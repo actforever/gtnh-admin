@@ -23,7 +23,7 @@ uv run ruff format --check .
 - 容器参数：使用 YAML 加载并检查 SDK 实际创建请求的 WorkingDir/User/Hostname、资源限制、DNS/ExtraHosts 与 RestartPolicy；验证所有新增字段的环境覆盖、严格类型、单位换算、已移除字段的拒绝行为及 restarting 容器停止。
 - 后台任务覆盖同 worker 与跨 worker 重复请求独立提交、后台再次核对名称、超时后显式调用重新查状态、停止失败不继续启动、普通启停后不追加查询。预检查允许创建未启动实例，派发失败不会启动服务。旧任务、owner 文件与旧 operation.lock 不阻塞新操作。
 - 容器名称：配置可省略/null/空字符串，环境优先；验证首次生成使用独立名称锁、跨进程一致、已有名称不等待锁、重启复用、配置覆盖后恢复备用名、无效持久名称拒绝，以及创建/查询实际使用解析后的名称。
-- 文档与路由：GTNH control 的 GET 查询/POST 写，/api/v1/gtnh/rcon 的查询及 POST 白名单写，旧 /api/v1/rcon 路径 404，GET/HEAD 写路径 405，OPTIONS 不执行写操作；运行时数据对照 Marshmallow Schema。
+- 文档与路由：/api/v1/gtnh/server 的 GET 查询/POST 写，/api/v1/gtnh/rcon 的查询及 POST 白名单写，旧 /api/v1/rcon 路径 404，GET/HEAD 写路径 405，OPTIONS 不执行写操作；运行时数据对照 Marshmallow Schema。
 - 部署配置：Gunicorn gevent/2 worker/64 连接/preload_app=False，健康探针跟随监听配置；Werkzeug 入口在不同工作目录下读取相同应用配置，保持 gevent patch 且不启用调试器/重载。验证镜像默认以 root（UID 0）运行，应用能创建并写入 /app/runtime，不把本地 runtime 打包。
 
 本地测试没有连接真实 Engine、RCON/GTNH，没有构建镜像，也没有运行 Linux Gunicorn 或真实证书握手。真实世界保存、卷挂载、worker 退出、Engine 并发冲突与名称生成锁效果由用户在隔离 Linux/NAS 环境验收，见 [部署说明](deployment.md)；不使用生产服作为首次测试。

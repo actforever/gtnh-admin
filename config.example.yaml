@@ -33,60 +33,60 @@ gtnh:
     max_pre_restore: 5
     # GTNH_SNAPSHOT_MAX_CONCURRENT：已观测的定时快照也占用手动创建名额。
     max_concurrent: 1
-  control:
-    # GTNH_CONTROL_TIMEOUT：后台启停操作的总秒数。
+  server:
+    # GTNH_SERVER_TIMEOUT：后台启停操作的总秒数。
     timeout: 120
     driver:
-      # GTNH_CONTROL_DRIVER_TYPE：生命周期驱动。
+      # GTNH_SERVER_DRIVER_TYPE：生命周期驱动。
       type: docker
       config:
         engine:
-          # GTNH_CONTROL_DRIVER_CONFIG_ENGINE_URL：Unix socket 或 HTTPS Engine 地址。
+          # GTNH_SERVER_DRIVER_CONFIG_ENGINE_URL：Unix socket 或 HTTPS Engine 地址。
           url: unix:///var/run/docker.sock
-          # GTNH_CONTROL_DRIVER_CONFIG_ENGINE_CERT_DIR：HTTPS 双向 TLS 证书目录。
+          # GTNH_SERVER_DRIVER_CONFIG_ENGINE_CERT_DIR：HTTPS 双向 TLS 证书目录。
           cert_dir: ""
-          # GTNH_CONTROL_DRIVER_CONFIG_ENGINE_TIMEOUT：同步检查、按需创建或清理容器的总秒数。
+          # GTNH_SERVER_DRIVER_CONFIG_ENGINE_TIMEOUT：同步检查、按需创建或清理容器的总秒数。
           timeout: 5
         container:
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_IMAGE：镜像须提供 java，创建容器时控制器覆盖镜像入口和命令。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_IMAGE：镜像须提供 java，创建容器时控制器覆盖镜像入口和命令。
           image: gtnh:local
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_CONTAINER_NAME：容器名，留空自动生成并持久化。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_CONTAINER_NAME：容器名，留空自动生成并持久化。
           container_name: gtnh
-          # 默认 Java 启动命令的堆内存，GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_JVM_XMS / XMX。
+          # 默认 Java 启动命令的堆内存，GTNH_SERVER_DRIVER_CONFIG_CONTAINER_JVM_XMS / XMX。
           jvm:
             xms: 12G
             xmx: 12G
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PROXYCHAINS：false 关闭，true 使用 proxychains4。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_PROXYCHAINS：false 关闭，true 使用 proxychains4。
           # 也可填 proxychains 或 /usr/local/bin/proxychains4，配置文件固定为 /etc/proxychains.conf。
           proxychains: false
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_NETWORK_MODE：bridge、host 或 none。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_NETWORK_MODE：bridge、host 或 none。
           network_mode: bridge
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PORTS：端口映射，host 网络须留空。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_PORTS：端口映射，host 网络须留空。
           ports:
             - "25565:25565"
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_VOLUMES：Engine 主机路径或具名卷挂载。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES：Engine 主机路径或具名卷挂载。
           volumes: []
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_ENVIRONMENT：容器内环境变量。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_ENVIRONMENT：容器内环境变量。
           environment: {}
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_WORKING_DIR：容器内工作目录，null 继承镜像。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_WORKING_DIR：容器内工作目录，null 继承镜像。
           working_dir: null
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_USER：用户名、UID 或 user:group。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_USER：用户名、UID 或 user:group。
           user: null
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_HOSTNAME：容器主机名。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_HOSTNAME：容器主机名。
           hostname: null
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_MEM_LIMIT：内存上限，如 8g。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_MEM_LIMIT：内存上限，如 8g。
           mem_limit: null
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_MEM_RESERVATION：内存软限制，如 4g。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_MEM_RESERVATION：内存软限制，如 4g。
           mem_reservation: null
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_SHM_SIZE：共享内存大小，如 64m。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_SHM_SIZE：共享内存大小，如 64m。
           shm_size: null
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_CPUS：CPU 配额，如 2.5，0 不限制。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_CPUS：CPU 配额，如 2.5，0 不限制。
           cpus: null
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_DNS：DNS 服务器 IP 列表。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_DNS：DNS 服务器 IP 列表。
           dns: []
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_EXTRA_HOSTS：主机名到 IP 或 host-gateway 的映射。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_EXTRA_HOSTS：主机名到 IP 或 host-gateway 的映射。
           extra_hosts: {}
-          # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_RESTART：容器自动重启策略，如 unless-stopped。
+          # GTNH_SERVER_DRIVER_CONFIG_CONTAINER_RESTART：容器自动重启策略，如 unless-stopped。
           restart: "no"
 
 health_check:

@@ -123,7 +123,7 @@ Path(config_path).write_text(
             "docs": {"port": 8001},
         },
         "gtnh": {
-            "control": {"driver": {"config": {"container": {"image": "test"}}}},
+            "server": {"driver": {"config": {"container": {"image": "test"}}}},
             "rcon": {
             "host": "127.0.0.1",
             "port": rcon_server.server_port,
@@ -157,7 +157,7 @@ if mode == "success":
     with serve_local_docs(application) as docs:
         for path, expected in [
             ("/docs", 200), ("/api/v1/openapi.json", 200),
-            ("/api/v1/health", 404), ("/api/v1/gtnh/control/start", 404),
+            ("/api/v1/health", 404), ("/api/v1/gtnh/server/start", 404),
         ]:
             conn = HTTPConnection("127.0.0.1", docs.server_port, timeout=3)
             method = "POST" if path.endswith("start") else "GET"

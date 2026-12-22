@@ -15,7 +15,7 @@ from gtnh_admin.schemas import (
 )
 from gtnh_admin.service import control_service as service
 
-bp = Blueprint("gtnh_control", __name__, description="GTNH 服务生命周期")
+bp = Blueprint("gtnh_server", __name__, description="GTNH 服务生命周期")
 
 _ERRORS = {
     service.EngineUnavailable: (
@@ -46,7 +46,7 @@ def reject_parameters():
 
 @bp.after_app_request
 def disable_cache(result):
-    if request.path.startswith("/api/v1/gtnh/control/"):
+    if request.path.startswith("/api/v1/gtnh/server/"):
         result.cache_control.no_store = True
     return result
 
@@ -74,7 +74,7 @@ def _control():
     return current_app.extensions["gtnh_control"]
 
 
-@bp.route("/gtnh/control/status", methods=["GET"], parameters=TRACE_PARAMETERS)
+@bp.route("/gtnh/server/status", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlResponseSchema)
 def status():
     """查询服务状态"""
@@ -82,7 +82,7 @@ def status():
     return response.ok(result, message=result.pop("message"))
 
 
-@bp.route("/gtnh/control/info", methods=["GET"], parameters=TRACE_PARAMETERS)
+@bp.route("/gtnh/server/info", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlInfoResponseSchema)
 def info():
     """检查服务控制器健康状态"""
@@ -95,7 +95,7 @@ def _operation_response(result):
     return response.ok(result, message=result.pop("message")), http
 
 
-@bp.route("/gtnh/control/validate", methods=["POST"], parameters=TRACE_PARAMETERS)
+@bp.route("/gtnh/server/validate", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ApiResponseSchema)
 def validate():
     """检查并按需准备服务资源"""
@@ -103,28 +103,28 @@ def validate():
     return response.ok(message="服务资源已准备")
 
 
-@bp.route("/gtnh/control/start", methods=["POST"], parameters=TRACE_PARAMETERS)
+@bp.route("/gtnh/server/start", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
 def start():
     """启动服务"""
     return _operation_response(_control().start())
 
 
-@bp.route("/gtnh/control/stop", methods=["POST"], parameters=TRACE_PARAMETERS)
+@bp.route("/gtnh/server/stop", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
 def stop():
     """停止服务"""
     return _operation_response(_control().stop())
 
 
-@bp.route("/gtnh/control/restart", methods=["POST"], parameters=TRACE_PARAMETERS)
+@bp.route("/gtnh/server/restart", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED)
 def restart():
     """重启服务"""
     return _operation_response(_control().restart())
 
 
-@bp.route("/gtnh/control/cleanup", methods=["POST"], parameters=TRACE_PARAMETERS)
+@bp.route("/gtnh/server/cleanup", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlCleanupResponseSchema)
 def cleanup():
     """清理已停止服务的资源"""

@@ -10,11 +10,13 @@
 
 ## Compose 部署
 
+升级时同步更新本地 compose.yml 中的 GTNH_CONTROL_* 为 GTNH_SERVER_*，并将自定义 config.yaml 中的 gtnh.control 改为 gtnh.server。
+
 在项目根目录执行。只部署 redstinger 后端，GTNH 镜像、游戏目录及 RCON 服务需另行准备。
 
 首次部署时执行 `cp compose.example.yml compose.yml`，再编辑本地配置。仓库只跟踪 [Compose 模板](../compose.example.yml)。从旧版升级前先将现有 `compose.yml` 备份到仓库外，更新后恢复本地配置并对照模板检查差异。
 
-将 `compose.yml` 中 `GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_VOLUMES` 和后端 `/gtnh` 挂载的 `source` 都改为同一宿主机绝对路径，例如 `/home/hank/GTNH`。该目录须已存在，包含游戏存档及备份。后端通过 `GTNH_SNAPSHOT_SERVER_DIR=/gtnh` 访问它。
+将 `compose.yml` 中 `GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES` 和后端 `/gtnh` 挂载的 `source` 都改为同一宿主机绝对路径，例如 `/home/hank/GTNH`。该目录须已存在，包含游戏存档及备份。后端通过 `GTNH_SNAPSHOT_SERVER_DIR=/gtnh` 访问它。
 
 **默认的独立挂载不支持跨挂载恢复存档。** 需要恢复时，按[快照部署说明](#快照部署与故障处理)改用共享父目录挂载。
 
@@ -32,7 +34,7 @@ curl -fsS http://127.0.0.1:8000/api/v1/health
 ```
 
 - 默认使用镜像内置配置。如需自定义文件，先准备 `config.yaml`，再取消对应只读挂载的注释。环境变量优先。宿主机默认发布到所有 IPv4 接口的 8000 端口。独立文档端口需另外发布。停用健康模块时在服务下增加 `healthcheck: {disable: true}`。
-- 只验证 HTTP 时在 Compose 的 `environment` 中设置 `GTNH_ENABLED: "false"`，移除 `GTNH_RCON_PASSWORD` 行和后端的 `/gtnh` 挂载。启用时将 `GTNH_RCON_HOST` 指向后端可达的游戏服地址。健康检查通过仅表示 HTTP 可用，可分别访问 `/api/v1/gtnh/control/info` 和 `/api/v1/gtnh/rcon/info` 检查引擎与 RCON。
+- 只验证 HTTP 时在 Compose 的 `environment` 中设置 `GTNH_ENABLED: "false"`，移除 `GTNH_RCON_PASSWORD` 行和后端的 `/gtnh` 挂载。启用时将 `GTNH_RCON_HOST` 指向后端可达的游戏服地址。健康检查通过仅表示 HTTP 可用，可分别访问 `/api/v1/gtnh/server/info` 和 `/api/v1/gtnh/rcon/info` 检查引擎与 RCON。
 - 默认挂载 `/var/run/docker.sock`。常规 Linux 环境下，容器内 root 通常可直接访问该套接字，`group_add` 保持注释。若改用非 root 用户且套接字允许所属组读写，可取消 `group_add` 的注释，并在启动前执行 `export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)`。使用远程引擎时移除本地套接字挂载，按下文配置双向 TLS。
 - 默认将项目根目录的 `./runtime` 挂载到 `/app/runtime`。从旧版具名卷升级时，请先停止旧服务，备份并迁移整个卷的数据，避免丢失快照索引和控制状态。要复用已有数据或操作游戏存档，请修改 `compose.yml` 中对应的 `source` 并确认目录可写。恢复时按下文快照目录布局调整挂载和环境变量。切换挂载不会自动迁移数据。
 - 镜像默认以 root（UID 0）运行。由旧版 UID 10001 升级时，保留已有数据和属主。新文件可能归宿主机 root 所有，回退旧镜像或改用非 root 用户前，检查运行目录、快照和日志的读写权限。
@@ -92,7 +94,7 @@ gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENA
 
 目标容器缺失时，validate、start 和 restart 会使用 Engine 已有镜像创建容器。validate 不会启动它。日常启停和重启复用同一容器 ID。世界、模组配置等所有需保留的数据必须正确配置 volumes，不能依赖容器可写层。挂载源路径属于 Engine 主机，远程 Engine 亦如此。
 
-要直接运行整合包，请让镜像提供兼容的 Java，将游戏目录挂载到工作目录，保留整合包的 java9args.txt 和 lwjgl3ify-forgePatches.jar。以下为 gtnh.control.driver.config.container 的配置示例，按实际路径和镜像名修改。
+要直接运行整合包，请让镜像提供兼容的 Java，将游戏目录挂载到工作目录，保留整合包的 java9args.txt 和 lwjgl3ify-forgePatches.jar。以下为 gtnh.server.driver.config.container 的配置示例，按实际路径和镜像名修改。
 
 ```yaml
 image: gtnh-proxychains:local
@@ -126,7 +128,7 @@ docker run -d --name redstinger -p 127.0.0.1:8000:8000 \
 
 Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API 写操作。当前 HTTP 接口公开，入口应限定可信管理员。Engine 授权代理需允许版本/info、镜像检查、目标容器检查、创建、启动、停止，使用 cleanup 时还需允许按 ID 删除指定容器。无需拉取或删除镜像，也无需删除卷。
 
-远程使用 GTNH_CONTROL_DRIVER_CONFIG_ENGINE_URL=https://主机:2376 和 GTNH_CONTROL_DRIVER_CONFIG_ENGINE_CERT_DIR=/run/docker-certs，目录只读挂载 ca.pem、cert.pem、key.pem，确保容器运行用户可读。验证证书主机名，参见 [Docker Engine 访问保护](https://docs.docker.com/engine/security/protect-access/)。
+远程使用 GTNH_SERVER_DRIVER_CONFIG_ENGINE_URL=https://主机:2376 和 GTNH_SERVER_DRIVER_CONFIG_ENGINE_CERT_DIR=/run/docker-certs，目录只读挂载 ca.pem、cert.pem、key.pem，确保容器运行用户可读。验证证书主机名，参见 [Docker Engine 访问保护](https://docs.docker.com/engine/security/protect-access/)。
 
 要求 API >= 1.41；应用启动只初始化本地工作区，info 请求才检查引擎健康。参数是 [Compose 风格](https://docs.docker.com/reference/compose-file/services/) 的受限子集，host 网络须 ports: []；完整规则见 [配置说明](configuration.md)。
 
@@ -134,13 +136,13 @@ Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API �
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| GET /api/v1/gtnh/control/status | 查询服务状态 |
-| GET /api/v1/gtnh/control/info | 检查控制器健康和耗时，不创建容器 |
-| POST /api/v1/gtnh/control/validate | 检查并按需准备服务资源 |
-| POST /api/v1/gtnh/control/start | 启动已有实例，缺失时先创建 |
-| POST /api/v1/gtnh/control/stop | 停止服务，保留已有资源 |
-| POST /api/v1/gtnh/control/restart | 重启服务，缺失时先创建 |
-| POST /api/v1/gtnh/control/cleanup | 清理已停止服务的资源 |
+| GET /api/v1/gtnh/server/status | 查询服务状态 |
+| GET /api/v1/gtnh/server/info | 检查控制器健康和耗时，不创建容器 |
+| POST /api/v1/gtnh/server/validate | 检查并按需准备服务资源 |
+| POST /api/v1/gtnh/server/start | 启动已有实例，缺失时先创建 |
+| POST /api/v1/gtnh/server/stop | 停止服务，保留已有资源 |
+| POST /api/v1/gtnh/server/restart | 重启服务，缺失时先创建 |
+| POST /api/v1/gtnh/server/cleanup | 清理已停止服务的资源 |
 
 POST validate 同步检查资源是否存在，缺失时创建，不启动服务。创建成功或已有资源时均返回 HTTP 200，data 为 null。该操作不检查游戏是否就绪。
 
@@ -154,7 +156,7 @@ status 的 data 包含 state/running/ready/checked_at；启停和重启接口的
 
 status/info 同步访问 Engine，不创建查询任务、不等启停任务。Engine 查询受 engine.timeout 限制。status 的 Engine 网络失败为 1101/502 或 1104/504；info 返回 healthy=false。running=true 只表示进程存在，ready=true 表示本次启动已完成且尚未收到停服信号。
 
-[Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 不指定 timeout，使用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒）；先发送停止信号，到期仍未退出则由 Engine 发送 SIGKILL。后端在 stop 成功返回后保留容器，不追加状态确认查询，也不再用 -1 覆盖为无限等待。gtnh.control.timeout 是后台任务总时限，超时不会撤销 Engine 操作，也不触发自动重试。Java 应在宽限期内保存退出，否则 Engine 终止进程可能导致未保存的数据丢失。
+[Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 不指定 timeout，使用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒）；先发送停止信号，到期仍未退出则由 Engine 发送 SIGKILL。后端在 stop 成功返回后保留容器，不追加状态确认查询，也不再用 -1 覆盖为无限等待。gtnh.server.timeout 是后台任务总时限，超时不会撤销 Engine 操作，也不触发自动重试。Java 应在宽限期内保存退出，否则 Engine 终止进程可能导致未保存的数据丢失。
 
 后台错误日志包含动作和安全业务错误。启动请求未确认时保留保护标记。普通 start/stop 后不追加查询，实际状态由 status 核对。创建前检查本地镜像，启停前拒绝不安全停止信号及 AutoRemove。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。容器已退出不保证世界已保存。
 
@@ -168,7 +170,7 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 
 配置游戏目录后，服务在维护锁内将 runtime/gtnh/backup 重命名为 snapshot，再将其中的 rollback 重命名为 directories。若有未确认的存档切换，先按旧路径核对，处理后再重启。新旧目录冲突时不得覆盖。不要混用新旧 worker。调低 max_pre_restore 会清理超额目录快照，长期保存的存档请提前离线归档。
 
-**让 redstinger 在同一个挂载内看到游戏目录和恢复工作区。** 先停服并保留独立备份。按下表准备数据，移除后端单独的 `/gtnh` 挂载，将 `/srv/redstinger/runtime` 挂到 `/app/runtime`。在 Compose 的 `environment` 中将 `GTNH_SNAPSHOT_SERVER_DIR` 改为 `/app/runtime/server`，将 `GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_VOLUMES` 改为 `'["/srv/redstinger/runtime/server:/gtnh"]'`。游戏容器的工作目录仍为 `/gtnh`。
+**让 redstinger 在同一个挂载内看到游戏目录和恢复工作区。** 先停服并保留独立备份。按下表准备数据，移除后端单独的 `/gtnh` 挂载，将 `/srv/redstinger/runtime` 挂到 `/app/runtime`。在 Compose 的 `environment` 中将 `GTNH_SNAPSHOT_SERVER_DIR` 改为 `/app/runtime/server`，将 `GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES` 改为 `'["/srv/redstinger/runtime/server:/gtnh"]'`。游戏容器的工作目录仍为 `/gtnh`。
 
 | 宿主机目录 | redstinger 中可见路径 | 用途 |
 | --- | --- | --- |
@@ -182,7 +184,7 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 - 切换成功后重新启动失败时，任务进入 succeeded_start_failed。存档已经切换，服务保持 stopped，使用 snapshot/list 查询恢复前的目录快照。
 - 多个 worker 必须共享同一 runtime 和配置。需验证 SQLite 事务、文件锁和重命名语义。网络共享盘需单独验收。备份期间避免外部脚本替换文件，恢复期间禁用其他启动入口。维护锁只能约束共用它的进程。
 - GTNH 2.8.4 使用 ServerUtilities 2.2.2。核对模组配置的备份路径、额外探矿文件和 `only_snapshot_claimed_chunks=false`。仅备份认领区块时，ZIP 校验通过也不能保证世界完整。先用非生产 ZIP 检查内部确有 World/level.dat 和 visualprospecting/ 下的文件，其他目录不恢复。
-- 首次验收在隔离服触发备份，等列表返回 ready。分别验证 stopped 和 started 状态下的 restore：运行态应自动停止、切换并重新启动，control status 全程显示 restoring，外部启停返回 409。恢复后检查两个目录、实际进服和写入权限，再从目录快照恢复并核对 directories/ 内保存的进度。对独立副本验证删除和轮换，切勿用唯一备份做删除测试。
+- 首次验收在隔离服触发备份，等列表返回 ready。分别验证 stopped 和 started 状态下的 restore：运行态应自动停止、切换并重新启动，server status 全程显示 restoring，外部启停返回 409。恢复后检查两个目录、实际进服和写入权限，再从目录快照恢复并核对 directories/ 内保存的进度。对独立副本验证删除和轮换，切勿用唯一备份做删除测试。
 - 恢复成功后，operation_id 对应恢复前的目录快照。再次恢复时先把所选目录快照复制到 staging 后再切换，请预留一份完整存档的临时空间并核验复制后游戏用户的读写权限。每次成功及重启加载较小的保留上限时会淘汰超额快照。清理异常会记录日志，需离线核对残留目录。
 - `start-*.pending` 表示某次启动未确认。先停止相关 worker，核实控制端没有待完成的启动请求、服务确已停止且无其他写入者，再人工移走对应标记。不要仅凭一次 stopped 判断未确认请求已结束。
 - preparing 或 extracting 中断后，下一次持独占锁核对时任务标记 failed。切换中断或自动回退未完成时为 `recovery_required`，禁止启动、重启和再次切换。停止所有 worker，保留 data.db 及其日志文件、游戏目录和整个 snapshot/ 的副本，再离线核对 `snapshot_restore` 表中该任务的 id、snapshot_id、step。前两步依次移出 World 与 visualprospecting 至 directories/<任务 ID>，后两步从 staging/<任务 ID>（若为旧版中断，需核对旧目录布局） 移入同名目录。进程可能在重命名和记账之间退出，以实际内容为准。先把新数据另存，成对还原原存档并验证一致性。确认安全后仅将该任务的 state 更新为 failed、step 归零并记录处理原因，再重启所有 worker。无法确认时保持停服，勿直接删除数据库或覆盖目录。
