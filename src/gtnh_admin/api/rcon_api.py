@@ -1,5 +1,6 @@
 """RCON Controller：限定命令、参数校验和业务错误映射。"""
 
+import re
 from http import HTTPStatus
 
 from flask import current_app, request
@@ -80,6 +81,24 @@ _ERROR_RESPONSES = {
 def handle_rcon_error(ex):
     code, status, message = _ERROR_RESPONSES[type(ex)]
     return fail(message or str(ex), code=code, http=status)
+
+
+@bp.errorhandler(HTTPStatus.UNPROCESSABLE_ENTITY)
+def handle_whitelist_query_error(ex):
+    errors = getattr(ex, "data", {}).get("messages", {})
+    if "query" not in errors:
+        return fail("请求参数无效", code=ex.code, http=ex.code)
+    name = request.args.get("player_name", "")
+    if "player_name" not in errors["query"]:
+        message = "白名单操作只接受 player_name 参数"
+    elif not name:
+        message = "请提供玩家名"
+    elif re.fullmatch(r"\w{1,16}", name):
+        verb = "移出" if request.endpoint == f"{bp.name}.whitelist_remove" else "加入"
+        message = f"无法将 {name} {verb}白名单"
+    else:
+        message = "玩家名须为 1 至 16 位英文字母、数字或下划线"
+    return fail(message, code=ex.code, http=ex.code, data={"errors": errors})
 
 
 @bp.after_app_request

@@ -483,7 +483,7 @@ def test_remove_absent_player_is_successful_without_retry(
         {"player_name": "Steve\nstop"},
         {"player_name": "Aurenic\n"},
         {"player_name": "Aurenic\r\n"},
-        {"player_name": "玩家"},
+        {"player_name": "滚木"},
         {"player_name": "Steve", "command": "stop"},
     ],
 )
@@ -496,6 +496,18 @@ def test_whitelist_write_rejects_invalid_query_before_connecting(
     assert response.status_code == 422
     assert response.headers["Cache-Control"] == "no-store"
     assert fake_rcon.instances == []
+    assert response.json["code"] == 422
+    assert response.json["data"]["errors"]["query"]
+    message = response.json["message"]
+    if query.get("player_name") == "滚木":
+        verb = "加入" if action == "add" else "移出"
+        assert message == f"无法将 滚木 {verb}白名单"
+    elif "command" in query:
+        assert message == "白名单操作只接受 player_name 参数"
+    elif not query.get("player_name"):
+        assert message == "请提供玩家名"
+    else:
+        assert message.startswith("玩家名须为")
 
 
 @pytest.mark.parametrize("action", ["add", "remove"])
@@ -562,6 +574,7 @@ def test_whitelist_write_transport_failure_has_unknown_result_and_no_retry(
     ("action", "reply"),
     [
         ("add", "Could not add Steve to the whitelist"),
+        ("add", "§cCould not add steve to the whitelist."),
         ("add", "Player is not whitelisted"),
         ("add", "You do not have permission to use this command"),
         ("remove", "You do not have permission to use this command"),
@@ -580,6 +593,10 @@ def test_whitelist_explicit_rejection_is_distinct_from_unknown_result(
     )
     assert response.status_code == 502
     assert response.json["code"] == 1006
+    if "Could not add" in reply:
+        assert response.json["message"] == "无法将 Steve 加入白名单"
+    else:
+        assert response.json["message"] == "服务端拒绝白名单修改"
     assert len(fake_rcon.instances) == 1
     assert fake_rcon.instances[0].commands == [
         "whitelist list",
@@ -594,6 +611,7 @@ def test_whitelist_explicit_rejection_is_distinct_from_unknown_result(
         ("add", ""),
         ("add", "private unsupported server response"),
         ("add", "Added Alex to the whitelist"),
+        ("add", "Could not add Alex to the whitelist"),
         ("remove", ""),
         ("remove", "private unsupported server response"),
         ("remove", "Removed Alex from the whitelist"),

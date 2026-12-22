@@ -244,6 +244,8 @@ def _change_whitelist(settings: dict, player_name: str, *, add: bool) -> dict:
     rejected_target = rejected is not None and (
         rejected["name"].casefold() == player_name.casefold()
     )
+    if add and rejected_target:
+        raise RconCommandRejectedError(f"无法将 {player_name} 加入白名单")
     # 预查后其他调用者仍可能先一步完成修改。
     if (add and text == "Player is already whitelisted") or (
         not add and (rejected_target or text == "Player is not whitelisted")
@@ -254,15 +256,10 @@ def _change_whitelist(settings: dict, player_name: str, *, add: bool) -> dict:
             "changed": False,
             "response": response,
         }
-    if (
-        rejected_target
-        or text in _REJECTIONS
-        or text
-        in {
-            "Player is already whitelisted",
-            "Player is not whitelisted",
-        }
-    ):
+    if text in _REJECTIONS or text in {
+        "Player is already whitelisted",
+        "Player is not whitelisted",
+    }:
         raise RconCommandRejectedError("服务端拒绝白名单修改")
     raise RconWriteUncertainError(uncertain)
 
