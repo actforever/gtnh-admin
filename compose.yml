@@ -32,13 +32,13 @@ services:
     # group_add:
     #   - ${DOCKER_GID:?}  # 执行 export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)
     volumes:
-      # 后台配置
-      - type: bind
-        source: ./config.yaml
-        target: /app/config.yaml
-        read_only: true
-        bind:
-          create_host_path: false
+      # 后台配置，推荐使用环境而不是配置文件挂载
+      # - type: bind
+      #   source: ./config.yaml
+      #   target: /app/config.yaml
+      #   read_only: true
+      #   bind:
+      #     create_host_path: false
       # 运行时目录
       - type: bind
         source: ./runtime
