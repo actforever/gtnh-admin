@@ -26,6 +26,22 @@ services:
     # group_add:
     #   - ${DOCKER_GID:?}  # 执行 export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)
     volumes:
-      - ./config.yaml:/app/config.yaml:ro  # 后台配置
-      - ./runtime:/app/runtime  # 运行时目录
-      - /var/run/docker.sock:/var/run/docker.sock  # 仅在使用 gtnh docker driver 时启用
+      # 后台配置
+      - type: bind
+        source: ./config.yaml
+        target: /app/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      # 运行时目录
+      - type: bind
+        source: ./runtime
+        target: /app/runtime
+        bind:
+          create_host_path: false
+      # 仅在使用 GTNH Docker 驱动时启用
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
