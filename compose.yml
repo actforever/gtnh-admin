@@ -28,7 +28,7 @@ services:
       GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_EXTRA_HOSTS: '{"host.docker.internal":"host-gateway"}'
       GTNH_RCON_HOST: host.docker.internal
       GTNH_RCON_PORT: 25575
-      GTNH_RCON_PASSWORD: ${RCON_PASSWORD:?}
+      GTNH_RCON_PASSWORD: ${GTNH_RCON_PASSWORD:?}
     # group_add:
     #   - ${DOCKER_GID:?}  # 执行 export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)
     volumes:
