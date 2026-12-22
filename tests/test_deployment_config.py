@@ -12,7 +12,7 @@ from health_check import probe
 GUNICORN_CONFIG = Path(__file__).resolve().parents[1] / "deploy" / "gunicorn.conf.py"
 
 
-def test_compose_builds_from_root_without_host_engine_access():
+def test_compose_builds_from_root_and_shares_gtnh_directory():
     root = GUNICORN_CONFIG.parents[1]
     compose = root / "compose.yml"
     service = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"][
@@ -24,16 +24,19 @@ def test_compose_builds_from_root_without_host_engine_access():
     assert context / build["dockerfile"] == root / "Dockerfile"
     assert (root / "Dockerfile").is_file()
     assert "group_add" not in service and not service.get("privileged")
-    assert "docker.sock" not in str(service)
-    assert service["ports"] == ["127.0.0.1:8000:8000"]
+    assert service["ports"] == ["0.0.0.0:8000:8000"]
     mounts = {v["target"]: v for v in service["volumes"]}
     for mount in mounts.values():
         assert mount["type"] == "bind" and not mount["bind"]["create_host_path"]
-    config = mounts["/app/config.yaml"]
-    assert config["source"] == "./config.yaml" and config["read_only"]
+    assert mounts["/var/run/docker.sock"]["source"] == "/var/run/docker.sock"
     runtime = mounts["/app/runtime"]
-    assert runtime["source"] == "${REDSTINGER_RUNTIME:-./runtime}"
+    assert runtime["source"] == "./runtime"
     assert not runtime.get("read_only")
+    env = service["environment"]
+    assert env["GTNH_SNAPSHOT_SERVER_DIR"] == "/gtnh"
+    game = mounts["/gtnh"]
+    volumes = json.loads(env["GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_VOLUMES"])
+    assert f"{game['source']}:/gtnh" in volumes
 
 
 def test_gunicorn_uses_bounded_gevent_workers_without_preloading(monkeypatch):

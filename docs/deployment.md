@@ -12,13 +12,14 @@
 
 在项目根目录执行。只部署 redstinger 后端，GTNH 镜像、游戏目录及 RCON 服务需另行准备。
 
-启用 GTNH 前，检查 `compose.yml` 中优先于 YAML 的环境变量，替换 `/path/to/gtnh`，并确认游戏镜像内有指定的代理程序和 `/etc/proxychains.conf`。不使用代理时将 `GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_PROXYCHAINS` 设为 `"false"`。
+将 `compose.yml` 中 `GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_VOLUMES` 和后端 `/gtnh` 挂载的 `source` 都改为同一宿主机绝对路径，例如 `/home/hank/GTNH`。该目录须已存在，包含游戏存档及备份。后端通过 `GTNH_SNAPSHOT_SERVER_DIR=/gtnh` 访问它。
+
+**默认的独立挂载不支持跨挂载恢复存档。** 需要恢复时，按[快照部署说明](#快照部署与故障处理)改用共享父目录挂载。
 
 > **部署前请限制访问。** Compose 默认发布 `0.0.0.0:8000` 并挂载宿主机 Docker 套接字，HTTP 接口尚未鉴权。仅本机使用时将端口映射改为 `127.0.0.1:8000:8000`。仅测试 HTTP 时请移除套接字挂载，关闭 GTNH 不会取消挂载。
 
 ```sh
-test -e config.yaml || cp config.example.yaml config.yaml
-# 编辑 config.yaml，确保容器运行用户 能读取它。启用 GTNH 时必须填写 RCON 密码。
+# 在 .env 或宿主机环境中设置 GTNH_RCON_PASSWORD。
 # 已有目录请检查 容器运行用户的写权限，不要覆盖原有数据。
 test -d ./runtime || mkdir -m 0750 ./runtime
 docker compose config -q
@@ -28,10 +29,10 @@ docker compose logs --tail=50 redstinger
 curl -fsS http://127.0.0.1:8000/api/v1/health
 ```
 
-- 配置文件只读挂载到 `/app/config.yaml`。容器固定监听 `0.0.0.0:8000`，宿主机默认发布到所有 IPv4 接口。宿主机端口固定为 `8000`，如需修改，请编辑 `compose.yml` 中端口映射的中间一项。独立文档端口需另外发布。停用健康模块时在服务下增加 `healthcheck: {disable: true}`。
-- 只验证 HTTP 时将 `gtnh.enabled` 设为 `false`。启用时将 `gtnh.rcon.host` 指向容器内可达的游戏服地址，容器内的 `127.0.0.1` 指向后端自身。健康检查通过仅表示 HTTP 可用，可分别访问 `/api/v1/gtnh/control/info` 和 `/api/v1/gtnh/rcon/info` 检查引擎与 RCON。
+- 默认使用镜像内置配置。如需自定义文件，先准备 `config.yaml`，再取消对应只读挂载的注释。环境变量优先。宿主机默认发布到所有 IPv4 接口的 8000 端口。独立文档端口需另外发布。停用健康模块时在服务下增加 `healthcheck: {disable: true}`。
+- 只验证 HTTP 时在 Compose 的 `environment` 中设置 `GTNH_ENABLED: "false"`，移除 `GTNH_RCON_PASSWORD` 行和后端的 `/gtnh` 挂载。启用时将 `GTNH_RCON_HOST` 指向后端可达的游戏服地址。健康检查通过仅表示 HTTP 可用，可分别访问 `/api/v1/gtnh/control/info` 和 `/api/v1/gtnh/rcon/info` 检查引擎与 RCON。
 - 默认挂载 `/var/run/docker.sock`。常规 Linux 环境下，容器内 root 通常可直接访问该套接字，`group_add` 保持注释。若改用非 root 用户且套接字允许所属组读写，可取消 `group_add` 的注释，并在启动前执行 `export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)`。使用远程引擎时移除本地套接字挂载，按下文配置双向 TLS。
-- 默认将项目根目录的 `./runtime` 挂载到 `/app/runtime`。从旧版具名卷升级时，请先停止旧服务，备份并迁移整个卷的数据，避免丢失快照索引和控制状态。要复用已有数据或操作游戏存档，请修改 `compose.yml` 中对应的 `source` 并确认目录可写。按下文快照目录布局将游戏根目录放在同一挂载下，设置 `gtnh.snapshot.server_dir: /app/runtime/server`。切换挂载不会自动迁移数据。
+- 默认将项目根目录的 `./runtime` 挂载到 `/app/runtime`。从旧版具名卷升级时，请先停止旧服务，备份并迁移整个卷的数据，避免丢失快照索引和控制状态。要复用已有数据或操作游戏存档，请修改 `compose.yml` 中对应的 `source` 并确认目录可写。恢复时按下文快照目录布局调整挂载和环境变量。切换挂载不会自动迁移数据。
 - 镜像默认以 root（UID 0）运行。由旧版 UID 10001 升级时，保留已有数据和属主。新文件可能归宿主机 root 所有，回退旧镜像或改用非 root 用户前，检查运行目录、快照和日志的读写权限。
 
 ## 单独构建与运行
@@ -165,14 +166,14 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 
 配置游戏目录后，服务在维护锁内将 runtime/gtnh/backup 重命名为 snapshot，再将其中的 rollback 重命名为 directories。若有未确认的存档切换，先按旧路径核对，处理后再重启。新旧目录冲突时不得覆盖。不要混用新旧 worker。调低 max_pre_restore 会清理超额目录快照，长期保存的存档请提前离线归档。
 
-**让 redstinger 在同一个挂载内看到游戏目录和恢复工作区。** 例如沿用上面的 `/srv/redstinger/runtime` 到 `/app/runtime` 挂载，宿主机目录可按下表组织。已有部署如需迁移，先停服并保留独立备份。
+**让 redstinger 在同一个挂载内看到游戏目录和恢复工作区。** 先停服并保留独立备份。按下表准备数据，移除后端单独的 `/gtnh` 挂载，将 `/srv/redstinger/runtime` 挂到 `/app/runtime`。在 Compose 的 `environment` 中将 `GTNH_SNAPSHOT_SERVER_DIR` 改为 `/app/runtime/server`，将 `GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_VOLUMES` 改为 `'["/srv/redstinger/runtime/server:/gtnh"]'`。游戏容器的工作目录仍为 `/gtnh`。
 
 | 宿主机目录 | redstinger 中可见路径 | 用途 |
 | --- | --- | --- |
 | /srv/redstinger/runtime/server | /app/runtime/server | 游戏根目录，包含 World、visualprospecting、backups |
 | /srv/redstinger/runtime/gtnh | /app/runtime/gtnh | data.db、维护锁和 snapshot/ 工作区 |
 
-设置 `GTNH_SNAPSHOT_SERVER_DIR=/app/runtime/server`。游戏服务的 volumes 将 `/srv/redstinger/runtime/server` 挂至其实际工作目录，例如 `/server`。游戏只需访问 server 子目录。后端和游戏用户均需能读写新旧存档，检查 UID、共享组和默认 ACL。恢复不会从 ZIP 继承文件属主。后端内将两处分别 bind mount 即便设备号相同也可能报 EXDEV，程序会中止并尝试回退。远程 Engine 连接本身不授予文件访问能力。
+游戏只需访问 server 子目录。后端和游戏用户均需能读写新旧存档，检查 UID、共享组和默认 ACL。恢复不会从 ZIP 继承文件属主。后端内将两处分别 bind mount 即便设备号相同也可能报 EXDEV，程序会中止并尝试回退。远程 Engine 连接本身不授予文件访问能力。
 
 - 触发 ServerUtilities 备份要求控制 status 的 ready=true，并在 control 独占维护窗口内提交 RCON 命令。等待列表中的目标 ZIP 变为 ready 后再停服。
 - restore 接受 state=stopped 或 started。服务的状态必须为终态，starting/stopping/restarting 返回 409。任务记录 restart_after，运行时先完成备份校验和解压，再停止、切换并重新启动。整个任务持有独占维护锁。

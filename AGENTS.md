@@ -46,7 +46,7 @@ def submit_tool_result(arguments): ...
 - gevent 并发测试在 Windows 本地隔离子进程中执行，使用回环假 RCON 与真实 gevent HTTP 请求，避免 monkey patch 污染 pytest 主进程；Linux Gunicorn、Docker 和真实 GTNH 仍由用户验收。
 - 容器使用 Docker Hub 官方 Python 基础镜像，通过 pip 安装固定版本 uv，不引用 GHCR 镜像。
 - Linux/NAS 代理通过预定义 build args 传入，不写入 Dockerfile 的 ENV。
-- 根目录 `compose.yml` 默认发布到 `0.0.0.0:8000`，只读挂载 `./config.yaml`，将 `./runtime` 挂载到 `/app/runtime`，并挂载宿主机 Docker 套接字。`group_add` 默认注释。HTTP 无鉴权，部署时须限制访问，不使用本地 Engine 时移除套接字挂载。
+- 根目录 `compose.yml` 默认发布到 `0.0.0.0:8000`，挂载 `./runtime` 到 `/app/runtime`、游戏根目录到 `/gtnh` 及宿主机 Docker 套接字。配置文件挂载与 `group_add` 默认注释。`GTNH_SNAPSHOT_SERVER_DIR=/gtnh`，两容器须共用同一游戏目录。恢复前须按部署文档将游戏目录与工作区放在同一挂载内。HTTP 无鉴权，部署时须限制访问，不使用本地 Engine 时移除套接字挂载。
 - 本地不调用 Docker（包括 config）。镜像构建和 Linux/NAS/GTNH 验收由用户在部署环境完成；准确记录未验证内容。
 - `health_check.enabled=false` 时健康接口为 404，Docker 部署必须禁用镜像探针（`--no-healthcheck`）；独立探针检测到模块关闭后明确失败且不发送 HTTP，不伪装健康。
 - 不提交虚拟环境、密钥、环境文件、缓存、日志或 IDE 状态。按当前用户要求，HTTP 接口暂不鉴权，未来统一实现；不设置独立 GTNH API token，不提供通用 shell、任意 RCON 命令或任意路径接口。

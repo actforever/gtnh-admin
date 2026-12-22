@@ -175,9 +175,9 @@ export APP_PORT=8000
 
 > **部署前请限制访问。** Compose 默认发布 `0.0.0.0:8000` 并挂载宿主机 Docker 套接字，HTTP 接口尚未鉴权。仅本机使用时将端口映射改为 `127.0.0.1:8000:8000`。仅测试 HTTP 时请移除套接字挂载，关闭 GTNH 不会取消挂载。
 
-启用 GTNH 前请按[部署说明](docs/deployment.md#compose-部署)替换 Compose 中的游戏目录占位路径并检查代理配置。
+将 Compose 中两处生效的 `/path/to/gtnh` 替换为同一个宿主机游戏根目录。后端通过 `/gtnh` 访问快照。**需要恢复存档时**，先按[快照部署说明](docs/deployment.md#快照部署与故障处理)改用同一挂载。
 
-在 Linux/NAS 项目根目录准备 `config.yaml`。首次部署可复制 `config.example.yaml`，启用 GTNH 时必须填写 RCON 密码。仅试运行 HTTP 服务时将 `gtnh.enabled` 设为 `false`。
+在 Linux/NAS 项目根目录的 `.env` 或宿主机环境中设置 `GTNH_RCON_PASSWORD`。仅试运行 HTTP 服务时参见[部署说明](docs/deployment.md#compose-部署)。
 
 ```sh
 # 首次部署时创建运行目录。已有目录请检查 容器运行用户的写权限。
@@ -186,7 +186,7 @@ docker compose up -d --build
 curl -fsS http://127.0.0.1:8000/api/v1/health
 ```
 
-[Compose 配置](compose.yml)只读挂载配置文件，运行数据保存在 `./runtime`。升级和挂载权限见[部署说明](docs/deployment.md#compose-部署)。
+[Compose 配置](compose.yml)默认使用镜像内置配置文件，运行数据保存在 `./runtime`。升级和挂载权限见[部署说明](docs/deployment.md#compose-部署)。
 
 需要代理构建时，使用 `docker compose build --build-arg HTTP_PROXY --build-arg HTTPS_PROXY` 传入当前环境中的代理，再执行 `docker compose up -d --no-build`。
 

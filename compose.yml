@@ -29,6 +29,7 @@ services:
       GTNH_RCON_HOST: host.docker.internal
       GTNH_RCON_PORT: 25575
       GTNH_RCON_PASSWORD: ${GTNH_RCON_PASSWORD:?}
+      GTNH_SNAPSHOT_SERVER_DIR: /gtnh
     # group_add:
     #   - ${DOCKER_GID:?}  # 执行 export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)
     volumes:
@@ -43,6 +44,12 @@ services:
       - type: bind
         source: ./runtime
         target: /app/runtime
+        bind:
+          create_host_path: false
+      # 与 GTNH 容器共用游戏根目录。存档恢复需改用同一挂载，见 docs/deployment.md。
+      - type: bind
+        source: /path/to/gtnh
+        target: /gtnh
         bind:
           create_host_path: false
       # 仅在使用 GTNH Docker 驱动时启用
