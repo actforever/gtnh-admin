@@ -14,9 +14,27 @@ from gtnh_admin.service.control_service import ControlConflict
 from gtnh_admin.service.rcon_service import RconServiceError, RconWriteUncertainError
 from gtnh_admin.service.snapshot_files import SnapshotError
 
+SNAPSHOT_BUSY = "当前正在创建其他快照"
+
 _PREFIX = r"^\[\d\d:\d\d:\d\d\] \[[^]]+/INFO\] \[Server Utilities\]: "
 _START = re.compile(_PREFIX + r"Suspended world saving in \d+ dimensions for backup$")
 _CREATED = re.compile(_PREFIX + r"Created (.+)/backups/([^/\\:]+\.zip) from \1/World$")
+
+
+@contextmanager
+def submission_lock(workspace):
+    """在抢占维护锁前区分其他 worker 的快照提交和真正的生命周期维护。"""
+    lock = portalocker.Lock(workspace / "snapshot-submit.lock", mode="a", timeout=0)
+    try:
+        lock.acquire()
+    except portalocker.exceptions.AlreadyLocked as ex:
+        raise ControlConflict(SNAPSHOT_BUSY) from ex
+    except (portalocker.LockException, OSError) as ex:
+        raise ControlConflict("快照状态暂时无法确认，请稍后再试") from ex
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def parse_line(bus, position, line, initial):
@@ -152,7 +170,7 @@ class SnapshotHandler:
     def submit(self, send):
         with self.synchronized() as p:
             if p.active >= self.limit:
-                raise ControlConflict("快照创建任务已达并发上限")
+                raise ControlConflict(SNAPSHOT_BUSY)
             p.waiting += 1
             self._save(p)
             try:

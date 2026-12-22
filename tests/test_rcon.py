@@ -835,6 +835,10 @@ def test_snapshot_create(configured_client, fake_rcon, reply, status, code, acce
     assert result.status_code == status
     assert result.json["code"] == code
     assert result.json["data"] == ({"accepted": accepted} if code == 0 else None)
+    if code == 0:
+        assert result.json["message"] == (
+            "开始创建快照" if accepted else "当前正在创建其他快照"
+        )
     assert "白名单" not in result.json["message"]
     assert result.headers["Cache-Control"] == "no-store"
     assert len(fake_rcon.instances) == 1

@@ -24,6 +24,7 @@ from gtnh_admin.schemas import (
 from gtnh_admin.service import rcon_service
 from gtnh_admin.service import snapshot_service as service
 from gtnh_admin.service.control_service import ControlConflict, ControlError
+from gtnh_admin.service.snapshot_events import SNAPSHOT_BUSY, submission_lock
 
 bp = Blueprint("gtnh_snapshot", __name__, description="GTNH 快照与恢复")
 bp.register_error_handler(ControlError, handle_control_error)
@@ -94,17 +95,18 @@ def _snapshot():
 def create():
     """申请创建快照，完成后自动入库。"""
     control = current_app.extensions["gtnh_control"]
-    with control.maintenance_window():
+    snapshot = _snapshot()
+    with submission_lock(snapshot.workspace), control.maintenance_window():
         status = control.status()
         if not status["ready"]:
             raise ControlConflict(status["message"])
-        monitor = _snapshot().monitor
+        monitor = snapshot.monitor
         if monitor is None:
             raise service.SnapshotNotConfigured("尚未配置 GTNH 快照目录")
         data = monitor.submit(
             lambda: rcon_service.create_snapshot(current_app.config["GTNH"]["rcon"])
         )
-    message = "已提交快照创建任务" if data["accepted"] else "正在创建快照"
+    message = "开始创建快照" if data["accepted"] else SNAPSHOT_BUSY
     return response.ok(data, message=message), HTTPStatus.ACCEPTED
 
 

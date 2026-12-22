@@ -781,6 +781,7 @@ def test_active_restore_coordinates_all_snapshot_interfaces(site, monkeypatch):
     snapshot_create = other.post("/api/v1/gtnh/snapshot/create")
     assert snapshot_create.status_code == 409
     assert snapshot_create.json["code"] == 1103
+    assert snapshot_create.json["message"] == "服务生命周期正在维护，请稍后再试"
     assert (
         other.post(
             "/api/v1/gtnh/snapshot/restore", query_string={"snapshot_id": first}
@@ -943,6 +944,33 @@ def test_snapshot_cycle(site):
     assert submit(site, snapshot_id=op).status_code != 202
 
 
+def test_overlapping_snapshot_submissions(site, monkeypatch):
+    from gtnh_admin.service import rcon_service
+
+    other = create_app().test_client()
+    entered, release = gevent.event.Event(), gevent.event.Event()
+
+    def status():
+        entered.set()
+        assert release.wait(timeout=5)
+        return {"ready": True}
+
+    monkeypatch.setattr(site.service.control, "status", status)
+    monkeypatch.setattr(rcon_service, "create_snapshot", lambda cfg: {"accepted": True})
+    first = gevent.spawn(site.client.post, BASE + "/create")
+    try:
+        assert entered.wait(timeout=2)
+        duplicate = other.post(BASE + "/create")
+        assert duplicate.status_code == 409
+        assert duplicate.json["code"] == 1103
+        assert duplicate.json["message"] == "当前正在创建其他快照"
+    finally:
+        release.set()
+        result = first.get(timeout=5)
+    assert result.status_code == 202
+    assert result.json["message"] == "开始创建快照"
+
+
 def test_snapshot_stream(site, monkeypatch):
     from gtnh_admin.service import rcon_service
     from gtnh_admin.service.snapshot_events import SnapshotHandler
@@ -958,7 +986,9 @@ def test_snapshot_stream(site, monkeypatch):
     monkeypatch.setattr(rcon_service, "create_snapshot", lambda cfg: {"accepted": True})
     url = "/api/v1/gtnh/snapshot/create"
     assert site.client.post(url).status_code == 202
-    assert site.client.post(url).status_code == 409
+    busy = site.client.post(url)
+    assert busy.status_code == 409
+    assert busy.json["message"] == "当前正在创建其他快照"
     start = (
         "[06:55:26] [Server thread/INFO] [Server Utilities]: "
         "Suspended world saving in 54 dimensions for backup"

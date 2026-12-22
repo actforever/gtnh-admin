@@ -71,4 +71,6 @@ utils/config.py 安全加载固定位置 config.yaml，环境变量优先，停�
 - LifecycleHandler 识别服务端 INFO 日志，发布 service.starting、service.started 和 service.stopping。service_phase 保存最近阶段。读取时忽略 Docker StartedAt 之前的标志。Done 表示本次启动完成，Stopping server 后存档可能仍在写入，必须等进程退出才能执行离线切换。
 - 配置快照目录时，SnapshotHandler 识别 Server Utilities 的 Suspended world saving 和 Created，分别发布 snapshot.started 和 snapshot.created。events.lock 串行化占用与事件去重。每条完成日志只抵消一个开始事件。文件延迟落盘时单独重试索引，进入 ready 后释放占用。
 
+手动创建快照先尝试独占 snapshot-submit.lock，再进入 maintenance.lock 独占窗口。前者被占用时直接返回快照冲突，后者被其他操作占用时保留维护提示。提交结束即释放两把锁，后续任务占用由 snapshot_stream 跟踪到文件 ready。
+
 状态查询只读引擎和共享阶段。涉及快照冲突的写操作在提交前等待监听器在独立 greenlet 内有限补读，replay.lock 跨 worker 串行化补读。长连接不会持有 events.lock 等待下一行。外部调度仍可能在检查后发起新任务。

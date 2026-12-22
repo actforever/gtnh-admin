@@ -220,6 +220,10 @@ try:
         200, {"code": 0, "message": "ok", "data": {"status": "ok"}}, "health-" + mode
     )
     assert not pending.ready(), "Health check waited for the RCON query to finish"
+    if mode == "snapshot":
+        status, body, _ = http_get(request_path, "duplicate")
+        assert status == 409 and body["code"] == 1103
+        assert body["message"] == "当前正在创建其他快照"
     release_reply.set()
     status, body, trace_id = pending.get(timeout=7)
     assert trace_id == "rcon-" + mode
