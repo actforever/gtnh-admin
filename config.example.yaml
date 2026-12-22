@@ -51,7 +51,7 @@ gtnh:
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_IMAGE：镜像须提供 java，创建容器时控制器覆盖镜像入口和命令。
           image: gtnh:local
           # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_CONTAINER_NAME：容器名，留空自动生成并持久化。
-          container_name: redstinger-gtnh
+          container_name: gtnh
           # 默认 Java 启动命令的堆内存，GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_JVM_XMS / XMX。
           jvm:
             xms: 12G
