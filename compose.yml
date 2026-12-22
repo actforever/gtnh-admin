@@ -8,6 +8,8 @@ services:
     restart: unless-stopped
     ports:
       - "0.0.0.0:8000:8000"
+    extra_hosts:
+      - host.docker.internal:host-gateway
     environment:
       APP_HOST: 0.0.0.0
       APP_PORT: "8000"
@@ -25,7 +27,7 @@ services:
       GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_WORKING_DIR: /gtnh
       GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_IMAGE: gtnh:local
       GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_CONTAINER_NAME: gtnh
-      GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_EXTRA_HOSTS: '{"host.docker.internal":"host-gateway"}'
+      # GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_EXTRA_HOSTS: '{"host.docker.internal":"host-gateway"}'
       GTNH_RCON_HOST: host.docker.internal
       GTNH_RCON_PORT: 25575
       GTNH_RCON_PASSWORD: ${GTNH_RCON_PASSWORD:?}
