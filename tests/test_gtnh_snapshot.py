@@ -204,6 +204,20 @@ def test_list_and_delete_with_persistent_ids(site):
     assert client.get(BASE + "/list").json["data"] == {"count": 0, "snapshots": []}
 
 
+def test_list_orders_mixed_snapshots_newest_first(site, monkeypatch):
+    stamp = site.path.stat().st_mtime_ns + 10_000_000_000
+    monkeypatch.setattr(service, "point_info", lambda path: (1, stamp))
+    first = finish(site)["operation_id"]
+    second = finish(site)["operation_id"]
+    latest = site.folder / "another.zip"
+    archive(latest)
+    os.utime(latest, ns=(stamp + 10_000_000_000,) * 2)
+
+    items = site.client.get(BASE + "/list").json["data"]["snapshots"]
+    assert items[0]["filename"] == latest.name
+    assert [item["id"] for item in items[1:]] == [second, first, site.id]
+
+
 def test_snapshot_metadata_does_not_rename_file(site):
     response = site.client.post(
         BASE + "/metadata",

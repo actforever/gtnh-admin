@@ -136,7 +136,7 @@ def update_metadata(arguments):
 @bp.route("/gtnh/snapshot/list", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_response(SnapshotListResponseSchema)
 def list_snapshots():
-    """查询所有快照，包括恢复前自动保留的存档。"""
+    """按创建时间倒序查询所有快照，包括恢复前自动保留的存档。"""
     return response.ok(_snapshot().list_snapshots())
 
 

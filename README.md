@@ -295,7 +295,7 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 | 接口 | 用法 |
 | --- | --- |
 | POST /api/v1/gtnh/snapshot/create | 无参数。服务就绪后请求 Server Utilities 创建 ZIP，202 表示已受理，accepted 标明是否新提交 |
-| GET /api/v1/gtnh/snapshot/list | 统一返回 count、snapshots，按时间倒序排列。kind 为 zip 或 directory，status 为 pending、ready 或 invalid |
+| GET /api/v1/gtnh/snapshot/list | 按创建时间 created_at（取自文件或目录修改时间）倒序返回 snapshots，同一时间的目录快照按恢复记录从新到旧排列。kind 为 zip 或 directory，count 统计 pending、ready 和 invalid 全部状态 |
 | POST /api/v1/gtnh/snapshot/metadata | JSON 传入 snapshot_id 和至少一个 display_name、description。仅更新展示信息 |
 | POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID | 永久删除一个或多个快照，批量时重复传入 snapshot_id |
 | POST /api/v1/gtnh/snapshot/restore?snapshot_id=UUID | 恢复指定快照，202 返回 operation_id |

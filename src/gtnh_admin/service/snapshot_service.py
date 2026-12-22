@@ -161,7 +161,8 @@ class GTNHSnapshotService:
                 """SELECT s.*, h.snapshot_key, h.expired FROM snapshot s
                 JOIN snapshot_restore h ON h.id=s.id
                 WHERE h.server_dir=? AND s.kind='directory'
-                AND s.status='ready' AND h.expired=0""",
+                AND s.status='ready' AND h.expired=0
+                ORDER BY h.rowid DESC""",
                 (str(self.server),),
             ).fetchall()
             for row in rows:
