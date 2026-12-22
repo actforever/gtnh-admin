@@ -1,38 +1,18 @@
 name: redstinger
 services:
   redstinger:
-    image: redstinger:local
+    image: redstinger:latest
     build:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
     ports:
-      # HTTP 接口暂无鉴权，仅允许宿主机访问。
-      - "127.0.0.1:8000:8000"
+      - "0.0.0.0:8000:8000"
     environment:
       APP_PORT: "8000"
+    group_add:
+      - ${DOCKER_GID:?}  # 执行 export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)
     volumes:
-      # 先从 config.example.yaml 创建 config.yaml，启用 GTNH 时须填写 RCON 密码。
-      - type: bind
-        source: ./config.yaml
-        target: /app/config.yaml
-        read_only: true
-        bind:
-          create_host_path: false
-      # 快照恢复时将 REDSTINGER_RUNTIME 设为同时包含 server/ 和 gtnh/ 的宿主机绝对路径。
-      # 启动前创建目录，确保容器 UID 10001 可写。
-      - type: bind
-        source: "${REDSTINGER_RUNTIME:-./runtime}"
-        target: /app/runtime
-        bind:
-          create_host_path: false
-
-      # 可选：管理宿主机 Docker 时同时取消下方挂载和 group_add 的注释。
-      # 套接字可授予宿主机管理权限。启动前执行 export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)
-      # - type: bind
-      #   source: /var/run/docker.sock
-      #   target: /var/run/docker.sock
-      #   bind:
-      #     create_host_path: false
-    # group_add:
-    #   - "${DOCKER_GID:?请设置宿主机 Docker 套接字所属的组 ID}"
+      - ./config.yaml:/app/config.yaml:ro  # 后台配置
+      - ./runtime:/app/runtime  # 运行时目录
+      - /var/run/docker.sock:/var/run/docker.sock  # 仅在使用 gtnh docker driver 时启用
