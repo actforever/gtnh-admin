@@ -32,6 +32,7 @@ PREFIX = "GTNH_CONTROL_DRIVER_CONFIG_"
 
 @pytest.fixture
 def engine(monkeypatch):
+    monkeypatch.setenv(PREFIX + "CONTAINER_CONTAINER_NAME", "redstinger-gtnh")
     state = SimpleNamespace(
         calls=[],
         replies={},
