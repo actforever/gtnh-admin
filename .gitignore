@@ -19,4 +19,5 @@ logs/
 *.log.*
 .__*.lock
 /config.yaml
+/compose.yml
 /runtime/

@@ -12,6 +12,8 @@
 
 在项目根目录执行。只部署 redstinger 后端，GTNH 镜像、游戏目录及 RCON 服务需另行准备。
 
+首次部署时执行 `cp compose.example.yml compose.yml`，再编辑本地配置。仓库只跟踪 [Compose 模板](../compose.example.yml)。从旧版升级前先将现有 `compose.yml` 备份到仓库外，更新后恢复本地配置并对照模板检查差异。
+
 将 `compose.yml` 中 `GTNH_CONTROL_DRIVER_CONFIG_CONTAINER_VOLUMES` 和后端 `/gtnh` 挂载的 `source` 都改为同一宿主机绝对路径，例如 `/home/hank/GTNH`。该目录须已存在，包含游戏存档及备份。后端通过 `GTNH_SNAPSHOT_SERVER_DIR=/gtnh` 访问它。
 
 **默认的独立挂载不支持跨挂载恢复存档。** 需要恢复时，按[快照部署说明](#快照部署与故障处理)改用共享父目录挂载。

@@ -14,7 +14,7 @@ GUNICORN_CONFIG = Path(__file__).resolve().parents[1] / "deploy" / "gunicorn.con
 
 def test_compose_builds_from_root_and_shares_gtnh_directory():
     root = GUNICORN_CONFIG.parents[1]
-    compose = root / "compose.yml"
+    compose = root / "compose.example.yml"
     service = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"][
         "redstinger"
     ]

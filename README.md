@@ -73,7 +73,7 @@ redstinger/
 │   ├── run_gunicorn.sh           # Gunicorn 启动脚本
 │   └── run_werkzeug.py           # Werkzeug 开发服务入口
 ├── Dockerfile                   # 后端镜像
-├── compose.yml                  # 单独部署后端，默认挂载宿主机 Docker 套接字
+├── compose.example.yml          # Compose 部署模板，默认挂载宿主机 Docker 套接字
 ├── runtime/                     # 启动创建，Git 忽略；GTNH 使用 gtnh/ 子目录
 ├── docs/                        # 项目文档
 └── tests/
@@ -173,6 +173,8 @@ export APP_PORT=8000
 
 ## 容器部署
 
+首次部署时在项目根目录执行 `cp compose.example.yml compose.yml`，再编辑 `compose.yml`。Git 忽略本地配置。旧版升级前请先备份已有的 `compose.yml`。
+
 > **部署前请限制访问。** Compose 默认发布 `0.0.0.0:8000` 并挂载宿主机 Docker 套接字，HTTP 接口尚未鉴权。仅本机使用时将端口映射改为 `127.0.0.1:8000:8000`。仅测试 HTTP 时请移除套接字挂载，关闭 GTNH 不会取消挂载。
 
 将 Compose 中两处生效的 `/path/to/gtnh` 替换为同一个宿主机游戏根目录。后端通过 `/gtnh` 访问快照。**需要恢复存档时**，先按[快照部署说明](docs/deployment.md#快照部署与故障处理)改用同一挂载。
@@ -186,7 +188,7 @@ docker compose up -d --build
 curl -fsS http://127.0.0.1:8000/api/v1/health
 ```
 
-[Compose 配置](compose.yml)默认使用镜像内置配置文件，运行数据保存在 `./runtime`。升级和挂载权限见[部署说明](docs/deployment.md#compose-部署)。
+[Compose 模板](compose.example.yml)默认使用镜像内置配置文件，运行数据保存在 `./runtime`。升级和挂载权限见[部署说明](docs/deployment.md#compose-部署)。
 
 需要代理构建时，使用 `docker compose build --build-arg HTTP_PROXY --build-arg HTTPS_PROXY` 传入当前环境中的代理，再执行 `docker compose up -d --no-build`。
 
