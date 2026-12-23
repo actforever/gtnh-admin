@@ -5,7 +5,6 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from uuid import uuid4
 
 import gevent
@@ -186,12 +185,10 @@ class SnapshotHandler:
         with self.synchronized() as p:
             if p.active >= self.limit:
                 raise ControlConflict(SNAPSHOT_BUSY)
-            name = filename = None
-            if display_name is not None:
-                name = f"{datetime.now(timezone.utc):%Y-%m-%d-%H-%M-%S}-{uuid4().hex}"
-                filename = name + ".zip"
+            name = uuid4().hex
+            filename = name + ".zip"
             p.waiting += 1
-            self._save(p, filename, display_name)
+            self._save(p, filename, display_name or name)
             try:
                 result = send(name)
             except RconWriteUncertainError:

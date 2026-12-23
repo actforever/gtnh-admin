@@ -35,7 +35,7 @@ request_path = (
     if mode == "write_timeout" else "/api/v1/gtnh/rcon/list"
 )
 if mode == "snapshot":
-    expected_command = "backup start"
+    expected_command = "backup start " + "a" * 32
     request_path = "/api/v1/gtnh/snapshot/create"
 command_received = Event()
 release_reply = Event()
@@ -174,7 +174,7 @@ if mode == "success":
     assert client.get("/docs", headers={"Host": "127.0.0.1:8001"}).status_code == 404
 if mode == "snapshot":
     application.extensions["gtnh_snapshot"].monitor = SimpleNamespace(
-        submit=lambda send, display_name: send(None)
+        submit=lambda send, display_name: send("a" * 32)
     )
     application.extensions["gtnh_control"] = SimpleNamespace(
         status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},

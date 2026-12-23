@@ -992,42 +992,63 @@ def test_overlapping_snapshot_submissions(site, monkeypatch):
     assert result.json["message"] == "开始创建快照"
 
 
-def test_named_creates_match_exact_ready_files_after_restart(site, monkeypatch):
+def test_named_creates_wait_for_created_and_ready_after_restart(site, monkeypatch):
     from gtnh_admin.service import rcon_service
 
     names = []
 
     def send(cfg, name):
+        assert UUID(hex=name).version == 4 and len(name) == 32
         names.append(name + ".zip")
         return {"accepted": True}
 
     monkeypatch.setattr(site.service.control, "status", lambda: {"ready": True})
     monkeypatch.setattr(rcon_service, "create_snapshot", send)
-    site.service.monitor.limit = 2
-    for label in ("  第一次 登月  ", "自定义.zip"):
-        result = site.client.post(BASE + "/create", json={"display_name": label})
+    site.service.monitor.limit = 4
+    labels = ["第一次 登月", "第一次 登月", "../World.zip", None]
+    for label in labels:
+        body = {"display_name": label} if label else {}
+        result = site.client.post(BASE + "/create", json=body)
         assert result.status_code == 202 and result.json["data"]["accepted"]
-    assert len(set(names)) == 2
+    assert len(set(names)) == 4
     client = create_app().test_client()
+    service = client.application.extensions["gtnh_snapshot"]
 
     def listing():
         rows = client.get(BASE + "/list").json["data"]["snapshots"]
-        return {row["filename"]: row["display_name"] for row in rows}
+        return {row["filename"]: row for row in rows}
 
+    for name in names:
+        archive(site.folder / name)
+    archive(site.folder / "automatic.zip")
+    items = listing()
+    assert items["automatic.zip"]["display_name"] == "automatic"
+    assert set(names).isdisjoint(items)
     first = site.folder / names[0]
     first.write_bytes(b"partial")
-    archive(site.folder / "automatic.zip")
-    archive(site.folder / names[1])
-    items = listing()
-    assert items["automatic.zip"] == "automatic"
-    assert items[names[1]] == "自定义.zip"
-    assert items[names[0]] == first.stem
+    prefix = "[02:45:52] [Thread-14/INFO] [Server Utilities]: "
+    lines = [
+        (str(i), prefix + "Suspended world saving in 3 dimensions for backup")
+        for i in range(1, 5)
+    ]
+    lines.extend(
+        (str(i), prefix + f"Created /gtnh/./backups/{name} from /gtnh/./World")
+        for i, name in enumerate(reversed(names), 5)
+    )
+    monkeypatch.setattr(service.control, "iter_stdout", lambda since: iter(lines))
+    with service.monitor.synchronized() as progress:
+        assert progress.files == [first.name]
+    assert listing()[first.name]["status"] == "pending"
     archive(first)
-    assert listing()[names[0]] == "第一次 登月"
+    service.monitor._index_pending()
+    items = listing()
+    for name, label in zip(names, labels, strict=True):
+        assert items[name]["display_name"] == (label or name.removesuffix(".zip"))
+    assert len({items[n]["id"] for n in names}) == 4
     with model.database(site.workspace) as db:
         assert not db.execute("SELECT * FROM snapshot_pending_name").fetchall()
     archive(first, world=b"replacement")
-    assert listing()[names[0]] == first.stem
+    assert listing()[first.name]["display_name"] == first.stem
 
 
 def test_pending_name_survives_only_uncertain_writes(site, monkeypatch):

@@ -1,5 +1,6 @@
 """ServerUtilities ZIP 检查与解压。所有大文件 I/O 由调用方放入线程池。"""
 
+import json
 import ntpath
 import os
 import shutil
@@ -137,6 +138,22 @@ def scan(workspace, server):
             (snapshot_id, path.name, identity, info.st_size, info.st_mtime_ns, status)
         )
     with database(workspace) as db:
+        # 扫描期间也可能提交新任务，写入前在同一事务内核对 Created 事件。
+        db.execute("BEGIN IMMEDIATE")
+        waiting = {
+            row["filename"]
+            for row in db.execute(
+                "SELECT filename FROM snapshot_pending_name WHERE server_dir=?",
+                (str(server),),
+            )
+        }
+        if waiting:
+            stream = db.execute(
+                "SELECT files FROM snapshot_stream WHERE server_dir=?", (str(server),)
+            ).fetchone()
+            if stream:
+                waiting.difference_update(json.loads(stream["files"]))
+            records = [record for record in records if record[1] not in waiting]
         db.executemany(
             "UPDATE snapshot SET status='missing' WHERE id=?",
             [(r["id"],) for r in old.values()],

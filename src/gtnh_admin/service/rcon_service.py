@@ -187,15 +187,12 @@ _REJECTIONS = {
 }
 
 
-def create_snapshot(settings: dict, name: str | None = None) -> dict:
+def create_snapshot(settings: dict, name: str) -> dict:
     """只确认模组接受了命令，文件完成情况由快照列表反映。"""
     uncertain = "快照结果未知，请先查询快照列表，不要直接重试"
-    command = "backup start"
-    if name is not None:
-        if not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){5}-[0-9a-f]{32}", name):
-            raise RconCommandRejectedError("快照内部名称无效")
-        command += " " + name
-    _, text = _write(settings, command, uncertain)
+    if not re.fullmatch(r"[0-9a-f]{32}", name):
+        raise RconCommandRejectedError("快照内部名称无效")
+    _, text = _write(settings, f"backup start {name}", uncertain)
     if text == "Rcon launched a manual backup!":
         return {"accepted": True}
     if text == "Backup in progress!":

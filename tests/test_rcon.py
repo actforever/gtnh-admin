@@ -76,7 +76,7 @@ def fake_rcon(monkeypatch):
 def configured_client(app, settings):
     app.config["GTNH"]["rcon"] = settings
     app.extensions["gtnh_snapshot"].monitor = SimpleNamespace(
-        submit=lambda send, display_name: send(None)
+        submit=lambda send, display_name: send("a" * 32)
     )
     app.extensions["gtnh_control"] = SimpleNamespace(
         status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},
@@ -844,7 +844,7 @@ def test_snapshot_create(configured_client, fake_rcon, reply, status, code, acce
     assert "白名单" not in result.json["message"]
     assert result.headers["Cache-Control"] == "no-store"
     assert len(fake_rcon.instances) == 1
-    assert fake_rcon.instances[0].commands == ["backup start"]
+    assert fake_rcon.instances[0].commands == ["backup start " + "a" * 32]
     assert fake_rcon.instances[0].closed
 
 
@@ -857,7 +857,7 @@ def test_snapshot_create_invalid_name(configured_client, fake_rcon, value):
 
 def test_snapshot_command_internal_name(settings, fake_rcon):
     fake_rcon.response = "Rcon launched a manual backup!"
-    name = "2026-12-22-12-13-14-" + "a" * 32
+    name = "a" * 32
     assert rcon_service.create_snapshot(settings, name)["accepted"]
     assert fake_rcon.instances[0].commands == ["backup start " + name]
     with pytest.raises(rcon_service.RconCommandRejectedError):
