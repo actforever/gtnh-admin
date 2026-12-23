@@ -19,6 +19,8 @@ services:
       GTNH_SERVER_DRIVER_CONFIG_CONTAINER_JVM_XMX: 12G
       # true|false - proxychains4; /path/to/proxychains
       GTNH_SERVER_DRIVER_CONFIG_CONTAINER_PROXYCHAINS: false
+      # using docker as server control
+      GTNH_SERVER_DRIVER_TYPE: docker
       GTNH_SERVER_DRIVER_CONFIG_ENGINE_URL: unix:///var/run/docker.sock
       GTNH_SERVER_DRIVER_CONFIG_CONTAINER_NETWORK_MODE: bridge
       GTNH_SERVER_DRIVER_CONFIG_CONTAINER_PORTS: '["25565:25565", "25575:25575"]'

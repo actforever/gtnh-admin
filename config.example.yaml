@@ -34,7 +34,7 @@ gtnh:
     # GTNH_SNAPSHOT_MAX_CONCURRENT：已观测的定时快照也占用手动创建名额。
     max_concurrent: 1
   server:
-    # GTNH_SERVER_TIMEOUT：后台启停操作的总秒数。
+    # GTNH_SERVER_TIMEOUT：后台启停操作的超时等待时间
     timeout: 120
     driver:
       # GTNH_SERVER_DRIVER_TYPE：生命周期驱动。
