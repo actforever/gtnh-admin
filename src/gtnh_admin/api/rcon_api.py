@@ -47,7 +47,7 @@ _ERROR_RESPONSES = {
     rcon_service.RconConnectionError: (
         CODE_RCON_CONNECTION_FAILED,
         HTTPStatus.BAD_GATEWAY,
-        "RCON 连接失败或中断",
+        "无法建立 RCON 连接",
     ),
     rcon_service.RconTimeoutError: (
         CODE_RCON_TIMEOUT,

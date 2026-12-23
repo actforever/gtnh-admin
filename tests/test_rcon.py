@@ -206,6 +206,8 @@ def test_rcon_failures_are_translated_and_connection_closed(
     )
     assert response.status_code == status
     assert response.json["code"] == business_code
+    if business_code == 1003:
+        assert response.json["message"] == "无法建立 RCON 连接"
     assert response.headers["Cache-Control"] == "no-store"
     assert response.json["data"] is None
     assert ApiResponseSchema().validate(response.json) == {}
