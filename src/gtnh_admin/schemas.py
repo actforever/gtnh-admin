@@ -165,6 +165,24 @@ class ControlCleanupResponseSchema(ApiResponseSchema):
     data = fields.Nested(ControlCleanupSchema, required=True)
 
 
+class ControlLogsQuerySchema(Schema):
+    lines = fields.Integer(load_default=10, validate=validate.Range(min=1, max=100))
+    skip = fields.Integer(load_default=0, validate=validate.Range(min=0, max=9999))
+
+    @validates_schema
+    def check_window(self, data, **kwargs):
+        if data["lines"] + data["skip"] > 10000:
+            raise ValidationError("最多查询最近 10000 行日志")
+
+
+class ControlLogsSchema(Schema):
+    lines = fields.List(fields.String(), required=True)
+
+
+class ControlLogsResponseSchema(ApiResponseSchema):
+    data = fields.Nested(ControlLogsSchema, required=True)
+
+
 class ControlInfoSchema(Schema):
     healthy = fields.Boolean(required=True)
     elapsed_ms = fields.Float(required=True)

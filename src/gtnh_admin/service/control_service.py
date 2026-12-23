@@ -79,6 +79,10 @@ class GTNHControl(ABC):
         """按时间顺序返回 UTC 时间戳和完整行，follow 时持续读取到服务退出。"""
 
     @abstractmethod
+    def logs(self, lines: int = 10, skip: int = 0) -> list[str]:
+        """从末尾跳过 skip 行，按原顺序返回最近的服务日志。"""
+
+    @abstractmethod
     def validate(self):
         """检查并按需准备服务资源，不启动服务。"""
 
@@ -168,6 +172,31 @@ class DockerGTNHControl(GTNHControl):
                 if hasattr(chunks, "close"):
                     with suppress(OSError, docker.errors.DockerException):
                         chunks.close()
+
+    def logs(self, lines: int = 10, skip: int = 0) -> list[str]:
+        with self._client(timeout=self.engine_timeout) as client:
+            container = self._container(client)
+            if container is None:
+                return []
+            try:
+                output = container.logs(
+                    stdout=True,
+                    stderr=True,
+                    stream=False,
+                    follow=False,
+                    timestamps=False,
+                    tail=lines + skip,
+                )
+            except StructError as ex:
+                raise EngineUnavailable() from ex
+            records = output.splitlines()
+            page = records[-(lines + skip) : -skip or None]
+            text = b"\n".join(page).decode("utf8", "replace")
+            text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+            raw = text.encode("utf8")
+            if len(raw) > 8192:
+                text = "…" + raw[-8189:].decode("utf8", "ignore")
+            return text.split("\n") if page else []
 
     @staticmethod
     def _stdout_lines(chunks):

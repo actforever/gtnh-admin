@@ -4,12 +4,15 @@ from http import HTTPStatus
 
 from flask import current_app, request
 from flask_smorest import Blueprint
+from marshmallow import RAISE
 
 from common.http import api_response as response
 from common.http.schemas import TRACE_ID_HEADERS, TRACE_PARAMETERS, ApiResponseSchema
 from gtnh_admin.schemas import (
     ControlCleanupResponseSchema,
     ControlInfoResponseSchema,
+    ControlLogsQuerySchema,
+    ControlLogsResponseSchema,
     ControlOperationResponseSchema,
     ControlResponseSchema,
 )
@@ -40,6 +43,10 @@ def handle_control_error(ex):
 
 @bp.before_request
 def reject_parameters():
+    if request.endpoint == f"{bp.name}.logs":
+        if request.stream.read(1) or any(len(v) > 1 for _, v in request.args.lists()):
+            return response.fail("不接受请求体或重复参数")
+        return None
     if request.args or request.stream.read(1):
         return response.fail("接口不接受参数或请求体")
 
@@ -88,6 +95,18 @@ def info():
     """检查服务控制器健康状态"""
     result = _control().info()
     return response.ok(result, message=result.pop("message"))
+
+
+@bp.route("/gtnh/server/logs", methods=["GET"], parameters=TRACE_PARAMETERS)
+@bp.arguments(ControlLogsQuerySchema, location="query", unknown=RAISE)
+@_control_response(ControlLogsResponseSchema)
+def logs(arguments):
+    """查询最近的服务日志，从末尾跳过 skip 行后按原顺序返回。"""
+    lines = _control().logs(**arguments)
+    message = (
+        "查询成功" if lines else "超出查询范围" if arguments["skip"] else "暂无服务日志"
+    )
+    return response.ok({"lines": lines}, message=message)
 
 
 def _operation_response(result):

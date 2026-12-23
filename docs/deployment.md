@@ -137,6 +137,7 @@ Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API �
 | 方法与路径 | 行为 |
 | --- | --- |
 | GET /api/v1/gtnh/server/status | 查询服务状态 |
+| GET /api/v1/gtnh/server/logs | 查询最近的服务日志，默认 lines=10、skip=0 |
 | GET /api/v1/gtnh/server/info | 检查控制器健康和耗时，不创建容器 |
 | POST /api/v1/gtnh/server/validate | 检查并按需准备服务资源 |
 | POST /api/v1/gtnh/server/start | 启动已有实例，缺失时先创建 |
@@ -148,7 +149,9 @@ POST validate 同步检查资源是否存在，缺失时创建，不启动服务
 
 POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed 表示本次是否实际删除。Docker 驱动只删除名称匹配且处于 created 或 exited 的容器。容器不存在时返回 removed=false，不执行创建。服务未停止、维护锁冲突或启动结果未确认时返回 409。清理会丢弃容器可写层和本地容器日志，保留镜像、卷与挂载目录。请先核对容器名称和数据挂载。清理后可继续轮询 status。
 
-接口不接受参数或正文。start/stop/restart 先同步检查状态，运行时读取已记录的生命周期阶段。data.state 是 starting/started/stopping/stopped 等对外阶段。运行且 ready 的 start 返回“服务已经启动”；处于 starting 阶段的 start 返回“服务正在启动”；已停止服务的 stop 返回“服务已经停止”：HTTP 200、code=0、accepted=false。validate 按准确名称检查容器，缺失时使用本地镜像创建，创建受共享维护锁和 engine.timeout 限制。start 和 restart 自动调用 validate。status 和 stop 在容器缺失时返回 stopped，不创建资源。已有容器沿用原配置，普通重启不会应用新的镜像、环境变量、端口或挂载。
+logs 从末尾跳过 skip 行后取 lines 行，data.lines 按原顺序返回标准输出和错误。lines 为 1 到 100，skip 非负，两者之和至多 10000。日志文本超过 8 KiB 时保留末尾并以省略号标记。服务停止后仍可查询，容器缺失时返回空列表。日志可能包含玩家 IP 和聊天记录，HTTP 无鉴权，务必限制访问。
+
+所有接口拒绝正文，除 logs 外不接受查询参数。start/stop/restart 先同步检查状态，运行时读取已记录的生命周期阶段。data.state 是 starting/started/stopping/stopped 等对外阶段。运行且 ready 的 start 返回“服务已经启动”；处于 starting 阶段的 start 返回“服务正在启动”；已停止服务的 stop 返回“服务已经停止”：HTTP 200、code=0、accepted=false。validate 按准确名称检查容器，缺失时使用本地镜像创建，创建受共享维护锁和 engine.timeout 限制。start 和 restart 自动调用 validate。status 和 stop 在容器缺失时返回 stopped，不创建资源。已有容器沿用原配置，普通重启不会应用新的镜像、环境变量、端口或挂载。
 
 新任务返回 202、accepted=true、in_progress=true，并使用“正在启动服务”“正在停止服务”或“正在重启服务”。进程运行但就绪检查失败时 start 返回 202、“服务正在启动”、in_progress=true；已停止服务的 start 提交启动任务，已停止服务的 stop 返回“服务已经停止”。Docker 正在停止时不创建任务，返回 202、accepted=false、in_progress=true、“服务正在停止”。各启停请求独立判断，启动、停止和重启受存档维护保护。预检查失败直接返回错误。
 

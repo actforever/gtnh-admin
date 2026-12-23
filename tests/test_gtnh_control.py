@@ -1799,6 +1799,46 @@ def test_lifecycle_markers_are_scoped_to_current_run(engine, monkeypatch):
     assert other.status()["state"] == "starting"
 
 
+def test_logs_read_stopped_service_without_writes(engine, monkeypatch):
+    url = BASE + "/logs"
+    missing = engine.client.get(url).json
+    assert missing["data"]["lines"] == []
+    assert missing["message"] == "暂无服务日志"
+    existing(engine, "exited")
+    output = b"\x1b[31mfirst\x1b[0m\r\nsecond\nthird"
+    tails = []
+
+    def logs(container, **kwargs):
+        assert kwargs["stdout"] and kwargs["stderr"]
+        assert not kwargs["follow"] and not kwargs["stream"]
+        tails.append(kwargs["tail"])
+        return output
+
+    monkeypatch.setattr(docker.models.containers.Container, "logs", logs)
+    result = engine.client.get(url)
+    assert result.cache_control.no_store
+    assert result.json["data"]["lines"] == ["first", "second", "third"]
+    assert engine.client.get(url + "?skip=1&lines=1").json["data"]["lines"] == [
+        "second"
+    ]
+    empty = engine.client.get(url + "?skip=3").json
+    assert empty["data"]["lines"] == []
+    assert empty["message"] == "超出查询范围"
+    assert tails == [10, 2, 13]
+    output = ("长" * 5000 + "end").encode()
+    (line,) = engine.client.get(url).json["data"]["lines"]
+    assert line.startswith("…") and line.endswith("end") and len(line.encode()) <= 8192
+    assert not writes(engine)
+
+
+def test_logs_reject_invalid_windows_before_engine_access(engine):
+    for query in ("lines=0", "lines=101", "skip=-1", "skip=9991", "page=1", "lines=x"):
+        assert engine.client.get(BASE + "/logs?" + query).status_code == 422
+    assert engine.client.get(BASE + "/logs?skip=1&skip=2").status_code == 400
+    assert engine.client.get(BASE + "/logs", data="body").status_code == 400
+    assert not engine.calls
+
+
 def test_follow_releases_stream_and_outlives_query_timeout(engine, monkeypatch):
     existing(engine)
     engine.control.engine_timeout = 0.05
