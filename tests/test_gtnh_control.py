@@ -711,9 +711,11 @@ def test_cleanup_removes_once_then_start_creates_new_instance(engine, status):
     assert result.headers["X-Trace-ID"] == "cleanup-1"
     assert result.headers["Cache-Control"] == "no-store"
     assert result.json["data"] == {"removed": True}
+    assert result.json["message"] == "服务资源已清理"
     assert not engine.exists
     again = engine.client.post(BASE + "/cleanup")
     assert again.status_code == 200 and again.json["data"] == {"removed": False}
+    assert again.json["message"] == "无需清理服务资源"
     assert writes(engine) == [("DELETE", f"/containers/{original}")]
     assert finish(engine, "start")["status"] == "succeeded"
     assert engine.id != original
@@ -724,7 +726,9 @@ def test_cleanup_removes_once_then_start_creates_new_instance(engine, status):
 )
 def test_cleanup_requires_stopped_service(engine, status):
     existing(engine, status)
-    assert engine.client.post(BASE + "/cleanup").status_code == 409
+    result = engine.client.post(BASE + "/cleanup")
+    assert result.status_code == 409
+    assert result.json["message"] == "服务尚未停止，无法清理资源"
     assert writes(engine) == []
 
 

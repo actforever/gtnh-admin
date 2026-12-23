@@ -146,6 +146,10 @@ def restart():
 @bp.route("/gtnh/server/cleanup", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlCleanupResponseSchema)
 def cleanup():
-    """清理已停止服务的资源"""
+    """清理已停止服务的资源
+
+    同步清理，未挂载的服务数据和本地日志可能丢失，挂载目录保留。
+    资源不存在时返回 removed=false。服务未停止或处于维护中时返回 409。
+    """
     result = _control().cleanup()
     return response.ok(result, message=result.pop("message"))
