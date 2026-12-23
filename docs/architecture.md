@@ -50,9 +50,9 @@ GET status 仅读取状态，data 含 state/running/ready/checked_at（不暴露
 
 SQLite 的 `snapshot` 表存储 ZIP、目录快照索引与展示元数据，`snapshot_restore` 表保留恢复状态、目录校验及中断保护信息。启动时以 BEGIN IMMEDIATE 串行迁移旧表并补齐字段。即使未配置游戏目录，已有数据库仍需迁移，供启停控制检查存档状态。
 
-应用工厂把 GTNHControl 实例注入 GTNHSnapshotService。快照依赖 control 与 RCON，control 使用标准输出事件判断生命周期阶段。手动快照在 control 独占维护窗口内确认 ready 后发送 RCON 命令。所有手动创建请求先在同一事务中预留名额并将游戏目录、预期 ZIP 文件名和显示名称写入 snapshot_pending_name。仅将随机 UUID 的 32 位十六进制表示传给模组，未指定名称时用该 ID 作为默认显示名称。明确拒绝时撤销预留和名称，写入结果不明时保留。扫描先从 snapshot_stream.files 确认待命名文件已有 Created 日志，再在 ZIP 就绪的事务内按目录和完整文件名匹配并消费名称，允许乱序完成和重启补登记，不按完成顺序推断。
+应用工厂把 GTNHControl 实例注入 GTNHSnapshotService。快照依赖 control 与 RCON，control 使用标准输出事件判断生命周期阶段。手动快照在 control 独占维护窗口内确认 ready 后发送 RCON 命令。所有手动创建请求先在同一事务中预留名额并将游戏目录、预期 ZIP 文件名、显示名称、描述和标签写入 snapshot_pending_name。仅将随机 UUID 的 32 位十六进制表示传给模组，未指定名称时用该 ID 作为默认显示名称。明确拒绝时撤销预留和名称，写入结果不明时保留。扫描先从 snapshot_stream.files 确认待命名文件已有 Created 日志，再在 ZIP 就绪的事务内按目录和完整文件名匹配并写入元数据、删除暂存记录，允许乱序完成和重启补登记，不按完成顺序推断。
 
-文件服务独立扫描 backups/，无需连接游戏。列表、元数据更新与删除通过 snapshot-index.lock 串行更新索引，文件身份由设备、文件编号、时间和大小确定。文件变化或重新出现时发新 UUID。display_name 与 description 绑定快照 UUID；扫描使用保留元数据的 UPSERT，文件身份变化时清空旧展示元数据。每次 SQLite 事务使用独立连接，扫描和解压交给 gevent 线程池，事务不跨网络调用或解压。
+文件服务独立扫描 backups/，无需连接游戏。列表、元数据更新与删除通过 snapshot-index.lock 串行更新索引，文件身份由设备、文件编号、时间和大小确定。文件变化或重新出现时发新 UUID。display_name、description 与 JSON 数组 tags 绑定快照 UUID；扫描使用保留元数据的 UPSERT，文件身份变化时清空旧展示元数据。每次 SQLite 事务使用独立连接，扫描和解压交给 gevent 线程池，事务不跨网络调用或解压。
 
 模组直接写入 ZIP，首次扫描及文件变化时检查中央目录、内部路径和所需文件，检查前后比较元数据。无法读取的包在修改后 30 秒内标记 pending，超过后为 invalid。恢复时重新验证文件身份，逐项解压选中的两个目录并校验 CRC。只接受普通文件和目录，拒绝链接、路径穿越、加密、重复目标和危险文件名。解压总量上限 256 GiB，并预留 64 MiB 空间。
 

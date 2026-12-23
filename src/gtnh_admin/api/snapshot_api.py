@@ -112,7 +112,7 @@ def create(arguments):
             lambda name: rcon_service.create_snapshot(
                 current_app.config["GTNH"]["rcon"], name
             ),
-            arguments.get("display_name"),
+            arguments,
         )
     message = "开始创建快照" if data["accepted"] else SNAPSHOT_BUSY
     return response.ok(data, message=message), HTTPStatus.ACCEPTED
@@ -136,7 +136,7 @@ def delete(arguments):
 @bp.arguments(SnapshotMetadataUpdateSchema, location="json", unknown=RAISE)
 @_response(SnapshotResponseSchema)
 def update_metadata(arguments):
-    """更新快照展示名称和描述，不修改原始 ZIP 文件名。"""
+    """更新快照展示名称、标签和描述，不修改原始 ZIP 文件名。"""
     snapshot_id = str(arguments.pop("snapshot_id"))
     return response.ok(_snapshot().update_metadata(snapshot_id, arguments))
 

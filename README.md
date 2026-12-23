@@ -297,14 +297,18 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 
 | 接口 | 用法 |
 | --- | --- |
-| POST /api/v1/gtnh/snapshot/create | 可选 JSON `{"display_name":"开荒纪念"}`，可省略请求体，所有手动快照均使用随机 ID 作为 ZIP 文件名。202 的 accepted 表示是否新提交 |
+| POST /api/v1/gtnh/snapshot/create | 可选 JSON `{"display_name":"开荒纪念","tags":["主线","纪念"],"description":"第一次登月"}`，可省略请求体，所有手动快照均使用随机 ID 作为 ZIP 文件名。202 的 accepted 表示是否新提交 |
 | GET /api/v1/gtnh/snapshot/list | 按创建时间 created_at（取自文件或目录修改时间）倒序返回 snapshots，同一时间的目录快照按恢复记录从新到旧排列。kind 为 zip 或 directory，count 统计 pending、ready 和 invalid 全部状态 |
-| POST /api/v1/gtnh/snapshot/metadata | JSON 传入 snapshot_id 和至少一个 display_name、description。仅更新展示信息 |
+| POST /api/v1/gtnh/snapshot/metadata | JSON 传入 snapshot_id，并指定 display_name、description、tags 中的至少一项。只更新传入的字段 |
 | POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID | 永久删除一个或多个快照，批量时重复传入 snapshot_id |
 | POST /api/v1/gtnh/snapshot/restore?snapshot_id=UUID | 恢复指定快照，202 返回 operation_id |
 | GET /api/v1/gtnh/snapshot/status | 查询最近一次恢复状态，可用 operation_id 指定单个任务 |
 
 创建时的 `display_name` 去除首尾空白后须为 1 至 80 个字符。允许同名和空格。后端只发送 `backup start <随机 ID>`，收到对应的 Created 日志且 ZIP 就绪后绑定显示名称。未指定名称时默认显示文件名中的随机 ID。同名快照可按创建时间和快照 ID 区分，恢复或删除使用快照 ID。默认展示名去掉 ZIP 文件名末尾的 `.zip`，不修改实际文件、目录快照名或手动指定的名称。清空展示名称后恢复默认显示。
+
+创建和更新都接受 `tags` 字符串数组和最多 500 个字符的 `description`。标签去除首尾空白并按首次出现顺序去重，不接受空标签。传入 `[]` 清空标签，传入 `""` 或 `null` 清空描述。更新不会改动原文件。
+
+列表和元数据响应中的 `source` 为只读。目录还原点为 `checkpoint`。按 Server Utilities 的命名规则，形如 `2026-12-23-02-56-25.zip` 的文件标为 `auto`，其他 ZIP（包括本接口创建的 UUID 文件）标为 `manual`。旧备份和外部导入的文件没有可靠的触发记录，实际来源可能与文件名推断不同。
 
 批量删除示例为 `POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID1&snapshot_id=UUID2`。传入不同的完整 UUID。整批预检失败时不删除任何快照。执行阶段按参数顺序逐个删除，出错即停止，已删除的快照无法撤销。遇到报错或超时请重新查询列表。
 

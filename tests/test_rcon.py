@@ -76,7 +76,7 @@ def fake_rcon(monkeypatch):
 def configured_client(app, settings):
     app.config["GTNH"]["rcon"] = settings
     app.extensions["gtnh_snapshot"].monitor = SimpleNamespace(
-        submit=lambda send, display_name: send("a" * 32)
+        submit=lambda send, metadata: send("a" * 32)
     )
     app.extensions["gtnh_control"] = SimpleNamespace(
         status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},

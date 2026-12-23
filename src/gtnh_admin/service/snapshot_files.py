@@ -172,7 +172,9 @@ def scan(workspace, server):
                  display_name=CASE WHEN snapshot.id=excluded.id
                    THEN snapshot.display_name ELSE NULL END,
                  description=CASE WHEN snapshot.id=excluded.id
-                   THEN snapshot.description ELSE NULL END""",
+                   THEN snapshot.description ELSE NULL END,
+                 tags=CASE WHEN snapshot.id=excluded.id
+                   THEN snapshot.tags ELSE '[]' END""",
             records,
         )
         # 仅对本轮就绪的文件消费一次命名记录，与索引更新在同一事务内。
@@ -181,17 +183,18 @@ def scan(workspace, server):
                 continue
             pending = db.execute(
                 """DELETE FROM snapshot_pending_name WHERE server_dir=? AND filename=?
-                   RETURNING display_name""",
+                   RETURNING display_name,description,tags""",
                 (str(server), filename),
             ).fetchone()
             if pending:
                 db.execute(
-                    "UPDATE snapshot SET display_name=? WHERE id=?",
-                    (pending[0], snapshot_id),
+                    """UPDATE snapshot SET display_name=?,description=?,tags=?
+                       WHERE id=?""",
+                    (*pending, snapshot_id),
                 )
         return db.execute(
             """SELECT id, filename, size, mtime_ns, status, kind,
-                      display_name, description
+                      display_name, description, tags
                FROM snapshot
                WHERE kind='zip' AND status!='missing'
                ORDER BY mtime_ns DESC, filename DESC"""

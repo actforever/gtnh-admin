@@ -81,7 +81,7 @@ class SnapshotHandler:
         bus.subscribe("snapshot.created", self._event)
         bus.subscribe("stdout.caught_up", self._index_pending)
 
-    def _save(self, p, filename=None, display_name=None):
+    def _save(self, p, filename=None, metadata=None):
         with database(self.workspace) as db:
             db.execute(
                 """INSERT OR REPLACE INTO snapshot_stream
@@ -89,11 +89,18 @@ class SnapshotHandler:
                 (self.server, p.cursor, p.waiting, p.running, json.dumps(p.files)),
             )
 
-            if filename and display_name is not None:
+            if filename and metadata is not None:
                 db.execute(
                     "INSERT INTO snapshot_pending_name "
-                    "(server_dir,filename,display_name) VALUES (?,?,?)",
-                    (self.server, filename, display_name),
+                    "(server_dir,filename,display_name,description,tags) "
+                    "VALUES (?,?,?,?,?)",
+                    (
+                        self.server,
+                        filename,
+                        metadata.get("display_name") or filename.removesuffix(".zip"),
+                        metadata.get("description"),
+                        json.dumps(metadata.get("tags", [])),
+                    ),
                 )
             elif filename:
                 db.execute(
@@ -181,14 +188,14 @@ class SnapshotHandler:
             if progress.active:
                 raise ControlConflict("快照正在创建，暂时无法执行此操作")
 
-    def submit(self, send, display_name=None):
+    def submit(self, send, metadata=None):
         with self.synchronized() as p:
             if p.active >= self.limit:
                 raise ControlConflict(SNAPSHOT_BUSY)
             name = uuid4().hex
             filename = name + ".zip"
             p.waiting += 1
-            self._save(p, filename, display_name or name)
+            self._save(p, filename, metadata or {})
             try:
                 result = send(name)
             except RconWriteUncertainError:

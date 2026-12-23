@@ -211,42 +211,34 @@ class OperationQuerySchema(Schema):
 
 class SnapshotCreateSchema(Schema):
     display_name = fields.String(validate=validate.Length(min=1, max=80))
+    description = fields.String(allow_none=True, validate=validate.Length(max=500))
+    tags = fields.List(fields.String(validate=validate.Length(min=1)))
 
     @pre_load
-    def strip_name(self, data, **kwargs):
-        if isinstance(data, dict) and isinstance(data.get("display_name"), str):
-            data["display_name"] = data["display_name"].strip()
+    def normalize_metadata(self, data, **kwargs):
+        if not isinstance(data, dict):
+            return data
+        for key in ("display_name", "description"):
+            if isinstance(data.get(key), str):
+                data[key] = data[key].strip() or None
+        tags = data.get("tags")
+        if isinstance(tags, list) and all(isinstance(tag, str) for tag in tags):
+            data["tags"] = list(dict.fromkeys(tag.strip() for tag in tags))
         return data
 
 
-class SnapshotMetadataUpdateSchema(Schema):
+class SnapshotMetadataUpdateSchema(SnapshotCreateSchema):
     snapshot_id = fields.UUID(required=True)
     display_name = fields.String(
         allow_none=True,
         validate=validate.Length(max=80),
         metadata={"description": "展示名称；null 或空字符串恢复为默认名称"},
     )
-    description = fields.String(
-        allow_none=True,
-        validate=validate.Length(max=500),
-        metadata={"description": "快照用途说明；null 或空字符串表示无描述"},
-    )
-
-    @pre_load
-    def normalize_empty_text(self, data, **kwargs):
-        if not isinstance(data, dict):
-            return data
-        for name in ("display_name", "description"):
-            value = data.get(name)
-            if isinstance(value, str):
-                value = value.strip()
-                data[name] = value or None
-        return data
 
     @validates_schema
     def require_change(self, data, **kwargs):
-        if "display_name" not in data and "description" not in data:
-            raise ValidationError("至少提供 display_name 或 description")
+        if not data.keys() & {"display_name", "description", "tags"}:
+            raise ValidationError("至少提供 display_name、description 或 tags")
 
 
 class SnapshotSchema(Schema):
@@ -256,6 +248,10 @@ class SnapshotSchema(Schema):
         required=True, metadata={"description": "默认使用文件名，ZIP 去掉末尾 .zip"}
     )
     description = fields.String(required=True, allow_none=True)
+    tags = fields.List(fields.String(), required=True)
+    source = fields.String(
+        required=True, validate=validate.OneOf(["auto", "manual", "checkpoint"])
+    )
     size = fields.Integer(required=True, metadata={"description": "快照字节数"})
     created_at = fields.DateTime(
         required=True, metadata={"description": "文件修改时间（UTC）"}

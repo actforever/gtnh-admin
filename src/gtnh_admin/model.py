@@ -87,6 +87,19 @@ def init_database(workspace: Path):
             db.execute("ALTER TABLE snapshot ADD COLUMN display_name TEXT")
         if "description" not in snapshot_columns:
             db.execute("ALTER TABLE snapshot ADD COLUMN description TEXT")
+        pending_columns = {
+            r["name"] for r in db.execute("PRAGMA table_info(snapshot_pending_name)")
+        }
+        if "description" not in pending_columns:
+            db.execute("ALTER TABLE snapshot_pending_name ADD COLUMN description TEXT")
+        for table, columns in (
+            ("snapshot", snapshot_columns),
+            ("snapshot_pending_name", pending_columns),
+        ):
+            if "tags" not in columns:
+                db.execute(
+                    f"ALTER TABLE {table} ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'"
+                )
         operation_columns = {
             r["name"] for r in db.execute("PRAGMA table_info(snapshot_restore)")
         }

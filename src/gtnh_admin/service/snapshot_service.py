@@ -1,7 +1,9 @@
 """GTNH 快照文件管理与保持服务终态的恢复。"""
 
 import errno
+import json
 import os
+import re
 import shutil
 import sqlite3
 from contextlib import contextmanager, suppress
@@ -136,7 +138,15 @@ class GTNHSnapshotService:
 
     @staticmethod
     def _snapshot_item(row):
+        if row["kind"] == "directory":
+            source = "checkpoint"
+        elif re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){5}\.zip", row["filename"]):
+            source = "auto"
+        else:
+            source = "manual"
         return {
+            "source": source,
+            "tags": json.loads(row["tags"]),
             "id": row["id"],
             "kind": row["kind"],
             "filename": row["filename"],
@@ -198,8 +208,12 @@ class GTNHSnapshotService:
                         raise SnapshotNotFound("快照不存在")
                 if not row or row["status"] == "missing":
                     raise SnapshotNotFound("快照不存在，请刷新列表")
+                if "tags" in changes:
+                    changes = {**changes, "tags": json.dumps(changes["tags"])}
                 columns = [
-                    name for name in ("display_name", "description") if name in changes
+                    name
+                    for name in ("display_name", "description", "tags")
+                    if name in changes
                 ]
                 db.execute(
                     f"UPDATE snapshot SET {', '.join(f'{name}=?' for name in columns)} "

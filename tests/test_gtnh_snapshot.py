@@ -225,11 +225,14 @@ def test_snapshot_metadata_does_not_rename_file(site):
             "snapshot_id": site.id,
             "display_name": "  Boss 前存档  ",
             "description": "用于回滚最终战失败。",
+            "tags": [" Boss ", "开荒", "Boss"],
         },
     )
     assert response.status_code == 200
     data = response.json["data"]
     assert schemas.SnapshotResponseSchema().validate(response.json) == {}
+    assert data["source"] == "auto"
+    assert data["tags"] == ["Boss", "开荒"]
     assert data["filename"] == NAME
     assert data["display_name"] == "Boss 前存档"
     assert data["description"] == "用于回滚最终战失败。"
@@ -246,6 +249,12 @@ def test_snapshot_metadata_does_not_rename_file(site):
     assert partial.status_code == 200
     assert partial.json["data"]["display_name"] == "Boss 前存档"
     assert partial.json["data"]["description"] is None
+    assert partial.json["data"]["tags"] == ["Boss", "开荒"]
+    cleared = site.client.post(
+        BASE + "/metadata", json={"snapshot_id": site.id, "tags": []}
+    )
+    assert cleared.json["data"]["tags"] == []
+    assert cleared.json["data"]["display_name"] == "Boss 前存档"
 
     reset = site.client.post(
         BASE + "/metadata",
@@ -269,6 +278,33 @@ def test_snapshot_metadata_rejects_invalid_body(site, body):
     response = site.client.post(BASE + "/metadata", json=body)
     assert response.status_code == 422
     assert site.path.is_file()
+
+
+@pytest.mark.parametrize("tags", ["a,b", [" "], [1], [None], None])
+def test_invalid_tags_rejected_before_submit(site, tags):
+    assert site.client.post(BASE + "/create", json={"tags": tags}).status_code == 422
+    assert (
+        site.client.post(
+            BASE + "/metadata", json={"tags": tags, "snapshot_id": site.id}
+        ).status_code
+        == 422
+    )
+
+
+def test_old_metadata_tables_migrate(site):
+    with model.database(site.workspace) as db:
+        db.execute("ALTER TABLE snapshot DROP COLUMN tags")
+        db.execute("ALTER TABLE snapshot_pending_name DROP COLUMN tags")
+        db.execute("ALTER TABLE snapshot_pending_name DROP COLUMN description")
+        db.execute("INSERT INTO snapshot_pending_name VALUES ('dir','x.zip','old')")
+    model.init_database(site.workspace)
+    model.init_database(site.workspace)
+    assert site.service.sync_archives()[0]["tags"] == []
+    with model.database(site.workspace) as db:
+        row = db.execute(
+            "SELECT display_name,description,tags FROM snapshot_pending_name"
+        ).fetchone()
+        assert tuple(row) == ("old", None, "[]")
 
 
 def test_snapshot_metadata_validation_and_methods(site):
@@ -308,7 +344,7 @@ def test_snapshot_metadata_validation_and_methods(site):
 def test_replaced_and_incomplete_archives(site):
     site.client.post(
         BASE + "/metadata",
-        json={"snapshot_id": site.id, "display_name": "old metadata"},
+        json={"snapshot_id": site.id, "display_name": "old metadata", "tags": ["old"]},
     )
     site.path.write_bytes(b"partial")
     assert submit(site).status_code == 409
@@ -322,6 +358,7 @@ def test_replaced_and_incomplete_archives(site):
     assert (
         refreshed["display_name"] == NAME.removesuffix(".zip")
         and refreshed["description"] is None
+        and refreshed["tags"] == []
     )
     assert submit(site, "delete", snapshot_id=site.id).status_code == 404
     assert site.path.exists()
@@ -949,6 +986,8 @@ def test_snapshot_cycle(site):
     assert {i["kind"] for i in items} == {"directory", "zip"}
     directory = next(i for i in items if i["kind"] == "directory")
     assert directory["display_name"] == directory["filename"]
+    assert directory["source"] == "checkpoint"
+    site.service.update_metadata(op, {"tags": ["checkpoint"]})
     assert (
         site.client.post(
             BASE + "/metadata", json={"snapshot_id": op, "display_name": "原进度"}
@@ -1006,8 +1045,9 @@ def test_named_creates_wait_for_created_and_ready_after_restart(site, monkeypatc
     monkeypatch.setattr(rcon_service, "create_snapshot", send)
     site.service.monitor.limit = 4
     labels = ["第一次 登月", "第一次 登月", "../World.zip", None]
-    for label in labels:
+    for i, label in enumerate(labels):
         body = {"display_name": label} if label else {}
+        body.update(description=f"步骤 {i}", tags=["同名", str(i)])
         result = site.client.post(BASE + "/create", json=body)
         assert result.status_code == 202 and result.json["data"]["accepted"]
     assert len(set(names)) == 4
@@ -1042,7 +1082,10 @@ def test_named_creates_wait_for_created_and_ready_after_restart(site, monkeypatc
     archive(first)
     service.monitor._index_pending()
     items = listing()
-    for name, label in zip(names, labels, strict=True):
+    for i, (name, label) in enumerate(zip(names, labels, strict=True)):
+        assert items[name]["source"] == "manual"
+        assert items[name]["tags"] == ["同名", str(i)]
+        assert items[name]["description"] == f"步骤 {i}"
         assert items[name]["display_name"] == (label or name.removesuffix(".zip"))
     assert len({items[n]["id"] for n in names}) == 4
     with model.database(site.workspace) as db:
