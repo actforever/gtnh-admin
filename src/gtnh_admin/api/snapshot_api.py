@@ -13,6 +13,7 @@ from gtnh_admin.api.rcon_api import handle_rcon_error
 from gtnh_admin.schemas import (
     OperationQuerySchema,
     RestoreResponseSchema,
+    SnapshotCreateSchema,
     SnapshotDeleteSchema,
     SnapshotListResponseSchema,
     SnapshotMetadataUpdateSchema,
@@ -51,7 +52,10 @@ def handle_snapshot_error(ex):
 
 @bp.before_request
 def reject_extra_input():
-    if request.endpoint != "gtnh_snapshot.update_metadata" and request.stream.read(1):
+    accepts_json = request.endpoint == "gtnh_snapshot.update_metadata" or (
+        request.endpoint == "gtnh_snapshot.create" and request.is_json
+    )
+    if not accepts_json and request.stream.read(1):
         return response.fail("不接受请求体或重复参数")
     if any(
         len(v) != 1
@@ -91,8 +95,9 @@ def _snapshot():
 
 
 @bp.route("/gtnh/snapshot/create", methods=["POST"], parameters=TRACE_PARAMETERS)
+@bp.arguments(SnapshotCreateSchema, location="json", unknown=RAISE, required=False)
 @_response(SnapshotStartResponseSchema, HTTPStatus.ACCEPTED)
-def create():
+def create(arguments):
     """申请创建快照，完成后自动入库。"""
     control = current_app.extensions["gtnh_control"]
     snapshot = _snapshot()
@@ -104,7 +109,10 @@ def create():
         if monitor is None:
             raise service.SnapshotNotConfigured("尚未配置 GTNH 快照目录")
         data = monitor.submit(
-            lambda: rcon_service.create_snapshot(current_app.config["GTNH"]["rcon"])
+            lambda name: rcon_service.create_snapshot(
+                current_app.config["GTNH"]["rcon"], name
+            ),
+            arguments.get("display_name"),
         )
     message = "开始创建快照" if data["accepted"] else SNAPSHOT_BUSY
     return response.ok(data, message=message), HTTPStatus.ACCEPTED

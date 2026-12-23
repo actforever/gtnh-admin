@@ -174,7 +174,7 @@ if mode == "success":
     assert client.get("/docs", headers={"Host": "127.0.0.1:8001"}).status_code == 404
 if mode == "snapshot":
     application.extensions["gtnh_snapshot"].monitor = SimpleNamespace(
-        submit=lambda send: send()
+        submit=lambda send, display_name: send(None)
     )
     application.extensions["gtnh_control"] = SimpleNamespace(
         status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},

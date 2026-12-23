@@ -140,7 +140,12 @@ class GTNHSnapshotService:
             "id": row["id"],
             "kind": row["kind"],
             "filename": row["filename"],
-            "display_name": row["display_name"] or row["filename"],
+            "display_name": row["display_name"]
+            or (
+                row["filename"].removesuffix(".zip")
+                if row["kind"] == "zip"
+                else row["filename"]
+            ),
             "description": row["description"],
             "size": row["size"],
             "created_at": datetime.fromtimestamp(row["mtime_ns"] / 1e9, timezone.utc),

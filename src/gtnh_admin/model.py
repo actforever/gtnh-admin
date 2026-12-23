@@ -76,6 +76,10 @@ def init_database(workspace: Path):
             id INTEGER PRIMARY KEY, cursor TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS service_phase (
             id INTEGER PRIMARY KEY, position TEXT NOT NULL, phase TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS snapshot_pending_name (
+            server_dir TEXT NOT NULL, filename TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            PRIMARY KEY (server_dir, filename))""")
         db.execute("""CREATE TABLE IF NOT EXISTS snapshot_stream (
             server_dir TEXT PRIMARY KEY, cursor TEXT NOT NULL, waiting INTEGER NOT NULL,
             running INTEGER NOT NULL, files TEXT NOT NULL)""")

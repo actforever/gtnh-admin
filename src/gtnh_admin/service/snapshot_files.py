@@ -158,6 +158,20 @@ def scan(workspace, server):
                    THEN snapshot.description ELSE NULL END""",
             records,
         )
+        # 仅对本轮就绪的文件消费一次命名记录，与索引更新在同一事务内。
+        for snapshot_id, filename, *_, status in records:
+            if status != "ready":
+                continue
+            pending = db.execute(
+                """DELETE FROM snapshot_pending_name WHERE server_dir=? AND filename=?
+                   RETURNING display_name""",
+                (str(server), filename),
+            ).fetchone()
+            if pending:
+                db.execute(
+                    "UPDATE snapshot SET display_name=? WHERE id=?",
+                    (pending[0], snapshot_id),
+                )
         return db.execute(
             """SELECT id, filename, size, mtime_ns, status, kind,
                       display_name, description

@@ -16,7 +16,7 @@ X-Trace-ID 只出现在请求/响应头和请求日志中，合法上游值原�
 
 ## GTNH RCON
 
-gtnh_admin/api/rcon_api.py 调用 gtnh_admin/service/rcon_service.py，配置位于 gtnh.rcon。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/gtnh/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，白名单写操作通过 player_name 查询参数传名。POST /api/v1/gtnh/snapshot/create 固定发送 ServerUtilities 的 backup start，识别手动提交和已有快照两种回复。RCON 用于手动创建快照和游戏指令，启用 gtnh.enabled 时密码必须配置。
+gtnh_admin/api/rcon_api.py 调用 gtnh_admin/service/rcon_service.py，配置位于 gtnh.rcon。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/gtnh/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，白名单写操作通过 player_name 查询参数传名。POST /api/v1/gtnh/snapshot/create 发送 ServerUtilities 的 backup start，指定 display_name 时追加内部名称，识别手动提交和已有快照两种回复。RCON 用于手动创建快照和游戏指令，启用 gtnh.enabled 时密码必须配置。
 
 info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 host/port）；elapsed_ms 是连接、认证及关闭总耗时，不是 ICMP ping 或游戏 tick 延迟。认证和网络失败沿用各自业务错误，不伪装成功。
 
@@ -50,7 +50,9 @@ GET status 仅读取状态，data 含 state/running/ready/checked_at（不暴露
 
 SQLite 的 `snapshot` 表存储 ZIP、目录快照索引与展示元数据，`snapshot_restore` 表保留恢复状态、目录校验及中断保护信息。启动时以 BEGIN IMMEDIATE 串行迁移旧表并补齐字段。即使未配置游戏目录，已有数据库仍需迁移，供启停控制检查存档状态。
 
-应用工厂把 GTNHControl 实例注入 GTNHSnapshotService。快照依赖 control 与 RCON，control 使用标准输出事件判断生命周期阶段。手动快照在 control 独占维护窗口内确认 ready 后发送 RCON 命令。文件服务独立扫描 backups/，无需连接游戏。列表、元数据更新与删除通过 snapshot-index.lock 串行更新索引，文件身份由设备、文件编号、时间和大小确定。文件变化或重新出现时发新 UUID。display_name 与 description 绑定快照 UUID；扫描使用保留元数据的 UPSERT，文件身份变化时清空旧展示元数据。每次 SQLite 事务使用独立连接，扫描和解压交给 gevent 线程池，事务不跨网络调用或解压。
+应用工厂把 GTNHControl 实例注入 GTNHSnapshotService。快照依赖 control 与 RCON，control 使用标准输出事件判断生命周期阶段。手动快照在 control 独占维护窗口内确认 ready 后发送 RCON 命令。命名创建先在同一事务中预留名额并将游戏目录、预期 ZIP 文件名和显示名称写入 snapshot_pending_name。只将 UTC 时间戳和随机 UUID 组成的内部名称传给模组。明确拒绝时撤销预留和名称，写入结果不明时保留。扫描在 ZIP 就绪的事务内按目录和完整文件名匹配并消费名称，允许乱序完成和重启补登记，不按完成顺序推断。
+
+文件服务独立扫描 backups/，无需连接游戏。列表、元数据更新与删除通过 snapshot-index.lock 串行更新索引，文件身份由设备、文件编号、时间和大小确定。文件变化或重新出现时发新 UUID。display_name 与 description 绑定快照 UUID；扫描使用保留元数据的 UPSERT，文件身份变化时清空旧展示元数据。每次 SQLite 事务使用独立连接，扫描和解压交给 gevent 线程池，事务不跨网络调用或解压。
 
 模组直接写入 ZIP，首次扫描及文件变化时检查中央目录、内部路径和所需文件，检查前后比较元数据。无法读取的包在修改后 30 秒内标记 pending，超过后为 invalid。恢复时重新验证文件身份，逐项解压选中的两个目录并校验 CRC。只接受普通文件和目录，拒绝链接、路径穿越、加密、重复目标和危险文件名。解压总量上限 256 GiB，并预留 64 MiB 空间。
 

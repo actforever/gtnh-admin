@@ -76,7 +76,7 @@ def fake_rcon(monkeypatch):
 def configured_client(app, settings):
     app.config["GTNH"]["rcon"] = settings
     app.extensions["gtnh_snapshot"].monitor = SimpleNamespace(
-        submit=lambda send: send()
+        submit=lambda send, display_name: send(None)
     )
     app.extensions["gtnh_control"] = SimpleNamespace(
         status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},
@@ -848,13 +848,30 @@ def test_snapshot_create(configured_client, fake_rcon, reply, status, code, acce
     assert fake_rcon.instances[0].closed
 
 
+@pytest.mark.parametrize("value", [" ", None, 3, "x" * 81])
+def test_snapshot_create_invalid_name(configured_client, fake_rcon, value):
+    result = configured_client.post(SNAPSHOT_URL, json={"display_name": value})
+    assert result.status_code == 422
+    assert not fake_rcon.instances
+
+
+def test_snapshot_command_internal_name(settings, fake_rcon):
+    fake_rcon.response = "Rcon launched a manual backup!"
+    name = "2026-12-22-12-13-14-" + "a" * 32
+    assert rcon_service.create_snapshot(settings, name)["accepted"]
+    assert fake_rcon.instances[0].commands == ["backup start " + name]
+    with pytest.raises(rcon_service.RconCommandRejectedError):
+        rcon_service.create_snapshot(settings, "../world")
+    assert len(fake_rcon.instances) == 1
+
+
 def test_snapshot_create_rejects_external_commands(configured_client, fake_rcon):
     for method in ("GET", "HEAD"):
         assert configured_client.open(SNAPSHOT_URL, method=method).status_code == 405
     assert configured_client.post(SNAPSHOT_URL + "?name=evil").status_code == 400
     assert (
         configured_client.post(SNAPSHOT_URL, json={"command": "stop"}).status_code
-        == 400
+        == 422
     )
     assert not fake_rcon.instances
     configured_client.application.extensions["gtnh_control"].status = lambda: {

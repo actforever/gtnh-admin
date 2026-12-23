@@ -192,7 +192,7 @@ def test_list_and_delete_with_persistent_ids(site):
     assert first["filename"] == other.name
     assert second["filename"] == NAME and second["id"] == site.id
     assert second["size"] == site.path.stat().st_size
-    assert second["display_name"] == NAME
+    assert second["display_name"] == NAME.removesuffix(".zip")
     assert second["description"] is None
     assert UUID(site.id).version == 4
     assert str(site.server) not in result.text
@@ -252,7 +252,7 @@ def test_snapshot_metadata_does_not_rename_file(site):
         json={"snapshot_id": site.id, "display_name": None},
     )
     assert reset.status_code == 200
-    assert reset.json["data"]["display_name"] == NAME
+    assert reset.json["data"]["display_name"] == NAME.removesuffix(".zip")
 
 
 @pytest.mark.parametrize(
@@ -319,7 +319,10 @@ def test_replaced_and_incomplete_archives(site):
     archive(site.path, b"replacement")
     refreshed = site.service.sync_archives()[0]
     assert refreshed["status"] == "ready" and refreshed["id"] != site.id
-    assert refreshed["display_name"] == NAME and refreshed["description"] is None
+    assert (
+        refreshed["display_name"] == NAME.removesuffix(".zip")
+        and refreshed["description"] is None
+    )
     assert submit(site, "delete", snapshot_id=site.id).status_code == 404
     assert site.path.exists()
 
@@ -944,6 +947,8 @@ def test_snapshot_cycle(site):
     url = "/api/v1/gtnh/snapshot/list"
     items = site.client.get(url).json["data"]["snapshots"]
     assert {i["kind"] for i in items} == {"directory", "zip"}
+    directory = next(i for i in items if i["kind"] == "directory")
+    assert directory["display_name"] == directory["filename"]
     assert (
         site.client.post(
             BASE + "/metadata", json={"snapshot_id": op, "display_name": "原进度"}
@@ -970,7 +975,9 @@ def test_overlapping_snapshot_submissions(site, monkeypatch):
         return {"ready": True}
 
     monkeypatch.setattr(site.service.control, "status", status)
-    monkeypatch.setattr(rcon_service, "create_snapshot", lambda cfg: {"accepted": True})
+    monkeypatch.setattr(
+        rcon_service, "create_snapshot", lambda cfg, name: {"accepted": True}
+    )
     first = gevent.spawn(site.client.post, BASE + "/create")
     try:
         assert entered.wait(timeout=2)
@@ -985,6 +992,65 @@ def test_overlapping_snapshot_submissions(site, monkeypatch):
     assert result.json["message"] == "开始创建快照"
 
 
+def test_named_creates_match_exact_ready_files_after_restart(site, monkeypatch):
+    from gtnh_admin.service import rcon_service
+
+    names = []
+
+    def send(cfg, name):
+        names.append(name + ".zip")
+        return {"accepted": True}
+
+    monkeypatch.setattr(site.service.control, "status", lambda: {"ready": True})
+    monkeypatch.setattr(rcon_service, "create_snapshot", send)
+    site.service.monitor.limit = 2
+    for label in ("  第一次 登月  ", "自定义.zip"):
+        result = site.client.post(BASE + "/create", json={"display_name": label})
+        assert result.status_code == 202 and result.json["data"]["accepted"]
+    assert len(set(names)) == 2
+    client = create_app().test_client()
+
+    def listing():
+        rows = client.get(BASE + "/list").json["data"]["snapshots"]
+        return {row["filename"]: row["display_name"] for row in rows}
+
+    first = site.folder / names[0]
+    first.write_bytes(b"partial")
+    archive(site.folder / "automatic.zip")
+    archive(site.folder / names[1])
+    items = listing()
+    assert items["automatic.zip"] == "automatic"
+    assert items[names[1]] == "自定义.zip"
+    assert items[names[0]] == first.stem
+    archive(first)
+    assert listing()[names[0]] == "第一次 登月"
+    with model.database(site.workspace) as db:
+        assert not db.execute("SELECT * FROM snapshot_pending_name").fetchall()
+    archive(first, world=b"replacement")
+    assert listing()[names[0]] == first.stem
+
+
+def test_pending_name_survives_only_uncertain_writes(site, monkeypatch):
+    from gtnh_admin.service import rcon_service
+
+    monkeypatch.setattr(site.service.control, "status", lambda: {"ready": True})
+
+    def send(cfg, name):
+        if reply == "busy":
+            return {"accepted": False}
+        if reply == "reject":
+            raise rcon_service.RconCommandRejectedError("拒绝")
+        raise rcon_service.RconWriteUncertainError("未知")
+
+    monkeypatch.setattr(rcon_service, "create_snapshot", send)
+    for reply, status in (("busy", 202), ("reject", 502), ("unknown", 502)):
+        result = site.client.post(BASE + "/create", json={"display_name": reply})
+        assert result.status_code == status
+        with model.database(site.workspace) as db:
+            rows = db.execute("SELECT display_name FROM snapshot_pending_name")
+            assert [r[0] for r in rows] == (["unknown"] if reply == "unknown" else [])
+
+
 def test_snapshot_stream(site, monkeypatch):
     from gtnh_admin.service import rcon_service
     from gtnh_admin.service.snapshot_events import SnapshotHandler
@@ -997,7 +1063,9 @@ def test_snapshot_stream(site, monkeypatch):
     lines = []
     monkeypatch.setattr(site.service.control, "iter_stdout", lambda since: iter(lines))
     monkeypatch.setattr(site.service.control, "status", lambda: {"ready": True})
-    monkeypatch.setattr(rcon_service, "create_snapshot", lambda cfg: {"accepted": True})
+    monkeypatch.setattr(
+        rcon_service, "create_snapshot", lambda cfg, name: {"accepted": True}
+    )
     url = "/api/v1/gtnh/snapshot/create"
     assert site.client.post(url).status_code == 202
     busy = site.client.post(url)
@@ -1040,10 +1108,10 @@ def test_snapshot_stream(site, monkeypatch):
         )
     assert site.client.post(url).status_code == 202
     other.limit = 2
-    assert other.submit(lambda: {"accepted": False}) == {"accepted": False}
-    assert other.submit(lambda: {"accepted": True})["accepted"]
+    assert other.submit(lambda name: {"accepted": False}) == {"accepted": False}
+    assert other.submit(lambda name: {"accepted": True})["accepted"]
     with pytest.raises(control.ControlConflict):
-        other.submit(lambda: pytest.fail())
+        other.submit(lambda name: pytest.fail())
 
 
 def test_invalid_limit(monkeypatch, config_file):

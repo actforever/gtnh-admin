@@ -209,12 +209,22 @@ class OperationQuerySchema(Schema):
     operation_id = fields.UUID(metadata={"description": "省略时返回最近一次任务"})
 
 
+class SnapshotCreateSchema(Schema):
+    display_name = fields.String(validate=validate.Length(min=1, max=80))
+
+    @pre_load
+    def strip_name(self, data, **kwargs):
+        if isinstance(data, dict) and isinstance(data.get("display_name"), str):
+            data["display_name"] = data["display_name"].strip()
+        return data
+
+
 class SnapshotMetadataUpdateSchema(Schema):
     snapshot_id = fields.UUID(required=True)
     display_name = fields.String(
         allow_none=True,
         validate=validate.Length(max=80),
-        metadata={"description": "展示名称；null 或空字符串恢复为原始文件名"},
+        metadata={"description": "展示名称；null 或空字符串恢复为默认名称"},
     )
     description = fields.String(
         allow_none=True,
@@ -243,7 +253,7 @@ class SnapshotSchema(Schema):
     id = fields.UUID(required=True)
     filename = fields.String(required=True, metadata={"description": "仅供展示"})
     display_name = fields.String(
-        required=True, metadata={"description": "默认等于原始文件名"}
+        required=True, metadata={"description": "默认使用文件名，ZIP 去掉末尾 .zip"}
     )
     description = fields.String(required=True, allow_none=True)
     size = fields.Integer(required=True, metadata={"description": "快照字节数"})

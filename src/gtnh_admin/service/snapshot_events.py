@@ -5,6 +5,8 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from uuid import uuid4
 
 import gevent
 import portalocker
@@ -80,13 +82,26 @@ class SnapshotHandler:
         bus.subscribe("snapshot.created", self._event)
         bus.subscribe("stdout.caught_up", self._index_pending)
 
-    def _save(self, p):
+    def _save(self, p, filename=None, display_name=None):
         with database(self.workspace) as db:
             db.execute(
                 """INSERT OR REPLACE INTO snapshot_stream
                 (server_dir,cursor,waiting,running,files) VALUES (?,?,?,?,?)""",
                 (self.server, p.cursor, p.waiting, p.running, json.dumps(p.files)),
             )
+
+            if filename and display_name is not None:
+                db.execute(
+                    "INSERT INTO snapshot_pending_name "
+                    "(server_dir,filename,display_name) VALUES (?,?,?)",
+                    (self.server, filename, display_name),
+                )
+            elif filename:
+                db.execute(
+                    "DELETE FROM snapshot_pending_name "
+                    "WHERE server_dir=? AND filename=?",
+                    (self.server, filename),
+                )
 
     @contextmanager
     def _locked(self):
@@ -167,22 +182,26 @@ class SnapshotHandler:
             if progress.active:
                 raise ControlConflict("快照正在创建，暂时无法执行此操作")
 
-    def submit(self, send):
+    def submit(self, send, display_name=None):
         with self.synchronized() as p:
             if p.active >= self.limit:
                 raise ControlConflict(SNAPSHOT_BUSY)
+            name = filename = None
+            if display_name is not None:
+                name = f"{datetime.now(timezone.utc):%Y-%m-%d-%H-%M-%S}-{uuid4().hex}"
+                filename = name + ".zip"
             p.waiting += 1
-            self._save(p)
+            self._save(p, filename, display_name)
             try:
-                result = send()
+                result = send(name)
             except RconWriteUncertainError:
                 # 写入后断线无法证明命令未执行，保留名额等待日志。
                 raise
             except RconServiceError:
                 p.waiting -= 1
-                self._save(p)
+                self._save(p, filename)
                 raise
             if not result["accepted"]:
                 p.waiting -= 1
-                self._save(p)
+                self._save(p, filename)
             return result
