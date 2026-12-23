@@ -297,7 +297,7 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 
 | 接口 | 用法 |
 | --- | --- |
-| POST /api/v1/gtnh/snapshot/create | 可选 JSON `{"display_name":"开荒纪念","tags":["主线","纪念"],"description":"第一次登月"}`，可省略请求体，所有手动快照均使用随机 ID 作为 ZIP 文件名。202 的 accepted 表示是否新提交 |
+| POST /api/v1/gtnh/snapshot/create | 可选 JSON `{"display_name":"my_backup","tags":["tag1","tag2"]}`，可省略请求体，所有手动快照均使用随机 ID 作为 ZIP 文件名。202 的 accepted 表示是否新提交 |
 | GET /api/v1/gtnh/snapshot/list | 按创建时间 created_at（取自文件或目录修改时间）倒序返回 snapshots，同一时间的目录快照按恢复记录从新到旧排列。kind 为 zip 或 directory，count 统计 pending、ready 和 invalid 全部状态 |
 | POST /api/v1/gtnh/snapshot/metadata | JSON 传入 snapshot_id，并指定 display_name、description、tags 中的至少一项。只更新传入的字段 |
 | POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID | 永久删除一个或多个快照，批量时重复传入 snapshot_id |
