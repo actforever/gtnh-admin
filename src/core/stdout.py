@@ -1,36 +1,24 @@
-"""GTNH 标准输出监听。每个 worker 有独立总线，只有持锁者跟随输出流。"""
+"""GTNH 标准输出监听。只有内核持锁跟随输出流。"""
 
 import re
 import sqlite3
-from collections import defaultdict
 from time import monotonic
 
 import gevent
 import portalocker
 
-from gtnh_admin.model import database
-from gtnh_admin.service.control_service import ControlConflict, ControlError
+from core.signal import Signal
+from model import database
+from service.control_service import ControlConflict, ControlError
 from utils.log import log
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
-class EventBus:
-    def __init__(self):
-        self.listeners = defaultdict(list)
-
-    def subscribe(self, event, handler):
-        self.listeners[event].append(handler)
-
-    def publish(self, event, *args):
-        for handler in self.listeners[event]:
-            handler(*args)
-
-
 class StdoutListener:
-    def __init__(self, control, bus):
+    def __init__(self, control, dispatch):
         self.control = control
-        self.bus = bus
+        self.dispatch = dispatch
         self.workspace = control.workspace
 
     def _cursor(self):
@@ -66,11 +54,15 @@ class StdoutListener:
             current = f"{stamp}#{ordinal:010d}"
             if current <= before:
                 continue
-            self.bus.publish(
-                "stdout",
-                current,
-                _ANSI.sub("", line).strip(),
-                not before and not follow,
+            self.dispatch(
+                Signal(
+                    "stdout",
+                    (
+                        current,
+                        _ANSI.sub("", line).strip(),
+                        not before and not follow,
+                    ),
+                )
             )
             position = max(position, current)
             if follow and monotonic() - last_save >= 30:
@@ -88,7 +80,7 @@ class StdoutListener:
                 check_interval=0.02,
             ):
                 self._read(False)
-                self.bus.publish("stdout.caught_up")
+                self.dispatch(Signal("caught_up"))
         except (ControlError, sqlite3.Error, OSError, portalocker.LockException) as ex:
             return ex
 

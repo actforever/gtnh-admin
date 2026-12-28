@@ -10,13 +10,17 @@
 
 ## Compose 部署
 
+同一镜像启动 backend 与 worker。仅 backend 向宿主机发布 8000 端口，worker 在 Compose 网络内使用 8000 端口。只运行一个 worker，勿向外发布其端口。backend 配置 APP_WORKER_HOST=worker，worker 不设置此项。游戏目录、运行目录、引擎挂载与 RCON 配置均放在 worker。健康探针分别检查各容器自身，网关健康不保证内核可用。禁用模块时在两个服务中同步设置开关。
+
+迁移前先停止旧 Compose 项目并备份游戏目录和 runtime。新项目名称会改变默认网络与服务名，已部署的客户端应核对后端地址。不要让两个项目同时操作游戏。单机独立模式可直接使用 sh deploy/run_worker.sh，另起网关时给网关设置 APP_WORKER_HOST，内核必须在该主机 8000 端口监听。
+
 升级时同步更新本地 compose.yml 中的 GTNH_CONTROL_* 为 GTNH_SERVER_*，并将自定义 config.yaml 中的 gtnh.control 改为 gtnh.server。
 
-在项目根目录执行。只部署 redstinger 后端，GTNH 镜像、游戏目录及 RCON 服务需另行准备。
+在项目根目录执行。只部署 gtnh-admin 后端，GTNH 镜像、游戏目录及 RCON 服务需另行准备。
 
 首次部署时执行 `cp compose.example.yml compose.yml`，再编辑本地配置。仓库只跟踪 [Compose 模板](../compose.example.yml)。从旧版升级前先将现有 `compose.yml` 备份到仓库外，更新后恢复本地配置并对照模板检查差异。
 
-将 `compose.yml` 中 `GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES` 和后端 `/gtnh` 挂载的 `source` 都改为同一宿主机绝对路径，例如 `/home/hank/GTNH`。该目录须已存在，包含游戏存档及备份。后端通过 `GTNH_SNAPSHOT_SERVER_DIR=/gtnh` 访问它。
+将 `compose.yml` 中 `GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES` 和 worker `/gtnh` 挂载的 `source` 都改为同一宿主机绝对路径，例如 `/home/hank/GTNH`。该目录须已存在，包含游戏存档及备份。后端通过 `GTNH_SNAPSHOT_SERVER_DIR=/gtnh` 访问它。
 
 **默认的独立挂载不支持跨挂载恢复存档。** 需要恢复时，按[快照部署说明](#快照部署与故障处理)改用共享父目录挂载。
 
@@ -29,7 +33,7 @@ test -d ./runtime || mkdir -m 0750 ./runtime
 docker compose config -q
 docker compose up -d --build
 docker compose ps
-docker compose logs --tail=50 redstinger
+docker compose logs --tail=50 backend worker
 curl -fsS http://127.0.0.1:8000/api/v1/health
 ```
 
@@ -44,23 +48,23 @@ curl -fsS http://127.0.0.1:8000/api/v1/health
 在项目根目录执行，构建上下文为当前目录。预先准备好上文中的配置文件与运行目录。
 
 ```sh
-docker build -t redstinger:local .
-docker run -d --name redstinger --restart unless-stopped -p 127.0.0.1:8000:8000 \
+docker build -t gtnh-admin:local .
+docker run -d --name gtnh-admin --restart unless-stopped -p 127.0.0.1:8000:8000 \
   --mount type=bind,src="$PWD/config.yaml",dst=/app/config.yaml,readonly \
-  --mount type=bind,src="$PWD/runtime",dst=/app/runtime redstinger:local
+  --mount type=bind,src="$PWD/runtime",dst=/app/runtime gtnh-admin:local
 ```
 
-需要代理时，先导出 `HTTP_PROXY` 和 `HTTPS_PROXY`，再运行 `docker build --build-arg HTTP_PROXY --build-arg HTTPS_PROXY -t redstinger:local .`。镜像复制 `deploy/` 中的 Gunicorn 配置与启动脚本，通过 `sh /app/deploy/run_gunicorn.sh` 启动。
+需要代理时，先导出 `HTTP_PROXY` 和 `HTTPS_PROXY`，再运行 `docker build --build-arg HTTP_PROXY --build-arg HTTPS_PROXY -t gtnh-admin:local .`。镜像复制 `deploy/` 中的 Gunicorn 配置与启动脚本，通过 `sh /app/deploy/run_gunicorn.sh` 启动。
 
 在宿主机访问 `http://127.0.0.1:8000/api/v1/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。接口文档默认开启，交互式页面位于 `/docs`，原始 OpenAPI 位于 `/api/v1/openapi.json`；设置 `app.docs.enabled: false` 或 `APP_DOCS_ENABLED=false` 并重启后关闭两者，不影响业务接口和健康探针。
 
 配置优先级是环境变量 > `/app/config.yaml`。镜像仅将仓库的 `config.example.yaml` 复制为默认配置，不包含开发机真实 `config.yaml`；默认预设 `APP_HOST=0.0.0.0`。自定义名称和端口可改用下面的启动命令：
 
 ```sh
-docker run -d --name redstinger --restart unless-stopped \
-  -e APP_NAME=redstinger-nas -e APP_PORT=9000 \
+docker run -d --name gtnh-admin --restart unless-stopped \
+  -e APP_NAME=gtnh-admin-nas -e APP_PORT=9000 \
   --mount type=bind,src="$PWD/config.yaml",dst=/app/config.yaml,readonly \
-  -p 127.0.0.1:9000:9000 redstinger:local
+  -p 127.0.0.1:9000:9000 gtnh-admin:local
 ```
 
 Gunicorn 和健康探针都通过同一个加载器读取 `APP_HOST`、`APP_PORT`，不再固定端口。修改容器端口后必须同步调整 `-p` 右侧的容器端口；Dockerfile 的 `EXPOSE 8000` 仅描述默认端口。若更改主机地址，请保持它能接收所需的容器外连接。
@@ -82,7 +86,7 @@ gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENA
 
 ## Gunicorn/gevent 并发验收
 
-保留镜像 Gunicorn 入口：2 个 gevent worker，每个最多 64 个连接，preload_app=False；不使用 sync worker 或 --preload。本地入口同样使用 gevent，Windows 不运行 Gunicorn/Docker。
+保留镜像 Gunicorn 入口：网关 2 个 gevent worker，内嵌内核时 1 个，每个最多 64 个连接，preload_app=False；不使用 sync worker 或 --preload。本地入口同样使用 gevent，Windows 不运行 Gunicorn/Docker。
 
 在 Linux/NAS 隔离环境验证慢 RCON、慢 Engine 停止期间，健康检查与其他只读请求仍能响应；X-Trace-ID 不串用。让连接或读取超过总时限，核对 RCON 1004/504、写入后 1007/502，不自动重试。
 
@@ -110,20 +114,20 @@ volumes:
 
 启用代理前在游戏镜像内安装兼容的代理程序。true 默认使用 PATH 中的 proxychains4。若只有 proxychains，可填写 `proxychains: proxychains`。程序不在 PATH 中时填写容器内绝对路径。运行用户须能执行该程序并读取 /etc/proxychains.conf。配置文件可随镜像提供或如上只读挂载。控制器不会安装软件或验证代理连通性。请在重建后核对 Mojang 登录、DNS 解析及停服保存日志。关闭代理时可省略代理配置挂载。
 
-先在隔离环境准备 GTNH 镜像和测试世界，验证 Java 收到停止信号后能保存世界并退出。新建容器跳过镜像入口和整合包启动脚本。按 config.example.yaml 配置 image、container_name、jvm、proxychains、network_mode、ports、volumes、environment 后，通过 gtnh.enabled 统一开启模块和控制接口。需要固定启动目录时配置 container.working_dir，例如 /server；可再配置 user、资源限制和 restart。确保世界和临时文件目录可写。修改创建参数后须重启 redstinger 并重建 GTNH 容器，已运行的容器不会因 start 再次调用而更新。
+先在隔离环境准备 GTNH 镜像和测试世界，验证 Java 收到停止信号后能保存世界并退出。新建容器跳过镜像入口和整合包启动脚本。按 config.example.yaml 配置 image、container_name、jvm、proxychains、network_mode、ports、volumes、environment 后，通过 gtnh.enabled 统一开启模块和控制接口。需要固定启动目录时配置 container.working_dir，例如 /server；可再配置 user、资源限制和 restart。确保世界和临时文件目录可写。修改创建参数后须重启 gtnh-admin 并重建 GTNH 容器，已运行的容器不会因 start 再次调用而更新。
 
 container_name 可选：显式配置的名称直接作为控制目标，已有同名容器也会被管理；未配置时在 runtime/gtnh/container_name 生成并保存名称。后续配置值优先，详见配置说明。
 
-为 redstinger 持久挂载 /app/runtime，容器默认以 root（UID 0）运行，宿主机 bind mount 必须可写。自动生成的容器名位于 /app/runtime/gtnh/container_name，所有 worker 共享此目录和同一配置。container_name.lock 仅用于首次名称生成，不参与启停；不要在运行时删除名称文件或名称锁文件。
+为 gtnh-admin 持久挂载 /app/runtime，容器默认以 root（UID 0）运行，宿主机 bind mount 必须可写。自动生成的容器名位于 /app/runtime/gtnh/container_name，所有 worker 共享此目录和同一配置。container_name.lock 仅用于首次名称生成，不参与启停；不要在运行时删除名称文件或名称锁文件。
 
 以下仅供已准备好配置文件与可写 runtime 目录的 Linux 隔离环境使用：
 
 ~~~sh
-docker run -d --name redstinger -p 127.0.0.1:8000:8000 \
-  --mount type=bind,src=/srv/redstinger/config.yaml,dst=/app/config.yaml,readonly \
-  --mount type=bind,src=/srv/redstinger/runtime,dst=/app/runtime \
+docker run -d --name gtnh-admin -p 127.0.0.1:8000:8000 \
+  --mount type=bind,src=/srv/gtnh-admin/config.yaml,dst=/app/config.yaml,readonly \
+  --mount type=bind,src=/srv/gtnh-admin/runtime,dst=/app/runtime \
   --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock \
-  redstinger:local
+  gtnh-admin:local
 ~~~
 
 Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API 写操作。当前 HTTP 接口公开，入口应限定可信管理员。Engine 授权代理需允许版本/info、镜像检查、目标容器检查、创建、启动、停止，使用 cleanup 时还需允许按 ID 删除指定容器。无需拉取或删除镜像，也无需删除卷。
@@ -173,19 +177,19 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 
 配置游戏目录后，服务在维护锁内将 runtime/gtnh/backup 重命名为 snapshot，再将其中的 rollback 重命名为 directories。若有未确认的存档切换，先按旧路径核对，处理后再重启。新旧目录冲突时不得覆盖。不要混用新旧 worker。调低 max_pre_restore 会清理超额目录快照，长期保存的存档请提前离线归档。
 
-**让 redstinger 在同一个挂载内看到游戏目录和恢复工作区。** 先停服并保留独立备份。按下表准备数据，移除后端单独的 `/gtnh` 挂载，将 `/srv/redstinger/runtime` 挂到 `/app/runtime`。在 Compose 的 `environment` 中将 `GTNH_SNAPSHOT_SERVER_DIR` 改为 `/app/runtime/server`，将 `GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES` 改为 `'["/srv/redstinger/runtime/server:/gtnh"]'`。游戏容器的工作目录仍为 `/gtnh`。
+**让 gtnh-admin 在同一个挂载内看到游戏目录和恢复工作区。** 先停服并保留独立备份。按下表准备数据，移除后端单独的 `/gtnh` 挂载，将 `/srv/gtnh-admin/runtime` 挂到 `/app/runtime`。在 Compose 的 `environment` 中将 `GTNH_SNAPSHOT_SERVER_DIR` 改为 `/app/runtime/server`，将 `GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES` 改为 `'["/srv/gtnh-admin/runtime/server:/gtnh"]'`。游戏容器的工作目录仍为 `/gtnh`。
 
-| 宿主机目录 | redstinger 中可见路径 | 用途 |
+| 宿主机目录 | gtnh-admin 中可见路径 | 用途 |
 | --- | --- | --- |
-| /srv/redstinger/runtime/server | /app/runtime/server | 游戏根目录，包含 World、visualprospecting、backups |
-| /srv/redstinger/runtime/gtnh | /app/runtime/gtnh | data.db、维护锁和 snapshot/ 工作区 |
+| /srv/gtnh-admin/runtime/server | /app/runtime/server | 游戏根目录，包含 World、visualprospecting、backups |
+| /srv/gtnh-admin/runtime/gtnh | /app/runtime/gtnh | data.db、维护锁和 snapshot/ 工作区 |
 
 游戏只需访问 server 子目录。后端和游戏用户均需能读写新旧存档，检查 UID、共享组和默认 ACL。恢复不会从 ZIP 继承文件属主。后端内将两处分别 bind mount 即便设备号相同也可能报 EXDEV，程序会中止并尝试回退。远程 Engine 连接本身不授予文件访问能力。
 
-- 触发 ServerUtilities 备份要求控制 status 的 ready=true，并在 control 独占维护窗口内提交 RCON 命令。等待列表中的目标 ZIP 变为 ready 后再停服。手动创建依赖 ServerUtilities 的 `backup start <id>`。核对 ZIP 文件名为 32 位十六进制 UUID 加 `.zip`，Created 日志包含相同文件名。日志缺失时暂不登记，请先核对日志和 snapshot_pending_name。若 `delete_custom_name_backups=false`，这类 ZIP 可能不参与模组滚动清理，请核对磁盘空间和保留策略。
+- 触发 ServerUtilities 备份要求控制 status 的 ready=true，并在 control 独占维护窗口内提交 RCON 命令。等待列表中的目标 ZIP 变为 ready 后再停服。手动创建依赖 ServerUtilities 的 `backup start <id>`。核对 ZIP 文件名为 32 位十六进制 UUID 加 `.zip`，Created 日志包含相同文件名。完成日志缺失时可通过文件校验登记。若 `delete_custom_name_backups=false`，这类 ZIP 可能不参与模组滚动清理，请核对磁盘空间和保留策略。
 - restore 接受 state=stopped 或 started。服务的状态必须为终态，starting/stopping/restarting 返回 409。任务记录 restart_after，运行时先完成备份校验和解压，再停止、切换并重新启动。整个任务持有独占维护锁。
 - 切换成功后重新启动失败时，任务进入 succeeded_start_failed。存档已经切换，服务保持 stopped，使用 snapshot/list 查询恢复前的目录快照。
-- 多个 worker 必须共享同一 runtime 和配置。需验证 SQLite 事务、文件锁和重命名语义。网络共享盘需单独验收。备份期间避免外部脚本替换文件，恢复期间禁用其他启动入口。维护锁只能约束共用它的进程。
+- 仅内核挂载 runtime。需验证 SQLite 事务、文件锁和重命名语义。网络共享盘需单独验收。备份期间避免外部脚本替换文件，恢复期间禁用其他启动入口。维护锁只能约束共用它的进程。
 - GTNH 2.8.4 使用 ServerUtilities 2.2.2。核对模组配置的备份路径、额外探矿文件和 `only_snapshot_claimed_chunks=false`。仅备份认领区块时，ZIP 校验通过也不能保证世界完整。先用非生产 ZIP 检查内部确有 World/level.dat 和 visualprospecting/ 下的文件，其他目录不恢复。
 - 首次验收在隔离服触发备份，等列表返回 ready。分别验证 stopped 和 started 状态下的 restore：运行态应自动停止、切换并重新启动，server status 全程显示 restoring，外部启停返回 409。恢复后检查两个目录、实际进服和写入权限，再从目录快照恢复并核对 directories/ 内保存的进度。对独立副本验证删除和轮换，切勿用唯一备份做删除测试。
 - 恢复成功后，operation_id 对应恢复前的目录快照。再次恢复时先把所选目录快照复制到 staging 后再切换，请预留一份完整存档的临时空间并核验复制后游戏用户的读写权限。每次成功及重启加载较小的保留上限时会淘汰超额快照。清理异常会记录日志，需离线核对残留目录。
@@ -199,7 +203,7 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 3. restart 应保持容器 ID 不变，确认运行会话更新。停止失败不得继续启动。
 4. 慢停止时连续三次 stop，确认不发删除请求。停止完成后再次调用应返回“服务已经停止”。健康检查及 status 可响应。
 5. 模拟异常退出和 OOM，确认已退出容器可重新启动。模拟停止超时确认不继续重启。重启 worker 后，同名已有容器仍可操作。
-6. 重建 redstinger 并复用 runtime，确认自动生成的名称不变；添加显式配置后应优先使用配置的容器。
+6. 重建 gtnh-admin 并复用 runtime，确认自动生成的名称不变；添加显式配置后应优先使用配置的容器。
 
 本地使用真实 SDK 与模拟 Engine/回环服务验证失败、并发和响应契约。停止过程中的 404、短暂 stopping 状态与其他冲突由本地集成测试覆盖。真实 RCON、完整游戏就绪、世界保存、镜像构建和证书握手仍需用户在 Linux/NAS 的隔离服务器上验收。
 
@@ -209,4 +213,4 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 
 ### 快照事件排查
 
-配置 server_dir 后需允许 Engine 读取带时间戳的 stdout，保留 Server Utilities 的 INFO 输出。升级前确认没有进行中的备份。若日志丢失、结果未知或 ZIP 无效，系统会保留占用以防误停服。检查 snapshot_stream 表中当前 server_dir 的 waiting、running、files 和实际日志、ZIP。先停止所有后端 worker，备份数据库，独立确认游戏没有备份写入、核验和保存相关文件后，才可离线将对应行 waiting、running 置零、files 置为 []，保留 cursor，再启动并核对快照列表。不要在仍有任务时清空状态。模组自行触发的任务无法由 HTTP 限流。
+检查 snapshot_task 的目录、文件名、提交时间和状态。迁移旧版未完成任务时从升级时开始计时。超时只释放手动名额，不能证明游戏已停止写入。若停服或恢复仍受阻，请检查 snapshot_stream.running、files 以及游戏日志和实际文件。不要在备份期间手工清空状态。收到网关失败回执后请先核对任务和文件，再决定是否重试。

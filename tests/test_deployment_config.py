@@ -15,16 +15,22 @@ GUNICORN_CONFIG = Path(__file__).resolve().parents[1] / "deploy" / "gunicorn.con
 def test_compose_builds_from_root_and_shares_gtnh_directory():
     root = GUNICORN_CONFIG.parents[1]
     compose = root / "compose.example.yml"
-    service = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"][
-        "redstinger"
-    ]
-    build = service["build"]
+    services = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]
+    backend, service = services["backend"], services["worker"]
+    assert backend["image"] == service["image"] == "gtnh-admin:local"
+    assert "volumes" not in backend and "ports" not in service
+    assert backend["environment"]["APP_WORKER_HOST"] == "worker"
+    assert not any(k.startswith("GTNH_") for k in backend["environment"])
+    assert service["command"] == ["sh", "/app/deploy/run_worker.sh"]
+    assert "deploy/run_worker.sh" in (root / "Dockerfile").read_text(encoding="utf8")
+    assert "!deploy/run_worker.sh" in (root / ".dockerignore").read_text()
+    build = backend["build"]
     context = (compose.parent / build["context"]).resolve()
     assert context == root
     assert context / build["dockerfile"] == root / "Dockerfile"
     assert (root / "Dockerfile").is_file()
     assert "group_add" not in service and not service.get("privileged")
-    assert service["ports"] == ["0.0.0.0:8000:8000"]
+    assert backend["ports"] == ["0.0.0.0:8000:8000"]
     mounts = {v["target"]: v for v in service["volumes"]}
     for mount in mounts.values():
         assert mount["type"] == "bind" and not mount["bind"]["create_host_path"]
@@ -40,6 +46,7 @@ def test_compose_builds_from_root_and_shares_gtnh_directory():
 
 
 def test_gunicorn_uses_bounded_gevent_workers_without_preloading(monkeypatch):
+    monkeypatch.setenv("APP_WORKER_HOST", "worker")
     patch_all = Mock()
     monkeypatch.setattr("gevent.monkey.patch_all", patch_all)
     settings = runpy.run_path(str(GUNICORN_CONFIG))
@@ -48,6 +55,8 @@ def test_gunicorn_uses_bounded_gevent_workers_without_preloading(monkeypatch):
     assert settings["worker_connections"] == 64
     assert settings["preload_app"] is False
     patch_all.assert_not_called()
+    monkeypatch.delenv("APP_WORKER_HOST")
+    assert runpy.run_path(str(GUNICORN_CONFIG))["workers"] == 1
 
 
 @pytest.mark.parametrize(
@@ -108,6 +117,7 @@ def test_werkzeug_entry_uses_app_config_and_keeps_gevent(monkeypatch, tmp_path):
     monkeypatch.setenv("APP_NAME", "werkzeug-test")
     monkeypatch.setenv("APP_HOST", "127.0.0.2")
     monkeypatch.setenv("APP_PORT", "9123")
+    monkeypatch.setenv("APP_WORKER_HOST", "worker")
     patch_all = Mock()
     run_simple = Mock()
     monkeypatch.setattr("gevent.monkey.patch_all", patch_all)
@@ -167,3 +177,87 @@ def test_disabled_health_module_does_not_run_docker_probe(
     with pytest.raises(RuntimeError, match="--no-healthcheck"):
         probe.check_health()
     connection_factory.assert_not_called()
+
+
+def test_gateway_uses_worker_without_local_services(monkeypatch, config_file):
+    from api import gateway
+    from app import create_app
+
+    monkeypatch.setenv("APP_WORKER_HOST", "worker")
+    monkeypatch.setenv("GTNH_RCON_PASSWORD", "")
+    app = create_app()
+    assert "core" not in app.extensions
+    assert not (config_file.parent / "runtime" / "gtnh").exists()
+    client = app.test_client()
+    conn = Mock()
+    conn.getresponse.return_value.status = 202
+    conn.getresponse.return_value.read.return_value = b'{"code":0}'
+    factory = Mock(return_value=conn)
+    monkeypatch.setattr(gateway, "HTTPConnection", factory)
+    assert client.get("/api/v1/health").status_code == 200
+    assert client.get("/api/v1/gtnh/server/start").status_code == 405
+    factory.assert_not_called()
+    path = "/api/v1/gtnh/snapshot/create"
+    result = client.post(path, json={"tags": ["x"]}, headers={"X-Trace-ID": "test"})
+    assert result.status_code == 202
+    assert result.headers["X-Trace-ID"] == "test"
+    factory.assert_called_once_with("worker", 8000, timeout=25)
+    assert conn.request.call_args.kwargs["headers"]["X-Trace-ID"] == "test"
+    assert json.loads(conn.request.call_args.kwargs["body"]) == {"tags": ["x"]}
+    conn.request.reset_mock()
+    conn.getresponse.side_effect = TimeoutError()
+    assert client.post(path).status_code == 502
+    conn.request.assert_called_once()
+
+
+def test_core_config(monkeypatch):
+    from utils.config import ConfigError, load_config
+
+    monkeypatch.setenv("GTNH_SNAPSHOT_CREATE_TIMEOUT", "17")
+    assert load_config()["gtnh"]["snapshot"]["create_timeout"] == 17
+    monkeypatch.setenv("GTNH_SNAPSHOT_CREATE_TIMEOUT", "0")
+    with pytest.raises(ConfigError):
+        load_config()
+    monkeypatch.setenv("APP_WORKER_HOST", "worker:8000/path")
+    with pytest.raises(ConfigError):
+        load_config()
+
+
+def test_gateway_to_core_over_loopback(app, monkeypatch):
+    from http.client import HTTPConnection
+    from threading import Thread
+
+    from werkzeug.serving import make_server
+
+    from api import gateway
+    from app import create_app
+    from utils.trace_context import get_trace_id
+
+    received = []
+
+    def logs(**query):
+        received.append((query, get_trace_id()))
+        return ["ok"]
+
+    monkeypatch.setattr(app.extensions["core"].control, "logs", logs)
+    monkeypatch.setenv("APP_WORKER_HOST", "127.0.0.1")
+    client = create_app().test_client()
+    with make_server("127.0.0.1", 0, app) as server:
+        server.timeout = 3
+        monkeypatch.setattr(
+            gateway,
+            "HTTPConnection",
+            lambda host, port, timeout: HTTPConnection(
+                host, server.server_port, timeout=3
+            ),
+        )
+        worker = Thread(target=server.handle_request, daemon=True)
+        worker.start()
+        result = client.get(
+            "/api/v1/gtnh/server/logs?lines=2&skip=1",
+            headers={"X-Trace-ID": "gateway-test"},
+        )
+        worker.join(timeout=4)
+    assert result.status_code == 200
+    assert result.json["data"]["lines"] == ["ok"]
+    assert received == [({"lines": 2, "skip": 1}, "gateway-test")]

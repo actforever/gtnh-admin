@@ -4,7 +4,8 @@ import re
 import sqlite3
 from datetime import datetime
 
-from gtnh_admin.model import database
+from common import events
+from model import database
 
 _MARKER = re.compile(
     r"^\[\d\d:\d\d:\d\d\] \[(Server thread|Server Shutdown Thread)/INFO\]"
@@ -14,37 +15,33 @@ _DONE = re.compile(r'Done \(\d+(?:\.\d+)?s\)! For help, type "help" or "\?"')
 
 
 class LifecycleHandler:
-    def __init__(self, workspace, bus):
+    def __init__(self, workspace):
         self.workspace = workspace
-        self.bus = bus
-        bus.subscribe("stdout", self.parse)
-        for phase in ("starting", "started", "stopping"):
-            bus.subscribe(
-                "service." + phase, lambda pos, phase=phase: self.record(pos, phase)
-            )
 
-    def parse(self, position, line, initial):
+    def parse(self, position, line):
         match = _MARKER.fullmatch(line)
         if not match:
             return
         thread, message = match.groups()
         if message == "Stopping server":
-            self.bus.publish("service.stopping", position)
+            self.record(position, "stopping")
         elif thread == "Server thread":
             if _DONE.fullmatch(message):
-                self.bus.publish("service.started", position)
+                self.record(position, "started")
             elif message.startswith("Starting minecraft server version "):
-                self.bus.publish("service.starting", position)
+                self.record(position, "starting")
 
     def record(self, position, phase):
         with database(self.workspace) as db:
-            db.execute(
+            changed = db.execute(
                 """INSERT INTO service_phase VALUES (1, ?, ?)
                    ON CONFLICT(id) DO UPDATE SET
                      position=excluded.position,phase=excluded.phase
                    WHERE position < excluded.position""",
                 (position, phase),
             )
+            if changed.rowcount:
+                events.publish(db, "gtnh.server." + phase, position)
 
 
 def running_phase(workspace, started_at):

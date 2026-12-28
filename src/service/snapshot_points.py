@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
-from gtnh_admin.service.snapshot_files import ROOTS, SnapshotConflict, require_directory
+from service.snapshot_files import ROOTS, SnapshotConflict, require_directory
 
 
 def snapshot_path(root, operation_id):

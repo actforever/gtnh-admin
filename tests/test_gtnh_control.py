@@ -20,9 +20,9 @@ import yaml
 from gevent.event import Event
 from requests import Response
 
+import model
 from app import create_app
-from gtnh_admin import model
-from gtnh_admin.service import control_service as service
+from service import control_service as service
 from utils import runtime
 from utils.config import ConfigError, load_config
 
@@ -32,7 +32,7 @@ PREFIX = "GTNH_SERVER_DRIVER_CONFIG_"
 
 @pytest.fixture
 def engine(monkeypatch):
-    monkeypatch.setenv(PREFIX + "CONTAINER_CONTAINER_NAME", "redstinger-gtnh")
+    monkeypatch.setenv(PREFIX + "CONTAINER_CONTAINER_NAME", "gtnh-admin")
     state = SimpleNamespace(
         calls=[],
         replies={},
@@ -54,8 +54,8 @@ def engine(monkeypatch):
         start_state="running",
         started_at="2026-12-18T07:34:40Z",
         auto_remove=False,
-        name="redstinger-gtnh",
-        lookup_name="redstinger-gtnh",
+        name="gtnh-admin",
+        lookup_name="gtnh-admin",
     )
 
     def send(self, request, **kwargs):
@@ -158,11 +158,11 @@ def engine(monkeypatch):
     monkeypatch.setattr(docker.api.client.config, "load_general_config", lambda: {})
     monkeypatch.setattr(docker.api.client.auth, "load_config", lambda **kwargs: {})
     state.app = create_app()
-    state.app.extensions["gtnh_events"].publish(
-        "service.started", "2026-12-18T07:36:28.528247599Z"
+    state.app.extensions["core"].lifecycle.record(
+        "2026-12-18T07:36:28.528247599Z", "started"
     )
     state.client = state.app.test_client()
-    state.control = state.app.extensions["gtnh_control"]
+    state.control = state.app.extensions["core"].control
     assert state.calls == []  # 初始化只创建本地工作区，不访问 Engine。
     yield state
     state.gate.set()
@@ -345,7 +345,7 @@ def test_validate_creates_once_without_starting(engine):
 
 
 def test_maintenance_and_info_do_not_create(engine):
-    from gtnh_admin.service.maintenance import maintenance_lock
+    from service.maintenance import maintenance_lock
 
     assert engine.control.maintenance_service_state() == "stopped"
     assert engine.client.get(BASE + "/info").status_code == 200
@@ -490,7 +490,7 @@ def test_start_conflicting_state_is_rejected_before_scheduling(engine, status):
 def test_preflight_failure_does_not_accept_a_task(engine, action, failure):
     if action != "start":
         existing(engine)
-    path = "/containers/redstinger-gtnh/json"
+    path = "/containers/gtnh-admin/json"
     if failure == "connection":
         engine.fail = path
     else:
@@ -508,7 +508,7 @@ def test_preflight_failure_does_not_accept_a_task(engine, action, failure):
 
 
 def test_preflight_does_not_block_other_workers(engine):
-    engine.delay = "/containers/redstinger-gtnh/json"
+    engine.delay = "/containers/gtnh-admin/json"
     first_request = gevent.spawn(engine.client.post, BASE + "/start")
     other = create_app()
     try:
@@ -519,7 +519,7 @@ def test_preflight_does_not_block_other_workers(engine):
             result = other.test_client().post(BASE + "/start")
             assert other.test_client().get("/api/v1/health").status_code == 200
         assert result.status_code == 202 and result.json["data"]["accepted"]
-        other.extensions["gtnh_control"].task.join(timeout=2)
+        other.extensions["core"].control.task.join(timeout=2)
         assert engine.created == 1 and not first_request.ready()
     finally:
         engine.gate.set()
@@ -543,7 +543,7 @@ def test_background_task_rechecks_exact_name_after_preflight(engine, action):
 
 @pytest.mark.parametrize("action", ["start", "stop", "restart"])
 @pytest.mark.parametrize(
-    "labels", [{}, {"io.redstinger.gtnh-control.owner": "old-owner"}]
+    "labels", [{}, {"io.gtnh-admin.gtnh-control.owner": "old-owner"}]
 )
 def test_configured_name_controls_existing_container_without_owner(
     engine, action, labels
@@ -565,7 +565,7 @@ def test_new_controller_stops_container_from_previous_start_by_name(engine):
     other = create_app()
     engine.client, engine.control = (
         other.test_client(),
-        other.extensions["gtnh_control"],
+        other.extensions["core"].control,
     )
     engine.calls.clear()
     assert finish(engine, "stop")["status"] == "succeeded"
@@ -632,7 +632,7 @@ def test_stop_timeout_does_not_block_later_explicit_requests(engine, caplog):
     other = create_app()
     engine.client, engine.control = (
         other.test_client(),
-        other.extensions["gtnh_control"],
+        other.extensions["core"].control,
     )
     result = engine.client.post(BASE + "/start")
     assert result.status_code == 200 and result.json["message"] == "服务已经启动"
@@ -655,7 +655,7 @@ def test_repeated_operations_are_submitted_independently(engine, action, other_w
     other_client = other.test_client()
     try:
         repeat = other_client.post(BASE + "/" + action)
-        second_task = other.extensions["gtnh_control"].task
+        second_task = other.extensions["core"].control.task
         for response in (first, repeat):
             assert response.status_code == 202
             data = response.json["data"]
@@ -680,7 +680,7 @@ def test_repeated_operations_are_submitted_independently(engine, action, other_w
     finally:
         engine.gate.set()
         first_task.join(timeout=2)
-        other.extensions["gtnh_control"].task.join(timeout=2)
+        other.extensions["core"].control.task.join(timeout=2)
     assert first_task.ready() and second_task.ready()
 
 
@@ -830,7 +830,7 @@ def test_disabling_gtnh_skips_driver_validation_and_initialization(monkeypatch):
     monkeypatch.setenv("GTNH_RCON_PORT", "invalid")
     monkeypatch.setenv("GTNH_ENABLED", "false")
     app = create_app()
-    assert "gtnh_control" not in app.extensions
+    assert "core" not in app.extensions
     assert not (runtime.RUNTIME_PATH / "gtnh").exists()
     client = app.test_client()
     assert client.get("/api/v1/gtnh/rcon/list").status_code == 404
@@ -899,7 +899,7 @@ def test_legacy_journal_and_owner_files_are_ignored(engine, contents):
     other = create_app()
     engine.client, engine.control = (
         other.test_client(),
-        other.extensions["gtnh_control"],
+        other.extensions["core"].control,
     )
     result = engine.client.post(BASE + "/start")
     assert result.status_code == 200 and result.json["message"] == "服务已经启动"
@@ -931,7 +931,7 @@ def test_failed_restart_keeps_stopped_instance(engine):
 
 
 def test_driver_replies_validate_against_documented_schemas(engine):
-    from gtnh_admin.schemas import (
+    from schemas import (
         ControlInfoResponseSchema,
         ControlOperationResponseSchema,
         ControlResponseSchema,
@@ -993,7 +993,7 @@ def test_control_follows_only_gtnh_switch(
     # 旧环境变量不再影响控制器，模块开关是唯一依据。
     monkeypatch.setenv("GTNH_SERVER_ENABLED", "false")
     app = create_app()
-    assert ("gtnh_control" in app.extensions) is expected
+    assert ("core" in app.extensions) is expected
     assert (runtime.RUNTIME_PATH / "gtnh").exists() is expected
     paths = app.test_client().get("/api/v1/openapi.json").json["paths"]
     for action in ("status", "info", "start", "stop", "restart", "validate", "cleanup"):
@@ -1025,7 +1025,7 @@ def test_common_container_options_from_yaml_reach_engine(engine, config_file):
     config_file.write_text(yaml.safe_dump(document), encoding="utf-8")
     engine.app = create_app()
     engine.client = engine.app.test_client()
-    engine.control = engine.app.extensions["gtnh_control"]
+    engine.control = engine.app.extensions["core"].control
     assert finish(engine, "start")["status"] == "succeeded"
     body = engine.created_body
     assert body["WorkingDir"] == "/server"
@@ -1249,7 +1249,7 @@ def test_missing_container_name_is_persisted_and_reused(engine, value):
         engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
         control_timeout=settings["timeout"],
     )
-    assert re.fullmatch(r"redstinger-gtnh-[0-9a-f]{32}", first.container_name)
+    assert re.fullmatch(r"gtnh-admin-[0-9a-f]{32}", first.container_name)
     assert (workspace / "container_name").read_text(
         encoding="ascii"
     ) == first.container_name
@@ -1311,7 +1311,7 @@ def test_generated_name_is_used_for_inspection_and_creation(engine):
     )
     engine.name = engine.lookup_name = control.container_name
     engine.control = control
-    engine.app.extensions["gtnh_control"] = control
+    engine.app.extensions["core"].control = control
     assert finish(engine, "start")["status"] == "succeeded"
     assert engine.created == 1
     assert engine.client.get(BASE + "/status").json["data"]["state"] == "started"
@@ -1326,7 +1326,7 @@ def test_generated_name_is_shared_across_processes(engine):
     code = """
 import json, sys
 from pathlib import Path
-from gtnh_admin.service.control_service import DockerGTNHControl
+from service.control_service import DockerGTNHControl
 settings = json.loads(sys.argv[1])
 control = DockerGTNHControl(
     settings,
@@ -1375,7 +1375,7 @@ def test_invalid_saved_name_is_rejected_but_explicit_config_takes_priority(
             engine_timeout=settings["driver"]["config"]["engine"]["timeout"],
             control_timeout=settings["timeout"],
         ).container_name
-        == "redstinger-gtnh"
+        == "gtnh-admin"
     )
     settings["driver"]["config"]["container"]["container_name"] = None
     with pytest.raises(ValueError, match="持久化容器名称无效"):
@@ -1419,7 +1419,7 @@ def test_optional_container_name_and_environment_priority(
 
 @pytest.mark.parametrize("action", ["start", "stop", "restart"])
 def test_removing_is_reported_without_a_new_task(engine, action):
-    from gtnh_admin.schemas import ControlOperationResponseSchema, ControlResponseSchema
+    from schemas import ControlOperationResponseSchema, ControlResponseSchema
 
     existing(engine, "removing")
     response = engine.client.get(BASE + "/status")
@@ -1493,7 +1493,7 @@ def test_create_conflict_rechecks_name_once(engine):
         engine.gate.set()
     assert request.get(timeout=2).status_code == 200
     assert writes(engine) == [("POST", "/containers/create")]
-    assert engine.calls[-1][1] == "/containers/redstinger-gtnh/json"
+    assert engine.calls[-1][1] == "/containers/gtnh-admin/json"
 
 
 def test_create_conflict_without_matching_container_fails(engine):
@@ -1552,7 +1552,7 @@ def test_image_lookup_failure_does_not_accept_task(engine):
 def test_app_passes_configured_timeouts_to_controller(engine, monkeypatch):
     monkeypatch.setenv(PREFIX + "ENGINE_TIMEOUT", "3")
     monkeypatch.setenv("GTNH_SERVER_TIMEOUT", "17")
-    control = create_app().extensions["gtnh_control"]
+    control = create_app().extensions["core"].control
     assert control.engine_timeout == 3
     assert control.control_timeout == 17
     assert engine.calls == []
@@ -1567,7 +1567,7 @@ def test_stop_can_outlast_engine_timeout(engine):
         control_timeout=1,
     )
     engine.control = control
-    engine.app.extensions["gtnh_control"] = control
+    engine.app.extensions["core"].control = control
     engine.delay = f"/containers/{engine.id}/stop"
     result = engine.client.post(BASE + "/stop")
     assert result.status_code == 202
@@ -1713,7 +1713,7 @@ def test_background_start_handles_concurrent_running_and_exited_states(engine):
 
 @pytest.mark.parametrize("action", ["start", "restart"])
 def test_queued_start_holds_shared_maintenance_lock(engine, action):
-    from gtnh_admin.service.maintenance import maintenance_lock
+    from service.maintenance import maintenance_lock
 
     assert engine.client.post(BASE + "/" + action).status_code == 202
     assert engine.client.post(BASE + "/cleanup").status_code == 409
@@ -1729,7 +1729,7 @@ def test_queued_start_holds_shared_maintenance_lock(engine, action):
 
 
 def test_queued_stop_holds_shared_maintenance_lock(engine):
-    from gtnh_admin.service.maintenance import maintenance_lock
+    from service.maintenance import maintenance_lock
 
     existing(engine)
     with maintenance_lock(engine.control.workspace):
@@ -1768,10 +1768,10 @@ def test_unconfirmed_start_leaves_restore_guard(engine):
 def test_lifecycle_markers_are_scoped_to_current_run(engine, monkeypatch):
     existing(engine)
     engine.started_at = "2026-12-18T08:00:00.000000001Z"
-    listener = engine.app.extensions["gtnh_stdout"]
+    listener = engine.app.extensions["core"].listener
     lines = []
     monkeypatch.setattr(engine.control, "iter_stdout", lambda since: iter(lines))
-    other = create_app().extensions["gtnh_control"]
+    other = create_app().extensions["core"].control
     done = 'Done (5.167s)! For help, type "help" or "?"'
 
     def emit(index, text, thread="Server thread"):

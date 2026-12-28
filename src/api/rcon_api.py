@@ -3,10 +3,12 @@
 import re
 from http import HTTPStatus
 
-from flask import current_app, request
+from flask import request
 from flask_smorest import Blueprint
 from marshmallow import RAISE
 
+from api import dispatch
+from api.control_api import handle_control_error
 from common.http.api_response import (
     CODE_RCON_AUTHENTICATION_FAILED,
     CODE_RCON_COMMAND_REJECTED,
@@ -20,16 +22,15 @@ from common.http.api_response import (
     ok,
 )
 from common.http.schemas import TRACE_ID_HEADERS, TRACE_PARAMETERS, ApiResponseSchema
-from gtnh_admin.api.control_api import handle_control_error
-from gtnh_admin.schemas import (
+from schemas import (
     OnlinePlayersResponseSchema,
     PlayerNameQuerySchema,
     RconInfoResponseSchema,
     WhitelistChangeResponseSchema,
     WhitelistResponseSchema,
 )
-from gtnh_admin.service import rcon_service
-from gtnh_admin.service.control_service import ControlConflict
+from service import rcon_service
+from service.control_service import ControlConflict
 
 bp = Blueprint("gtnh_rcon", __name__, description="GTNH RCON 命令")
 bp.register_error_handler(ControlConflict, handle_control_error)
@@ -145,7 +146,7 @@ def _rcon_response(schema, http=HTTPStatus.OK):
 @_rcon_response(OnlinePlayersResponseSchema)
 def online_players():
     """执行 list，查询当前在线玩家。"""
-    return ok(rcon_service.get_online_players(current_app.config["GTNH"]["rcon"]))
+    return ok(dispatch("rcon.list"))
 
 
 @bp.route("/rcon/info", methods=["GET"], parameters=TRACE_PARAMETERS)
@@ -155,7 +156,7 @@ def rcon_info():
 
     仅检测本次连接并在结束后关闭，不执行游戏命令，不代表服务端进程状态。
     """
-    return ok(rcon_service.get_rcon_info(current_app.config["GTNH"]["rcon"]))
+    return ok(dispatch("rcon.info"))
 
 
 @bp.route("/rcon/whitelist", methods=["GET"], parameters=TRACE_PARAMETERS)
@@ -166,7 +167,7 @@ def whitelist_list():
 
     两个查询地址等价，返回名单不表示服务端已启用白名单限制。
     """
-    return ok(rcon_service.get_whitelist(current_app.config["GTNH"]["rcon"]))
+    return ok(dispatch("whitelist.list"))
 
 
 @bp.route("/rcon/whitelist/add", methods=["POST"], parameters=TRACE_PARAMETERS)
@@ -174,10 +175,7 @@ def whitelist_list():
 @_rcon_response(WhitelistChangeResponseSchema)
 def whitelist_add(arguments):
     """先查询白名单，玩家已在名单中时跳过添加。changed 表示本次是否确认添加。"""
-    with current_app.extensions["gtnh_control"].maintenance_window(shared=True):
-        data = rcon_service.add_whitelist_player(
-            current_app.config["GTNH"]["rcon"], arguments["player_name"]
-        )
+    data = dispatch("whitelist.add", arguments["player_name"])
     name = data["player_name"]
     return ok(
         data,
@@ -192,10 +190,7 @@ def whitelist_add(arguments):
 @_rcon_response(WhitelistChangeResponseSchema)
 def whitelist_remove(arguments):
     """先查询白名单，玩家不在名单中时跳过移除。changed 表示本次是否确认移除。"""
-    with current_app.extensions["gtnh_control"].maintenance_window(shared=True):
-        data = rcon_service.remove_whitelist_player(
-            current_app.config["GTNH"]["rcon"], arguments["player_name"]
-        )
+    data = dispatch("whitelist.remove", arguments["player_name"])
     name = data["player_name"]
     return ok(
         data,

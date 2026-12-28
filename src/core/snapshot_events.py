@@ -5,15 +5,14 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-import gevent
 import portalocker
 
-from gtnh_admin.model import database
-from gtnh_admin.service.control_service import ControlConflict
-from gtnh_admin.service.rcon_service import RconServiceError, RconWriteUncertainError
-from gtnh_admin.service.snapshot_files import SnapshotError
+from model import database
+from service.control_service import ControlConflict
+from service.rcon_service import RconServiceError, RconWriteUncertainError
+from service.snapshot_files import SnapshotError
 
 SNAPSHOT_BUSY = "当前正在创建其他快照"
 
@@ -38,27 +37,18 @@ def submission_lock(workspace):
         lock.release()
 
 
-def parse_line(bus, position, line, initial):
-    if _START.fullmatch(line):
-        bus.publish("snapshot.started", position)
-    elif match := _CREATED.fullmatch(line):
-        bus.publish("snapshot.created", position, match[2], initial)
-
-
 @dataclass
 class Progress:
     cursor: str = ""
-    waiting: int = 0
+    creating: int = 0
     running: int = 0
     files: list = field(default_factory=list)
 
     @property
     def active(self):
-        return self.waiting + self.running + len(self.files)
+        return bool(self.creating or self.running or self.files)
 
     def started(self):
-        if self.waiting:
-            self.waiting -= 1
         self.running += 1
 
     def created(self, filename):
@@ -74,38 +64,38 @@ class SnapshotHandler:
         self.workspace = service.workspace
         self.server = str(service.server)
         self.listener = listener
-        self.retry = None
-        bus = listener.bus
-        bus.subscribe("stdout", lambda *args: parse_line(bus, *args))
-        bus.subscribe("snapshot.started", self._event)
-        bus.subscribe("snapshot.created", self._event)
-        bus.subscribe("stdout.caught_up", self._index_pending)
+
+    def parse(self, position, line, initial):
+        if _START.fullmatch(line):
+            self._event(position)
+        elif match := _CREATED.fullmatch(line):
+            self._event(position, match[2], initial)
 
     def _save(self, p, filename=None, metadata=None):
         with database(self.workspace) as db:
             db.execute(
                 """INSERT OR REPLACE INTO snapshot_stream
-                (server_dir,cursor,waiting,running,files) VALUES (?,?,?,?,?)""",
-                (self.server, p.cursor, p.waiting, p.running, json.dumps(p.files)),
+                (server_dir,cursor,running,files) VALUES (?,?,?,?)""",
+                (self.server, p.cursor, p.running, json.dumps(p.files)),
             )
 
             if filename and metadata is not None:
                 db.execute(
-                    "INSERT INTO snapshot_pending_name "
-                    "(server_dir,filename,display_name,description,tags) "
-                    "VALUES (?,?,?,?,?)",
+                    "INSERT INTO snapshot_task "
+                    "(server_dir,filename,display_name,description,tags,id,submitted) "
+                    "VALUES (?,?,?,?,?,?,unixepoch())",
                     (
                         self.server,
                         filename,
                         metadata.get("display_name") or filename.removesuffix(".zip"),
                         metadata.get("description"),
                         json.dumps(metadata.get("tags", [])),
+                        str(UUID(filename.removesuffix(".zip"))),
                     ),
                 )
             elif filename:
                 db.execute(
-                    "DELETE FROM snapshot_pending_name "
-                    "WHERE server_dir=? AND filename=?",
+                    "DELETE FROM snapshot_task WHERE server_dir=? AND filename=?",
                     (self.server, filename),
                 )
 
@@ -123,15 +113,20 @@ class SnapshotHandler:
                         "SELECT * FROM snapshot_stream WHERE server_dir=?",
                         (self.server,),
                     ).fetchone()
+                    creating = db.execute(
+                        "SELECT count(*) FROM snapshot_task "
+                        "WHERE server_dir=? AND state='creating'",
+                        (self.server,),
+                    ).fetchone()[0]
                 if row:
                     yield Progress(
                         row["cursor"],
-                        row["waiting"],
+                        creating,
                         row["running"],
                         json.loads(row["files"]),
                     )
                 else:
-                    yield Progress()
+                    yield Progress(creating=creating)
         except (SnapshotError, sqlite3.Error, OSError, portalocker.LockException) as ex:
             raise ControlConflict("快照状态暂时无法确认，请稍后再试") from ex
 
@@ -152,11 +147,11 @@ class SnapshotHandler:
                     p.files.pop()
             self._save(p)
         if filename and not initial:
-            self._index_pending()
+            self.reconcile()
 
-    def _index_pending(self):
+    def reconcile(self):
         with self._locked() as p:
-            if not p.files:
+            if not p.files and not p.creating:
                 return
             ready = {
                 item["filename"]
@@ -167,15 +162,6 @@ class SnapshotHandler:
             if pending != p.files:
                 p.files = pending
                 self._save(p)
-            if pending and (self.retry is None or self.retry.ready()):
-                self.retry = gevent.spawn_later(1, self._retry)
-
-    def _retry(self):
-        self.retry = None
-        try:
-            self._index_pending()
-        except ControlConflict:
-            self.retry = gevent.spawn_later(1, self._retry)
 
     @contextmanager
     def synchronized(self):
@@ -189,12 +175,11 @@ class SnapshotHandler:
                 raise ControlConflict("快照正在创建，暂时无法执行此操作")
 
     def submit(self, send, metadata=None):
-        with self.synchronized() as p:
-            if p.active >= self.limit:
+        with self._locked() as p:
+            if p.creating >= self.limit:
                 raise ControlConflict(SNAPSHOT_BUSY)
             name = uuid4().hex
             filename = name + ".zip"
-            p.waiting += 1
             self._save(p, filename, metadata or {})
             try:
                 result = send(name)
@@ -202,10 +187,10 @@ class SnapshotHandler:
                 # 写入后断线无法证明命令未执行，保留名额等待日志。
                 raise
             except RconServiceError:
-                p.waiting -= 1
                 self._save(p, filename)
                 raise
             if not result["accepted"]:
-                p.waiting -= 1
                 self._save(p, filename)
+            else:
+                result["id"] = str(UUID(name))
             return result

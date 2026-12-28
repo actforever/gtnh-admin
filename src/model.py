@@ -3,6 +3,9 @@
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
+from uuid import uuid4
+
+from common import events
 
 
 @contextmanager
@@ -15,11 +18,13 @@ def database(workspace: Path):
 def init_database(workspace: Path):
     with database(workspace) as db:
         db.execute("BEGIN IMMEDIATE")
+        events.initialize(db)
         tables = {
             r["name"]
             for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         for old, new in (
+            ("snapshot_pending_name", "snapshot_task"),
             ("backups", "snapshot"),
             ("backup", "snapshot"),
             ("backup_history", "snapshot_restore"),
@@ -76,25 +81,41 @@ def init_database(workspace: Path):
             id INTEGER PRIMARY KEY, cursor TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS service_phase (
             id INTEGER PRIMARY KEY, position TEXT NOT NULL, phase TEXT NOT NULL)""")
-        db.execute("""CREATE TABLE IF NOT EXISTS snapshot_pending_name (
+        db.execute("""CREATE TABLE IF NOT EXISTS snapshot_task (
             server_dir TEXT NOT NULL, filename TEXT NOT NULL,
             display_name TEXT NOT NULL,
             PRIMARY KEY (server_dir, filename))""")
         db.execute("""CREATE TABLE IF NOT EXISTS snapshot_stream (
-            server_dir TEXT PRIMARY KEY, cursor TEXT NOT NULL, waiting INTEGER NOT NULL,
+            server_dir TEXT PRIMARY KEY, cursor TEXT NOT NULL,
             running INTEGER NOT NULL, files TEXT NOT NULL)""")
         if "display_name" not in snapshot_columns:
             db.execute("ALTER TABLE snapshot ADD COLUMN display_name TEXT")
         if "description" not in snapshot_columns:
             db.execute("ALTER TABLE snapshot ADD COLUMN description TEXT")
         pending_columns = {
-            r["name"] for r in db.execute("PRAGMA table_info(snapshot_pending_name)")
+            r["name"] for r in db.execute("PRAGMA table_info(snapshot_task)")
         }
+        if "id" not in pending_columns:
+            db.execute("ALTER TABLE snapshot_task ADD COLUMN id TEXT")
+            db.execute("ALTER TABLE snapshot_task ADD COLUMN submitted INTEGER")
+            db.execute(
+                "ALTER TABLE snapshot_task ADD COLUMN state TEXT DEFAULT 'creating'"
+            )
+            for row in db.execute("SELECT rowid FROM snapshot_task").fetchall():
+                db.execute(
+                    "UPDATE snapshot_task SET id=?, submitted=unixepoch() "
+                    "WHERE rowid=?",
+                    (str(uuid4()), row["rowid"]),
+                )
+        if "waiting" in {
+            r["name"] for r in db.execute("PRAGMA table_info(snapshot_stream)")
+        }:
+            db.execute("ALTER TABLE snapshot_stream DROP COLUMN waiting")
         if "description" not in pending_columns:
-            db.execute("ALTER TABLE snapshot_pending_name ADD COLUMN description TEXT")
+            db.execute("ALTER TABLE snapshot_task ADD COLUMN description TEXT")
         for table, columns in (
             ("snapshot", snapshot_columns),
-            ("snapshot_pending_name", pending_columns),
+            ("snapshot_task", pending_columns),
         ):
             if "tags" not in columns:
                 db.execute(

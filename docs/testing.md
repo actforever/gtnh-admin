@@ -24,7 +24,7 @@ uv run ruff format --check .
 - 后台任务覆盖同 worker 与跨 worker 重复请求独立提交、后台再次核对名称、超时后显式调用重新查状态、停止失败不继续启动、普通启停后不追加查询。预检查允许创建未启动实例，派发失败不会启动服务。旧任务、owner 文件与旧 operation.lock 不阻塞新操作。
 - 容器名称：配置可省略/null/空字符串，环境优先；验证首次生成使用独立名称锁、跨进程一致、已有名称不等待锁、重启复用、配置覆盖后恢复备用名、无效持久名称拒绝，以及创建/查询实际使用解析后的名称。
 - 文档与路由：/api/v1/gtnh/server 的 GET 查询/POST 写，/api/v1/gtnh/rcon 的查询及 POST 白名单写，旧 /api/v1/rcon 路径 404，GET/HEAD 写路径 405，OPTIONS 不执行写操作；运行时数据对照 Marshmallow Schema。
-- 部署配置：Gunicorn gevent/2 worker/64 连接/preload_app=False，健康探针跟随监听配置；Werkzeug 入口在不同工作目录下读取相同应用配置，保持 gevent patch 且不启用调试器/重载。验证镜像默认以 root（UID 0）运行，应用能创建并写入 /app/runtime，不把本地 runtime 打包。
+- 部署配置：Gunicorn gevent/网关 2 worker、内嵌内核 1 worker/64 连接/preload_app=False，健康探针跟随监听配置；Werkzeug 入口在不同工作目录下读取相同应用配置，保持 gevent patch 且不启用调试器/重载。验证镜像默认以 root（UID 0）运行，应用能创建并写入 /app/runtime，不把本地 runtime 打包。
 
 本地测试没有连接真实 Engine、RCON/GTNH，没有构建镜像，也没有运行 Linux Gunicorn 或真实证书握手。真实世界保存、卷挂载、worker 退出、Engine 并发冲突与名称生成锁效果由用户在隔离 Linux/NAS 环境验收，见 [部署说明](deployment.md)；不使用生产服作为首次测试。
 
@@ -34,3 +34,5 @@ uv run ruff format --check .
 使用 `uv run pytest tests/test_gtnh_snapshot.py tests/test_gtnh_control.py tests/test_rcon.py` 验证。测试在临时配置和真实临时目录中创建 SQLite、ZIP 和存档，控制器使用模拟状态或真实 SDK 的模拟 HTTP 传输。覆盖手动快照回复、索引与轮换、展示名称和描述更新及扫描保留、文件替换后元数据重置、路径校验、UUID 删除、CRC 和空间不足、stopped/started 下的 restore、在线恢复自动停启、中间状态拒绝、启动失败状态、每一次移动失败及补偿、重复恢复目录快照、恢复前进度保留、失败任务与超额点清理、跨应用互斥和子进程切换中退出。真实 Linux 挂载、权限、文件锁和游戏存档一致性按[部署说明](deployment.md#快照部署与故障处理)验收。
 
 快照用例覆盖多次开始、重复日志回放、跨 worker 补读、ZIP 延迟入库、并发限额、目录快照重复恢复和旧路由移除。
+
+网关测试验证隔离挂载、固定路由、追踪头、写入失败不重试。内核测试覆盖并发信号拒绝、异常释放、恢复期间保护、旧占用迁移、缺少完成日志时的 ZIP 校验、超时失败和迟到完成。部署时需在隔离环境核对两个服务的健康检查与内核重启。

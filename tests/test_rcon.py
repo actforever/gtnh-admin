@@ -11,8 +11,8 @@ from gevent import sleep
 from mctools.errors import RCONAuthenticationError, RCONMalformedPacketError
 
 from common.http.schemas import ApiResponseSchema
-from gtnh_admin.service import rcon_service
-from gtnh_admin.service.control_service import ControlConflict
+from service import rcon_service
+from service.control_service import ControlConflict
 
 PLAYERS_URL = "/api/v1/gtnh/rcon/list"
 
@@ -75,10 +75,11 @@ def fake_rcon(monkeypatch):
 @pytest.fixture
 def configured_client(app, settings):
     app.config["GTNH"]["rcon"] = settings
-    app.extensions["gtnh_snapshot"].monitor = SimpleNamespace(
+    app.extensions["core"].listener.sync = lambda: None
+    app.extensions["core"].snapshot.monitor = SimpleNamespace(
         submit=lambda send, metadata: send("a" * 32)
     )
-    app.extensions["gtnh_control"] = SimpleNamespace(
+    app.extensions["core"].control = SimpleNamespace(
         status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},
         maintenance_window=lambda **kwargs: nullcontext(),
     )
@@ -798,7 +799,7 @@ def test_rcon_deadline_closes_connection_without_retry(
 def test_rcon_info_matches_schema_and_hides_target_details(
     configured_client, fake_rcon
 ):
-    from gtnh_admin.schemas import RconInfoResponseSchema
+    from schemas import RconInfoResponseSchema
 
     response = configured_client.get("/api/v1/gtnh/rcon/info")
     assert set(response.json["data"]) == {"healthy", "elapsed_ms"}
@@ -874,14 +875,14 @@ def test_snapshot_create_rejects_external_commands(configured_client, fake_rcon)
         == 422
     )
     assert not fake_rcon.instances
-    configured_client.application.extensions["gtnh_control"].status = lambda: {
+    configured_client.application.extensions["core"].control.status = lambda: {
         "ready": False,
         "message": "服务进程正在运行，但RCON 不可用",
     }
     result = configured_client.post(SNAPSHOT_URL)
     assert result.status_code == 409 and result.json["code"] == 1103
     assert not fake_rcon.instances
-    configured_client.application.extensions["gtnh_control"].status = lambda: {
+    configured_client.application.extensions["core"].control.status = lambda: {
         "ready": True,
         "message": "服务运行且 RCON 可用",
     }
@@ -896,7 +897,7 @@ def test_snapshot_create_waits_for_lifecycle_maintenance(configured_client, fake
         raise ControlConflict("服务生命周期正在维护，请稍后再试")
         yield
 
-    configured_client.application.extensions["gtnh_control"].maintenance_window = locked
+    configured_client.application.extensions["core"].control.maintenance_window = locked
     result = configured_client.post(SNAPSHOT_URL)
     assert result.status_code == 409 and result.json["code"] == 1103
     assert not fake_rcon.instances

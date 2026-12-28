@@ -58,7 +58,7 @@ def create_app() -> Flask:
                 local_host, local_port = sock.getsockname()[:2]
                 is_docs = local_port == port and (not same_port or local_host in hosts)
             else:
-                is_docs = request.environ.get("redstinger.docs", False)
+                is_docs = request.environ.get("gtnh-admin.docs", False)
             if is_docs != (request.blueprint == "api-docs"):
                 abort(404)
 
@@ -82,43 +82,30 @@ def create_app() -> Flask:
         api.register_blueprint(health_check_bp, url_prefix="/api/v1")
     if config["gtnh"]["enabled"]:
         app.config["GTNH"] = config["gtnh"]
-        from gtnh_admin.api.control_api import bp as control_bp
-        from gtnh_admin.api.rcon_api import bp as rcon_bp
-        from gtnh_admin.api.snapshot_api import bp as snapshot_bp
-        from gtnh_admin.service.control_service import DockerGTNHControl
-        from gtnh_admin.service.snapshot_service import GTNHSnapshotService
+        from api.control_api import bp as control_bp
+        from api.rcon_api import bp as rcon_bp
+        from api.snapshot_api import bp as snapshot_bp
 
-        control = config["gtnh"]["server"]
-        app.extensions["gtnh_control"] = DockerGTNHControl(
-            control,
-            runtime / "gtnh",
-            engine_timeout=control["driver"]["config"]["engine"]["timeout"],
-            control_timeout=control["timeout"],
-        )
-        app.extensions["gtnh_snapshot"] = GTNHSnapshotService(
-            app.extensions["gtnh_control"],
-            config["gtnh"]["snapshot"]["server_dir"],
-            runtime / "gtnh",
-            config["gtnh"]["snapshot"]["max_pre_restore"],
-        )
-        from gevent import monkey, spawn
+        if settings.get("worker_host"):
+            from api.gateway import forward
 
-        from gtnh_admin.service.lifecycle_events import LifecycleHandler
-        from gtnh_admin.service.snapshot_events import SnapshotHandler
-        from gtnh_admin.service.stdout import EventBus, StdoutListener
+            @app.before_request
+            def route_to_worker():
+                if request.blueprint in {
+                    control_bp.name,
+                    rcon_bp.name,
+                    snapshot_bp.name,
+                }:
+                    return forward(settings["worker_host"])
+        else:
+            from core.kernel import Kernel
 
-        controller = app.extensions["gtnh_control"]
-        bus = app.extensions["gtnh_events"] = EventBus()
-        listener = app.extensions["gtnh_stdout"] = StdoutListener(controller, bus)
-        LifecycleHandler(controller.workspace, bus)
-        snapshot = app.extensions["gtnh_snapshot"]
-        if snapshot.server:
-            snapshot.monitor = SnapshotHandler(
-                snapshot, config["gtnh"]["snapshot"]["max_concurrent"], listener
-            )
-            controller.snapshot_guard = snapshot.monitor.guard
-        if monkey.is_module_patched("socket"):
-            spawn(listener.watch)
+            kernel = Kernel(config["gtnh"], runtime / "gtnh")
+            app.extensions["core"] = kernel
+            from gevent import monkey
+
+            if monkey.is_module_patched("socket"):
+                kernel.start()
         api.register_blueprint(control_bp, url_prefix="/api/v1")
         api.register_blueprint(snapshot_bp, url_prefix="/api/v1")
         api.register_blueprint(rcon_bp, url_prefix="/api/v1/gtnh")
@@ -157,7 +144,7 @@ def serve_local_docs(app):
 
     from gevent.pywsgi import WSGIServer
 
-    server = WSGIServer(address, app, spawn=64, environ={"redstinger.docs": True})
+    server = WSGIServer(address, app, spawn=64, environ={"gtnh-admin.docs": True})
     server.start()
     try:
         yield server

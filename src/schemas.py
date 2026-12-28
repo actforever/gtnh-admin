@@ -59,6 +59,7 @@ class RconInfoResponseSchema(ApiResponseSchema):
 
 
 class SnapshotStartSchema(Schema):
+    id = fields.UUID()
     accepted = fields.Boolean(required=True, metadata={"description": "是否新提交快照"})
 
 
@@ -254,10 +255,11 @@ class SnapshotSchema(Schema):
     )
     size = fields.Integer(required=True, metadata={"description": "快照字节数"})
     created_at = fields.DateTime(
-        required=True, metadata={"description": "文件修改时间（UTC）"}
+        required=True, metadata={"description": "任务提交时间或文件修改时间（UTC）"}
     )
     status = fields.String(
-        required=True, metadata={"enum": ["pending", "ready", "invalid"]}
+        required=True,
+        metadata={"enum": ["creating", "pending", "ready", "invalid", "failed"]},
     )
     kind = fields.String(required=True, validate=validate.OneOf(["zip", "directory"]))
 

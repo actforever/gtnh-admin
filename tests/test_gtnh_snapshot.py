@@ -16,11 +16,12 @@ import gevent
 import pytest
 import yaml
 
+import model
+import schemas
 from app import create_app
-from gtnh_admin import model, schemas
-from gtnh_admin.service import control_service as control
-from gtnh_admin.service import snapshot_files as files
-from gtnh_admin.service import snapshot_service as service
+from service import control_service as control
+from service import snapshot_files as files
+from service import snapshot_service as service
 from utils import runtime
 from utils.config import ConfigError, load_config
 
@@ -61,7 +62,7 @@ def site(monkeypatch, tmp_path):
     )
     app = create_app()
     app.testing = True
-    snapshot = app.extensions["gtnh_snapshot"]
+    snapshot = app.extensions["core"].snapshot
     monkeypatch.setattr(
         snapshot.control, "maintenance_service_state", lambda: "stopped"
     )
@@ -177,7 +178,7 @@ def test_batch_delete_io_failure_stops_at_failed_item(site, monkeypatch):
 
 def test_list_and_delete_with_persistent_ids(site):
     assert (site.workspace / "data.db").is_file()
-    assert not (site.server / ".redstinger").exists()
+    assert not (site.server / ".gtnh-admin").exists()
     (site.folder / "ignored.txt").touch()
     (site.folder / "fake.zip").mkdir()
     other = site.folder / "2026-12-02-23-57-20.zip"
@@ -294,15 +295,19 @@ def test_invalid_tags_rejected_before_submit(site, tags):
 def test_old_metadata_tables_migrate(site):
     with model.database(site.workspace) as db:
         db.execute("ALTER TABLE snapshot DROP COLUMN tags")
-        db.execute("ALTER TABLE snapshot_pending_name DROP COLUMN tags")
-        db.execute("ALTER TABLE snapshot_pending_name DROP COLUMN description")
+        db.execute("DROP TABLE snapshot_task")
+        db.execute(
+            "CREATE TABLE snapshot_pending_name "
+            "(server_dir TEXT, filename TEXT, display_name TEXT, "
+            "PRIMARY KEY(server_dir, filename))"
+        )
         db.execute("INSERT INTO snapshot_pending_name VALUES ('dir','x.zip','old')")
     model.init_database(site.workspace)
     model.init_database(site.workspace)
     assert site.service.sync_archives()[0]["tags"] == []
     with model.database(site.workspace) as db:
         row = db.execute(
-            "SELECT display_name,description,tags FROM snapshot_pending_name"
+            "SELECT display_name,description,tags FROM snapshot_task"
         ).fetchone()
         assert tuple(row) == ("old", None, "[]")
 
@@ -418,7 +423,7 @@ def test_restore_then_directory_restore_preserves_both_worlds(site):
     assert submit(site, previous_restore_id=op).status_code == 422
     directories = site.workspace / "snapshot/directories"
     check_world(directories / op, b"old")
-    assert not (site.server / ".redstinger").exists()
+    assert not (site.server / ".gtnh-admin").exists()
     assert (
         create_app().test_client().get(BASE + "/status").json["data"]["operation_id"]
         == op
@@ -609,7 +614,7 @@ def test_legacy_history_and_smaller_limit_on_restart(site, monkeypatch):
         for column in ("created_at", "snapshot_key", "expired"):
             db.execute(f"ALTER TABLE snapshot_restore DROP COLUMN {column}")
     monkeypatch.setenv("GTNH_SNAPSHOT_MAX_PRE_RESTORE", "1")
-    restarted = create_app().extensions["gtnh_snapshot"]
+    restarted = create_app().extensions["core"].snapshot
     assert {
         i["id"]
         for i in restarted.list_snapshots()["snapshots"]
@@ -870,7 +875,7 @@ from gevent import monkey
 monkey.patch_all()
 import os, sys
 from pathlib import Path
-from gtnh_admin.service import snapshot_service as service
+from service import snapshot_service as service
 class Stopped:
     def maintenance_service_state(self):
         return "stopped"
@@ -1003,7 +1008,7 @@ def test_snapshot_cycle(site):
 
 
 def test_overlapping_snapshot_submissions(site, monkeypatch):
-    from gtnh_admin.service import rcon_service
+    from service import rcon_service
 
     other = create_app().test_client()
     entered, release = gevent.event.Event(), gevent.event.Event()
@@ -1031,8 +1036,8 @@ def test_overlapping_snapshot_submissions(site, monkeypatch):
     assert result.json["message"] == "开始创建快照"
 
 
-def test_named_creates_wait_for_created_and_ready_after_restart(site, monkeypatch):
-    from gtnh_admin.service import rcon_service
+def test_named_creates_reconcile_without_logs_after_restart(site, monkeypatch):
+    from service import rcon_service
 
     names = []
 
@@ -1052,18 +1057,19 @@ def test_named_creates_wait_for_created_and_ready_after_restart(site, monkeypatc
         assert result.status_code == 202 and result.json["data"]["accepted"]
     assert len(set(names)) == 4
     client = create_app().test_client()
-    service = client.application.extensions["gtnh_snapshot"]
+    service = client.application.extensions["core"].snapshot
 
     def listing():
         rows = client.get(BASE + "/list").json["data"]["snapshots"]
         return {row["filename"]: row for row in rows}
 
-    for name in names:
+    for name in names[1:]:
         archive(site.folder / name)
     archive(site.folder / "automatic.zip")
     items = listing()
     assert items["automatic.zip"]["display_name"] == "automatic"
-    assert set(names).isdisjoint(items)
+    assert items[names[0]]["status"] == "creating"
+    assert all(items[n]["status"] == "ready" for n in names[1:])
     first = site.folder / names[0]
     first.write_bytes(b"partial")
     prefix = "[02:45:52] [Thread-14/INFO] [Server Utilities]: "
@@ -1078,9 +1084,9 @@ def test_named_creates_wait_for_created_and_ready_after_restart(site, monkeypatc
     monkeypatch.setattr(service.control, "iter_stdout", lambda since: iter(lines))
     with service.monitor.synchronized() as progress:
         assert progress.files == [first.name]
-    assert listing()[first.name]["status"] == "pending"
+    assert listing()[first.name]["status"] == "creating"
     archive(first)
-    service.monitor._index_pending()
+    service.monitor.reconcile()
     items = listing()
     for i, (name, label) in enumerate(zip(names, labels, strict=True)):
         assert items[name]["source"] == "manual"
@@ -1089,13 +1095,13 @@ def test_named_creates_wait_for_created_and_ready_after_restart(site, monkeypatc
         assert items[name]["display_name"] == (label or name.removesuffix(".zip"))
     assert len({items[n]["id"] for n in names}) == 4
     with model.database(site.workspace) as db:
-        assert not db.execute("SELECT * FROM snapshot_pending_name").fetchall()
+        assert not db.execute("SELECT * FROM snapshot_task").fetchall()
     archive(first, world=b"replacement")
     assert listing()[first.name]["display_name"] == first.stem
 
 
 def test_pending_name_survives_only_uncertain_writes(site, monkeypatch):
-    from gtnh_admin.service import rcon_service
+    from service import rcon_service
 
     monkeypatch.setattr(site.service.control, "status", lambda: {"ready": True})
 
@@ -1111,18 +1117,22 @@ def test_pending_name_survives_only_uncertain_writes(site, monkeypatch):
         result = site.client.post(BASE + "/create", json={"display_name": reply})
         assert result.status_code == status
         with model.database(site.workspace) as db:
-            rows = db.execute("SELECT display_name FROM snapshot_pending_name")
+            rows = db.execute("SELECT display_name FROM snapshot_task")
             assert [r[0] for r in rows] == (["unknown"] if reply == "unknown" else [])
 
 
 def test_snapshot_stream(site, monkeypatch):
-    from gtnh_admin.service import rcon_service
-    from gtnh_admin.service.snapshot_events import SnapshotHandler
-    from gtnh_admin.service.stdout import EventBus, StdoutListener
+    from core.snapshot_events import SnapshotHandler
+    from core.stdout import StdoutListener
+    from service import rcon_service
 
     monitor = site.service.monitor
     other = SnapshotHandler(
-        site.service, 1, StdoutListener(site.service.control, EventBus())
+        site.service,
+        1,
+        StdoutListener(
+            site.service.control, site.client.application.extensions["core"].dispatch
+        ),
     )
     lines = []
     monkeypatch.setattr(site.service.control, "iter_stdout", lambda since: iter(lines))
@@ -1131,7 +1141,9 @@ def test_snapshot_stream(site, monkeypatch):
         rcon_service, "create_snapshot", lambda cfg, name: {"accepted": True}
     )
     url = "/api/v1/gtnh/snapshot/create"
-    assert site.client.post(url).status_code == 202
+    first = site.client.post(url)
+    assert first.status_code == 202
+    task_id = first.json["data"]["id"]
     busy = site.client.post(url)
     assert busy.status_code == 409
     assert busy.json["message"] == "当前正在创建其他快照"
@@ -1153,11 +1165,11 @@ def test_snapshot_stream(site, monkeypatch):
     )
     for worker in [other, monitor]:
         with worker.synchronized() as progress:
-            assert progress.running == progress.active == 1
+            assert progress.running == 1 and progress.active
     assert submit(site).status_code == 409
     with pytest.raises(control.ControlConflict):
         site.service.control._check_snapshot()
-    name = "2026-12-18-06-55-26.zip"
+    name = UUID(task_id).hex + ".zip"
     lines.append(("5", created.format(name)))
     with pytest.raises(control.ControlConflict):
         other.guard()
@@ -1253,10 +1265,10 @@ def test_snapshot_migration_preserves_directories_and_cursor(site):
         db.execute("ALTER TABLE snapshot_restore RENAME TO backup_history")
         db.execute("ALTER TABLE snapshot_stream RENAME TO backup_stream")
         db.execute(
-            "INSERT INTO backup_stream VALUES (?, '2026-12-18T07:30:00Z', 0, 1, '[]')",
+            "INSERT INTO backup_stream VALUES (?, '2026-12-18T07:30:00Z', 1, '[]')",
             (str(site.server),),
         )
-    restarted = create_app().extensions["gtnh_snapshot"]
+    restarted = create_app().extensions["core"].snapshot
     assert restarted.status(op)["snapshot_id"] == site.id
     assert op in directory_ids(site)
     with model.database(site.workspace) as db:
@@ -1283,7 +1295,10 @@ def test_legacy_snapshot_config(config_file, monkeypatch):
     monkeypatch.setenv("GTNH_BACKUP_MAX_CONCURRENT", "3")
     monkeypatch.setenv("GTNH_BACKUP_SERVER_DIR", str(config_file.parent))
     assert load_config()["gtnh"]["snapshot"] == dict(
-        server_dir=str(config_file.parent), max_pre_restore=7, max_concurrent=3
+        server_dir=str(config_file.parent),
+        max_pre_restore=7,
+        max_concurrent=3,
+        create_timeout=600,
     )
     monkeypatch.setenv("GTNH_SNAPSHOT_MAX_PRE_RESTORE", "9")
     assert load_config()["gtnh"]["snapshot"]["max_pre_restore"] == 9
@@ -1296,11 +1311,13 @@ def test_legacy_snapshot_config(config_file, monkeypatch):
 def test_follow_takeover_replay_and_delayed_archive(site, monkeypatch):
     from gevent.event import Event
 
-    from gtnh_admin.service.snapshot_events import SnapshotHandler
-    from gtnh_admin.service.stdout import EventBus, StdoutListener
+    from core.snapshot_events import SnapshotHandler
+    from core.stdout import StdoutListener
 
     first = site.service.monitor.listener
-    second = StdoutListener(site.service.control, EventBus())
+    second = StdoutListener(
+        site.service.control, site.client.application.extensions["core"].dispatch
+    )
     SnapshotHandler(site.service, 1, second)
     ready = Event()
     hold = Event()
@@ -1360,11 +1377,14 @@ def test_live_snapshot_retry_without_more_output(site):
     from gevent import Timeout, sleep
 
     monitor = site.service.monitor
-    bus = monitor.listener.bus
+    kernel = site.client.application.extensions["core"]
     filename = "2026-12-18-08-01-02.zip"
-    bus.publish("snapshot.started", "1#0000000001")
-    bus.publish("snapshot.created", "2#0000000001", filename, False)
+    monitor._event("1#0000000001")
+    monitor._event("2#0000000001", filename, False)
     archive(site.folder / filename)
+    from core.signal import Signal
+
+    kernel.dispatch(Signal("tick"))
     with Timeout(3):
         while True:
             with model.database(site.workspace) as db:
@@ -1381,3 +1401,92 @@ def test_live_snapshot_retry_without_more_output(site):
             ).fetchone()[0]
             == "ready"
         )
+
+
+def test_timeout_late_zip_and_duplicate_signals(site, monkeypatch):
+    from common import events
+    from core.signal import Signal
+    from service import rcon_service
+
+    kernel = site.client.application.extensions["core"]
+    monkeypatch.setattr(kernel.control, "status", lambda: {"ready": True})
+    monkeypatch.setattr(
+        rcon_service, "create_snapshot", lambda cfg, name: {"accepted": True}
+    )
+    kernel.dispatch(
+        Signal(
+            "stdout",
+            (
+                "1",
+                "[01:02:03] [T/INFO] [Server Utilities]: "
+                "Suspended world saving in 2 dimensions for backup",
+                False,
+            ),
+        )
+    )
+    result = site.client.post(BASE + "/create", json={"display_name": "late"})
+    uid = result.json["data"]["id"]
+    name = UUID(uid).hex + ".zip"
+
+    def task():
+        rows = site.client.get(BASE + "/list").json["data"]["snapshots"]
+        return next(row for row in rows if row["id"] == uid)
+
+    assert task()["status"] == "creating"
+    with model.database(site.workspace) as db:
+        db.execute("UPDATE snapshot_task SET submitted=unixepoch()-601")
+    kernel.dispatch(Signal("tick"))
+    assert task()["status"] == "failed"
+    assert site.client.post(BASE + "/create").status_code == 202
+    archive(site.folder / name)
+    assert task()["status"] == "ready"
+    assert task()["display_name"] == "late"
+    with model.database(site.workspace) as db:
+        assert [
+            e["type"] for e in events.read_after(db, 0) if e["resource_id"] == uid
+        ] == ["gtnh.snapshot.failed", "gtnh.snapshot.created"]
+
+
+def test_migrate_orphan_waiting_counter(site):
+    with model.database(site.workspace) as db:
+        db.execute("ALTER TABLE snapshot_stream ADD COLUMN waiting INTEGER DEFAULT 0")
+        db.execute(
+            "INSERT INTO snapshot_stream VALUES (?, '1', 0, '[]', 1)",
+            (str(site.server),),
+        )
+    model.init_database(site.workspace)
+    site.service.monitor.guard()
+
+
+def test_core_queue_rejects_overlap_and_releases_after_error(site, monkeypatch):
+    from core.kernel import Window
+    from core.signal import Signal
+
+    kernel = site.client.application.extensions["core"]
+    entered, resume = gevent.event.Event(), gevent.event.Event()
+
+    def create(metadata):
+        entered.set()
+        resume.wait(timeout=3)
+        raise control.ControlConflict("test failure")
+
+    monkeypatch.setattr(kernel, "_create", create)
+    kernel.loop = gevent.spawn(kernel._run)
+    first = gevent.spawn(site.client.post, BASE + "/create")
+    try:
+        assert entered.wait(timeout=2)
+        assert kernel.window is Window.SUBMITTING
+        assert submit(site, "create").status_code == 409
+        assert submit(site).status_code == 409
+        assert kernel.window is Window.SUBMITTING
+        assert kernel.dispatch(Signal("snapshot.list"))["count"] == 1
+        resume.set()
+        assert first.get(timeout=3).status_code == 409
+        assert kernel.window is Window.IDLE
+        assert finish(site)["state"] == "succeeded"
+        with gevent.Timeout(2):
+            while kernel.window is not Window.IDLE:
+                gevent.sleep(0.01)
+    finally:
+        resume.set()
+        kernel.loop.kill()

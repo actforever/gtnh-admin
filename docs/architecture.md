@@ -1,10 +1,10 @@
 # 架构
 
-src/app.py 提供 Flask 应用工厂。Python 3.13 / uv，Flask-Smorest 与 Marshmallow 生成 OpenAPI。每个模块使用 api.py、service.py、model.py、schemas.py；GTNH 使用标准库 sqlite3 管理快照和恢复任务。common 提供统一 HTTP 响应与缓存占位，utils 提供配置、运行目录、trace 与日志。
+src/app.py 提供 Flask 应用工厂。Python 3.13 / uv，Flask-Smorest 与 Marshmallow 生成 OpenAPI。每个模块使用 api.py、service.py、model.py、schemas.py；GTNH 使用标准库 sqlite3 管理快照和恢复任务。common 提供统一 HTTP 响应与业务事件存储，utils 提供配置、运行目录、trace 与日志。
 
 应用工厂先加载并校验配置、创建根 runtime，再检查 health_check.enabled 和 gtnh.enabled。GTNH 生命周期控制、快照和 RCON 接口统一跟随 gtnh.enabled。关闭部分不导入、初始化或注册相关路由/hooks/OpenAPI，也不校验其业务字段。GTNH 本地工作区为 runtime/gtnh，无更深的 gtnh_control 子目录。
 
-本地入口先 gevent monkey patch 再导入 Flask 与网络库，使用 gevent.pywsgi.WSGIServer。另有 deploy/run_werkzeug.py 开发入口，同样先 patch，再以 threaded=True 运行 Werkzeug，关闭自动重载与调试器。生产与镜像共用 deploy/run_gunicorn.sh 和 deploy/gunicorn.conf.py，使用 Gunicorn gevent worker（2 个 worker、每个 64 个连接、preload_app=False）。业务函数保留同步写法，网络等待让出 greenlet；不混用 asyncio。
+本地入口先 gevent monkey patch 再导入 Flask 与网络库，使用 gevent.pywsgi.WSGIServer。另有 deploy/run_werkzeug.py 开发入口，同样先 patch，再以 threaded=True 运行 Werkzeug，关闭自动重载与调试器。生产与镜像共用 deploy/run_gunicorn.sh 和 deploy/gunicorn.conf.py，使用 Gunicorn gevent worker（网关 2 个 worker、内嵌内核时 1 个，每个 64 个连接、preload_app=False）。业务函数保留同步写法，网络等待让出 greenlet；不混用 asyncio。
 
 ## HTTP 与追踪
 
@@ -16,7 +16,7 @@ X-Trace-ID 只出现在请求/响应头和请求日志中，合法上游值原�
 
 ## GTNH RCON
 
-gtnh_admin/api/rcon_api.py 调用 gtnh_admin/service/rcon_service.py，配置位于 gtnh.rcon。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/gtnh/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，白名单写操作通过 player_name 查询参数传名。POST /api/v1/gtnh/snapshot/create 始终发送 ServerUtilities 的 backup start <随机 ID>，识别手动提交和已有快照两种回复。RCON 用于手动创建快照和游戏指令，启用 gtnh.enabled 时密码必须配置。
+api/rcon_api.py 调用 service/rcon_service.py，配置位于 gtnh.rcon。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/gtnh/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，白名单写操作通过 player_name 查询参数传名。POST /api/v1/gtnh/snapshot/create 始终发送 ServerUtilities 的 backup start <随机 ID>，识别手动提交和已有快照两种回复。RCON 用于手动创建快照和游戏指令，启用 gtnh.enabled 时密码必须配置。
 
 info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 host/port）；elapsed_ms 是连接、认证及关闭总耗时，不是 ICMP ping 或游戏 tick 延迟。认证和网络失败沿用各自业务错误，不伪装成功。
 
@@ -28,7 +28,7 @@ gtnh.rcon.timeout 限制整次连接、认证、命令操作；socket 超时使�
 
 ## GTNH 生命周期
 
-gtnh_admin 将 api 与 service 拆为同名子包，包含生命周期控制（control_api.py/control_service.py）、资源文件快照恢复（snapshot_api.py/snapshot_service.py）和 RCON（rcon_api.py/rcon_service.py）；GTNHControl 提供 start、stop、restart、status、info、validate、cleanup。validate 是抽象方法，各驱动自行检查并按需准备资源，不启动服务。DockerGTNHControl 的 start/stop/restart 分别编排自己的预检查、后台任务和返回值，API 直接调用对应方法；连接、镜像校验、底层启停和错误处理共用。应用工厂构造控制器时显式传入 engine_timeout 和 control_timeout，查询使用前者，后台启停使用后者；_client 接收明确的 timeout，不再根据 write 选择。每个后台任务使用独立 SDK 会话和一次总超时，restart 的停止与启动在同一个任务内完成。Docker 启动配置通过受限字段白名单校验；cpus/restart 转为 SDK 参数，其他常用字段按配置传递。
+src 下平铺 api、core、service，包含生命周期控制（control_api.py/control_service.py）、资源文件快照恢复（snapshot_api.py/snapshot_service.py）和 RCON（rcon_api.py/rcon_service.py）；GTNHControl 提供 start、stop、restart、status、info、validate、cleanup。validate 是抽象方法，各驱动自行检查并按需准备资源，不启动服务。DockerGTNHControl 的 start/stop/restart 分别编排自己的预检查、后台任务和返回值，API 通过 Signal 交给 Kernel；连接、镜像校验、底层启停和错误处理共用。内核构造控制器时显式传入 engine_timeout 和 control_timeout，查询使用前者，后台启停使用后者；_client 接收明确的 timeout，不再根据 write 选择。每个后台任务使用独立 SDK 会话和一次总超时，restart 的停止与启动在同一个任务内完成。Docker 启动配置通过受限字段白名单校验；cpus/restart 转为 SDK 参数，其他常用字段按配置传递。
 
 DockerGTNHControl 在创建阶段覆盖镜像入口和命令，组装 Java 参数和可选的代理程序前缀（默认使用 proxychains4，也可指定文件名或容器内绝对路径），使用参数数组，不拼接 shell 脚本。Java 模块参数由整合包的 java9args.txt 提供。
 
@@ -50,7 +50,7 @@ GET status 仅读取状态，data 含 state/running/ready/checked_at（不暴露
 
 SQLite 的 `snapshot` 表存储 ZIP、目录快照索引与展示元数据，`snapshot_restore` 表保留恢复状态、目录校验及中断保护信息。启动时以 BEGIN IMMEDIATE 串行迁移旧表并补齐字段。即使未配置游戏目录，已有数据库仍需迁移，供启停控制检查存档状态。
 
-应用工厂把 GTNHControl 实例注入 GTNHSnapshotService。快照依赖 control 与 RCON，control 使用标准输出事件判断生命周期阶段。手动快照在 control 独占维护窗口内确认 ready 后发送 RCON 命令。所有手动创建请求先在同一事务中预留名额并将游戏目录、预期 ZIP 文件名、显示名称、描述和标签写入 snapshot_pending_name。仅将随机 UUID 的 32 位十六进制表示传给模组，未指定名称时用该 ID 作为默认显示名称。明确拒绝时撤销预留和名称，写入结果不明时保留。扫描先从 snapshot_stream.files 确认待命名文件已有 Created 日志，再在 ZIP 就绪的事务内按目录和完整文件名匹配并写入元数据、删除暂存记录，允许乱序完成和重启补登记，不按完成顺序推断。
+Kernel 持有服务驱动、快照服务和监听上下文。手动创建使用唯一 UUID，按游戏目录和完整文件名在 snapshot_task 持久化任务、提交时间和元数据。发送前预留，明确拒绝时撤销，结果未知时保留。只有 creating 占用手动配额。自动任务的开始和完成日志仍用于保护停服、删除与恢复，不占手动配额。
 
 文件服务独立扫描 backups/，无需连接游戏。列表、元数据更新与删除通过 snapshot-index.lock 串行更新索引，文件身份由设备、文件编号、时间和大小确定。文件变化或重新出现时发新 UUID。display_name、description 与 JSON 数组 tags 绑定快照 UUID；扫描使用保留元数据的 UPSERT，文件身份变化时清空旧展示元数据。每次 SQLite 事务使用独立连接，扫描和解压交给 gevent 线程池，事务不跨网络调用或解压。
 
@@ -64,15 +64,12 @@ utils/config.py 安全加载固定位置 config.yaml，环境变量优先，停�
 
 日志默认控制台，LOG_DIR 非空才写文件，使用 concurrent-log-handler 支持多进程轮转。Flask logger 共用业务日志器，请求 trace 不串用；不配置第三方/root logger，不记录凭据或原始敏感异常。详见 [日志说明](logging.md)。
 
-## 标准输出与事件
+## 内核与事件
 
-每个 worker 创建一个同步 EventBus 和一个 StdoutListener。gevent greenlet 通过 listener.lock 选主，持锁者调用 GTNHControl.iter_stdout(since, follow=True) 跟随 Docker stdout。长连接等待网络时让出执行权。没有独立监听进程或线程。没有容器、进程退出或连接中断时退避重连，备用 worker 在主监听器退出后接管。
+部署时 backend 通过固定路由向 worker:8000 发起一次 HTTP 请求。worker 使用相同 Schema 校验输入并构造 Signal。不存在接受任意信号名称或驱动参数的公共接口。未设置 app.worker_host 时，应用在本地组装同一内核。
 
-事件在进程内分发。跨进程共享的是 SQLite 状态。stdout_cursor 保存时间戳和同一时间戳内的行序号，正常跟随时有新输出才会约每 30 秒记录一次，流结束或有限补读完成时再记录。日志重放可能重复投递，订阅者按位置去重。普通输出不逐行写库。
+Kernel 将 API 操作、stdout、补读结束和定时检查送入 gevent 队列。内核循环只做准入和窗口切换。空闲时允许进入快照提交或恢复窗口。提交返回或异常即释放提交窗口，恢复窗口保持到后台任务退出。网络与文件操作由发起请求的 greenlet、后台任务和线程池执行。维护锁、文件身份校验和恢复日志继续保护跨进程冲突与崩溃恢复。
 
-- LifecycleHandler 识别服务端 INFO 日志，发布 service.starting、service.started 和 service.stopping。service_phase 保存最近阶段。读取时忽略 Docker StartedAt 之前的标志。Done 表示本次启动完成，Stopping server 后存档可能仍在写入，必须等进程退出才能执行离线切换。
-- 配置快照目录时，SnapshotHandler 识别 Server Utilities 的 Suspended world saving 和 Created，分别发布 snapshot.started 和 snapshot.created。events.lock 串行化占用与事件去重。每条完成日志只抵消一个开始事件。文件延迟落盘时单独重试索引，进入 ready 后释放占用。
+StdoutListener 跟随 GTNH 输出，stdout_cursor 记录时间戳及同时间戳内的行号。敏感操作在内核内直接补读。生命周期处理器按位置去重，在同一事务内更新 service_phase 和阶段事件。读取时忽略 Docker StartedAt 之前的标志。snapshot_stream 仅保留日志游标、已观测运行数和待索引文件。升级迁移历史命名记录，已无对应任务的旧 waiting 计数不再占用手动名额。
 
-手动创建快照先尝试独占 snapshot-submit.lock，再进入 maintenance.lock 独占窗口。前者被占用时直接返回快照冲突，后者被其他操作占用时保留维护提示。提交结束即释放两把锁，后续任务占用由 snapshot_stream 跟踪到文件 ready。
-
-状态查询只读引擎和共享阶段。涉及快照冲突的写操作在提交前等待监听器在独立 greenlet 内有限补读，replay.lock 跨 worker 串行化补读。长连接不会持有 events.lock 等待下一行。外部调度仍可能在检查后发起新任务。
+Created、定时检查和列表扫描都可触发 ZIP 校验。优先登记有效文件，超时失败的任务允许迟到的同名 UUID 文件完成。索引入库与完成事件共用事务。创建中任务每 5 秒检查，事件每小时清理一次，保留 7 天。SQLite 业务表是恢复依据，启动不重放事件。首次扫描可能产生已有 ZIP 的登记事件。

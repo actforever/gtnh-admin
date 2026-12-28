@@ -1,7 +1,7 @@
 [project]
-name = "redstinger"
+name = "gtnh-admin"
 version = "0.1.0"
-description = "Modular HTTP backend for on-demand services"
+description = "GTNH server administration and snapshot management"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

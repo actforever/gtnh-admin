@@ -18,9 +18,9 @@ import portalocker
 from gevent import Timeout
 from requests.exceptions import RequestException
 
-from gtnh_admin.model import active_operation, unsafe_restore
-from gtnh_admin.service.lifecycle_events import running_phase
-from gtnh_admin.service.maintenance import has_pending_start, maintenance_lock
+from core.lifecycle_events import running_phase
+from model import active_operation, unsafe_restore
+from service.maintenance import has_pending_start, maintenance_lock
 from utils.config import CONTAINER_NAME_PATTERN, port_bindings
 from utils.log import log
 
@@ -240,7 +240,7 @@ class DockerGTNHControl(GTNHControl):
             temporary = self.workspace / f"{uuid4().hex}.tmp"
             try:
                 with temporary.open("w", encoding="ascii") as file:
-                    file.write(f"redstinger-gtnh-{uuid4().hex}")
+                    file.write(f"gtnh-admin-{uuid4().hex}")
                     file.flush()
                     os.fsync(file.fileno())
                 os.replace(temporary, path)

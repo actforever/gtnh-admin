@@ -3,6 +3,7 @@
 !deploy/
 !deploy/gunicorn.conf.py
 !deploy/run_gunicorn.sh
+!deploy/run_worker.sh
 !pyproject.toml
 !uv.lock
 !README.md

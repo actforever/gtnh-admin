@@ -138,7 +138,7 @@ from utils import runtime
 runtime.RUNTIME_PATH = Path(config_path).parent / "runtime"
 from app import create_app, serve_local_docs
 
-from gtnh_admin.service.control_service import DockerGTNHControl
+from service.control_service import DockerGTNHControl
 import socket
 reader, writer = socket.socketpair()
 listening = Event()
@@ -173,10 +173,11 @@ if mode == "success":
     client = application.test_client()
     assert client.get("/docs", headers={"Host": "127.0.0.1:8001"}).status_code == 404
 if mode == "snapshot":
-    application.extensions["gtnh_snapshot"].monitor = SimpleNamespace(
+    application.extensions["core"].listener.sync = lambda: None
+    application.extensions["core"].snapshot.monitor = SimpleNamespace(
         submit=lambda send, metadata: send("a" * 32)
     )
-    application.extensions["gtnh_control"] = SimpleNamespace(
+    application.extensions["core"].control = SimpleNamespace(
         status=lambda: {"ready": True, "message": "服务运行且 RCON 可用"},
         maintenance_window=nullcontext,
     )

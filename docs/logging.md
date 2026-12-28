@@ -36,7 +36,7 @@ Flask 未处理异常会自动记录堆栈，并带上与 500 响应头相同的
 - ID 长度为 1 至 128，首字符是 ASCII 字母或数字，其余字符允许 ASCII 字母、数字、点、下划线和连字符。
 - 每个请求在自己的环境中缓存 ID，成功响应、错误响应和该请求产生的日志共用此值。
 - ID 只用于日志关联，不能据此认定调用方身份、权限或业务幂等。
-- 将来在 `clients/` 调用下游服务时，主动把当前 ID 放入请求头，下游遵循相同的接收与返回规则：
+- 网关调用内核时通过请求头传递当前 ID，内核沿用相同的接收与返回规则。
 
 ```python
 from utils.trace_context import get_trace_id
@@ -64,13 +64,13 @@ headers = {"X-Trace-ID": get_trace_id()}
 
 ## 容器文件日志
 
-默认无需修改镜像或增加挂载，使用 `docker logs` 查看。确需文件输出时，在 Linux/NAS 上预先创建对容器运行用户（默认 root）可写的目录，例如 `/srv/redstinger/logs`：
+默认无需修改镜像或增加挂载，使用 `docker logs` 查看。确需文件输出时，在 Linux/NAS 上预先创建对容器运行用户（默认 root）可写的目录，例如 `/srv/gtnh-admin/logs`：
 
 ```sh
-docker run -d --name redstinger --restart unless-stopped -p 8000:8000 \
-  -e LOG_DIR=/var/log/redstinger \
-  --mount type=bind,src=/srv/redstinger/logs,dst=/var/log/redstinger \
-  redstinger:local
+docker run -d --name gtnh-admin --restart unless-stopped -p 8000:8000 \
+  -e LOG_DIR=/var/log/gtnh-admin \
+  --mount type=bind,src=/srv/gtnh-admin/logs,dst=/var/log/gtnh-admin \
+  gtnh-admin:local
 ```
 
 此挂载示例未在本机执行。容器没有挂载的文件日志会随容器删除而丢失。业务代码不得将密码、令牌或完整敏感请求体写入日志；日志器不会自动脱敏调用方主动提供的内容。

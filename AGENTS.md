@@ -2,9 +2,9 @@
 
 ## 范围与技术栈
 
-- redstinger 是独立 HTTP 后端，采用 Python 3.13、uv、Flask、Flask-Smorest、Marshmallow，使用 Gunicorn/gevent 的 greenlet 协作处理阻塞网络 I/O，不引入 asyncio。
+- gtnh-admin 是独立 HTTP 后端，采用 Python 3.13、uv、Flask、Flask-Smorest、Marshmallow，使用 Gunicorn/gevent 的 greenlet 协作处理阻塞网络 I/O，不引入 asyncio。
 - 新功能按需增加到 `src/` 下的独立模块。MCP 和 AstrBot 协议适配属于其他项目。
-- 已实现健康检查、共享响应工具及 GTNH 模块内的 RCON 连接检测、在线玩家查询、白名单查询和增删；通用 `clients`、Redis 缓存仍为占位，GTNH 已支持 Docker 生命周期控制、快照管理和存档恢复。手动 /save 和性能监控尚未实现。
+- 已实现健康检查、共享响应工具及 GTNH 模块内的 RCON 连接检测、在线玩家查询、白名单查询和增删；GTNH 已支持 Docker 生命周期控制、快照管理和存档恢复。手动 /save 和性能监控尚未实现。
 - 不引入未使用的数据库、Redis 依赖或业务抽象。架构、命令、配置改变时同步更新 README、本文及相关文档。
 
 ## 模块与 MVC
@@ -12,7 +12,7 @@
 - 每个业务模块有独立目录，包含 `api.py`、`service.py`、`model.py`、`schemas.py`。规模增大时可将各层拆成同名包。
 - 每个业务模块使用 `<对应配置节>.enabled`，缺省为 `true`；当前为 `gtnh.enabled`、`health_check.enabled`。GTNH 内的 RCON 接口随 `gtnh.enabled` 注册，不设置独立 enabled。必须先判断开关，再导入和初始化模块、注册路由/hooks/OpenAPI，不在应用顶层预先导入停用模块。
 - 停用模块只保留 `{"enabled": false}` 配置，跳过业务字段与业务环境变量校验，包括无效值和未知业务字段；仍校验 YAML 语法、全局 app、根未知字段、模块映射结构及 enabled 本身。先覆盖环境变量再校验 enabled，合法环境值可替换文件中的错误开关值。
-- YAML 开关须为布尔值；对应环境变量只接受大小写不敏感的 `true`/`false`，拒绝空值、额外空白和 `1`/`0`。GTNH 与健康检查都关闭也能启动；`common`、`utils`、`clients` 不设开关，`app.docs.enabled` 保持独立。
+- YAML 开关须为布尔值；对应环境变量只接受大小写不敏感的 `true`/`false`，拒绝空值、额外空白和 `1`/`0`。GTNH 与健康检查都关闭也能启动；`common`、`utils` 不设开关，`app.docs.enabled` 保持独立。
 - `api` 是 Controller 层：使用 Flask-Smorest 的 Blueprint 声明端点，调用 Service，集中捕获该次调用实际可能抛出的业务异常，并按异常类型映射到统一响应和合适的 HTTP 状态码。不要吞掉未知异常或返回内部堆栈。
 - `service` 是 Service 层：实现业务逻辑，定义及抛出业务异常；不要依赖 Flask 请求、响应对象。
 - `model` 是 Model 层：声明数据库实体类。没有持久化需求时保持为空，不为分层而添加数据库依赖。
@@ -32,21 +32,25 @@ def submit_tool_result(arguments): ...
 - 返回 Flask Response 时，Flask-Smorest 不再执行 Schema 序列化；确保运行时输出与声明相符。
 - 业务日志统一使用 `from utils.log import log`，默认控制台输出，`LOG_DIR` 非空才启用文件；应用工厂初始化日志，Flask 异常日志共享 trace ID。不重复捕获并记录同一未处理异常，不记录密钥或敏感请求体。日志配置改变时同步更新 `docs/configuration.md`、`docs/logging.md` 和 `.env.example`。
 - 应用配置由 `utils/config.py` 按环境变量 > 根目录 `config.yaml` 合并后校验，变量名使用大写下划线（`APP_*`、`GTNH_*`、`GTNH_RCON_*`、`HEALTH_CHECK_*`）。文件路径不能依赖当前工作目录。真实 `config.yaml` 由 Git 忽略；仓库维护带注释的 `config.example.yaml`，Docker 只复制示例为容器默认配置。Flask、本地启动、Gunicorn 和健康探针共用配置。新增字段同步覆盖规则、校验、文档和测试，测试不得依赖开发机真实配置。
-- 缓存代码归 `common/cache.py`，未来使用 Redis；通用工具归 `utils`，第三方 API 封装归 `clients`。
+- 通用事件存储归 `common/events.py`，工具归 `utils`。
 - 脚本、部署资源、文档分别归根目录 `scripts/`、`deploy/`、`docs/`；Dockerfile 和 `compose.example.yml` 位于项目根目录。部署时将模板复制为 Git 忽略的 `compose.yml`，测试直接读取模板。Gunicorn 配置和两种启动脚本位于 `deploy/`。
+
+## 内核
+
+- src 下平铺 api、core、service，HTTP 契约保持 /api/v1/gtnh。Compose 的 backend 设置 APP_WORKER_HOST=worker，只转发已注册的 GTNH 路由并传递追踪头。只有 worker 挂载 runtime、游戏目录和 Docker 套接字并校验 RCON 密码。sh deploy/run_worker.sh 启动单实例 gevent 内核。开发时不设置 APP_WORKER_HOST 可内嵌内核。
 
 ## 开发与验证
 
 - 使用 Windows 本地 uv，不使用 WSL。
 - 安装：`uv sync --locked --group dev`。
 - 本地启动：`uv run python src/app.py`，在导入 Flask 与网络依赖前执行 gevent monkey patch，然后运行 `gevent.pywsgi.WSGIServer`。另提供 `uv run python deploy/run_werkzeug.py` 用于 Werkzeug 开发服务，同样先 patch 再导入，关闭调试器与自动重载。
-- macOS/Linux 先 `uv sync --locked`，再 `sh deploy/run_gunicorn.sh`；镜像复用该入口及 `deploy/gunicorn.conf.py`，`worker_class="gevent"`、`workers=2`、`worker_connections=64`、`preload_app=False`；由 worker 在加载应用前 patch，不使用 `--preload` 或覆盖为 sync worker。
+- macOS/Linux 先 `uv sync --locked`，再 `sh deploy/run_gunicorn.sh`；镜像复用该入口及 `deploy/gunicorn.conf.py`，`worker_class="gevent"`、网关 `workers=2`、内嵌内核 `workers=1`、`worker_connections=64`、`preload_app=False`；由 worker 在加载应用前 patch，不使用 `--preload` 或覆盖为 sync worker。
 - 验证：`uv run pytest`、`uv run ruff check .`、`uv run ruff format --check .`。
 - 针对行为变化添加必要验证；破坏性操作必须有失败和集成测试。
 - gevent 并发测试在 Windows 本地隔离子进程中执行，使用回环假 RCON 与真实 gevent HTTP 请求，避免 monkey patch 污染 pytest 主进程；Linux Gunicorn、Docker 和真实 GTNH 仍由用户验收。
 - 容器使用 Docker Hub 官方 Python 基础镜像，通过 pip 安装固定版本 uv，不引用 GHCR 镜像。
 - Linux/NAS 代理通过预定义 build args 传入，不写入 Dockerfile 的 ENV。
-- 根目录 `compose.yml` 默认发布到 `0.0.0.0:8000`，挂载 `./runtime` 到 `/app/runtime`、游戏根目录到 `/gtnh` 及宿主机 Docker 套接字。配置文件挂载与 `group_add` 默认注释。`GTNH_SNAPSHOT_SERVER_DIR=/gtnh`，两容器须共用同一游戏目录。恢复前须按部署文档将游戏目录与工作区放在同一挂载内。HTTP 无鉴权，部署时须限制访问，不使用本地 Engine 时移除套接字挂载。
+- 根目录 `compose.yml` 默认发布到 `0.0.0.0:8000`，挂载 `./runtime` 到 `/app/runtime`、游戏根目录到 `/gtnh` 及宿主机 Docker 套接字。配置文件挂载与 `group_add` 默认注释。`GTNH_SNAPSHOT_SERVER_DIR=/gtnh`，worker 与游戏容器须共用同一游戏目录。恢复前须按部署文档将游戏目录与工作区放在同一挂载内。HTTP 无鉴权，部署时须限制访问，不使用本地 Engine 时移除套接字挂载。
 - 本地不调用 Docker（包括 config）。镜像构建和 Linux/NAS/GTNH 验收由用户在部署环境完成；准确记录未验证内容。
 - `health_check.enabled=false` 时健康接口为 404，Docker 部署必须禁用镜像探针（`--no-healthcheck`）；独立探针检测到模块关闭后明确失败且不发送 HTTP，不伪装健康。
 - 不提交虚拟环境、密钥、环境文件、缓存、日志或 IDE 状态。按当前用户要求，HTTP 接口暂不鉴权，未来统一实现；不设置独立 GTNH API token，不提供通用 shell、任意 RCON 命令或任意路径接口。
@@ -73,7 +77,7 @@ Co-authored-by: Codex <codex@openai.com>
 
 ## GTNH RCON
 
-- RCON 属于 gtnh_admin，Controller 为 `api/rcon_api.py`，Service 为 `service/rcon_service.py`，Schema 位于 `schemas.py`；连接配置位于 `gtnh.rcon.*`，变量为 `GTNH_RCON_*`，接口随 `gtnh.enabled` 注册。
+- RCON 属于 GTNH，Controller 为 `api/rcon_api.py`，Service 为 `service/rcon_service.py`，Schema 位于 `schemas.py`；连接配置位于 `gtnh.rcon.*`，变量为 `GTNH_RCON_*`，接口随 `gtnh.enabled` 注册。
 - GET /api/v1/gtnh/rcon/info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 host/port）；耗时不是游戏性能或 ping。GET list 查询在线玩家，GET whitelist 与 whitelist/list 查询同一名单。
 - POST whitelist/add、whitelist/remove 使用 player_name 查询参数；GET/HEAD 必须返回 405 且不执行写命令。所有 RCON 响应 no-store。名字为 1–16 位英文字母、数字或下划线，HTTP 与 Service 双重校验，拒绝未知写查询参数。
 - 每请求独立 mctools 连接，由 gevent patch 后的 socket 让出等待；只执行固定命令，不接受目标、密码或任意命令参数，不自动重试。gtnh.rcon.timeout 限制整次连接、认证和命令操作，部分数据不重置计时。
@@ -88,9 +92,9 @@ Co-authored-by: Codex <codex@openai.com>
 - 恢复期间拒绝快照元数据修改和白名单增删。白名单写入从预查到结束持有共享维护锁。
 - 仅 POST /api/v1/gtnh/snapshot/delete 接受多个 snapshot_id 查询参数。拒绝重复 UUID，在共享维护锁和索引锁内预检所有目标，逐项复核并删除。执行失败时停止并提示已完成数量，不自动重试。
 
-- POST /api/v1/gtnh/snapshot/create 随 gtnh.enabled 注册，可选 JSON display_name（去除首尾空白后 1–80 字符）、description（最多 500 字符）和 tags（字符串列表）。先非阻塞获取 snapshot-submit.lock，再在 control 独占维护窗口内确认 status.ready 后执行 ServerUtilities 的 backup start <id>。所有请求都使用后端随机生成的 32 位十六进制 UUID，禁止拼接用户输入。snapshot_pending_name 按 server_dir 和完整文件名暂存名称、描述和标签，收到对应 Created 日志后才登记，ZIP ready 时在索引事务内消费，明确拒绝时撤销，结果未知时保留。默认展示名仅对 ZIP 去除末尾 .zip。提交重叠与超限返回相同的快照冲突提示，其他维护冲突保留原提示。202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
+- POST /api/v1/gtnh/snapshot/create 随 gtnh.enabled 注册，可选 JSON display_name（去除首尾空白后 1–80 字符）、description（最多 500 字符）和 tags（字符串列表）。先非阻塞获取 snapshot-submit.lock，再在 control 独占维护窗口内确认 status.ready 后执行 ServerUtilities 的 backup start <id>。所有请求都使用后端随机生成的 32 位十六进制 UUID，禁止拼接用户输入。snapshot_task 按 server_dir 和完整文件名保存 UUID、提交时间、状态、名称、描述和标签，允许文件校验补登记，ZIP ready 时在索引事务内消费，明确拒绝时撤销，结果未知时保留。默认展示名仅对 ZIP 去除末尾 .zip。提交重叠与超限返回相同的快照冲突提示，其他维护冲突保留原提示。202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
 - /api/v1/gtnh/snapshot 下统一提供 GET list、status 和 POST create、metadata、delete、restore。写操作使用 snapshot_id，恢复仅通过 POST restore?snapshot_id=UUID。每次成功切换将原进度保存为以 operation_id 标识的目录快照。status 只返回单次恢复状态，不提供历史列表和操作回滚。gtnh.snapshot.server_dir 须为绝对路径。
-- GTNHControl.iter_stdout(since, follow=True) 持续读取标准输出。stdout.py 的 StdoutListener 通过 listener.lock 选主，在 gevent greenlet 内监听。EventBus 同步发布到 LifecycleHandler 和 SnapshotHandler。stdout_cursor 记录续读位置，snapshot_stream 按 server_dir 存储快照事件去重位置和占用。手动提交前预留名额，定时任务也计入 gtnh.snapshot.max_concurrent（默认 1），Created 对应文件 ready 后释放。冲突操作须先补读并检查。
+- GTNHControl.iter_stdout(since, follow=True) 持续读取标准输出。stdout.py 的 StdoutListener 通过 listener.lock 选主，在 gevent greenlet 内监听。统一使用 core.Signal，Kernel 协调提交与恢复，SQLite 保存状态和 7 天业务事件，不做事件溯源。stdout_cursor 记录续读位置，snapshot_stream 按 server_dir 存储快照事件去重位置和占用。手动提交前预留名额，仅手动 creating 任务计入 gtnh.snapshot.max_concurrent（默认 1），文件 ready 或 create_timeout（默认 600 秒）失败后释放。冲突操作须先补读并检查。
 - SQLite 位于 runtime/gtnh/data.db。snapshot 表保存 ZIP 和目录索引，snapshot_restore 保留恢复状态和目录校验信息，snapshot_stream 保存日志游标及占用。升级时事务迁移旧表，冲突时拒绝覆盖。模组 ZIP 存在 backups/，文件名只读。display_name、description 和 tags 绑定 snapshot_id。metadata 只修改传入字段，tags 整组替换、按顺序去重。source 只读，目录为 checkpoint，时间戳 ZIP 为 auto，其他 ZIP 为 manual，文件身份变化后不得继承旧元数据。写操作只认 UUID，拒绝链接、穿越、写入中或无效的 ZIP。扫描和解压交给 gevent 线程池。
 - restore 记录 restart_after，持有独占 maintenance.lock 到任务结束。服务 started 时先校验和解压，再直接停止到 stopped、切换，最后启动并等待 started；服务 stopped 时结束后保持停止。外部生命周期接口无法插入该窗口，server status 返回 restoring。
 - 禁止原地覆盖、跨挂载复制删除。只切换 World/ 与 visualprospecting/。runtime/gtnh/snapshot/{staging,directories}/<任务 UUID> 保留解压数据与目录快照，须与存档共用可重命名的挂载。恢复目录快照须传 snapshot_id，复制该操作前存档至 staging，每次成功恢复均产生独立目录快照。按 gtnh.snapshot.max_pre_restore（默认 5）清理超额快照。
@@ -100,11 +104,11 @@ Co-authored-by: Codex <codex@openai.com>
 ## 文档与 GTNH 生命周期
 
 - app.docs.enabled / APP_DOCS_ENABLED 同时控制 /docs 和 /api/v1/openapi.json。app.docs.host/port 分别继承主地址。独立监听时仅提供只读文档，禁用 Try it out，主地址不提供文档，禁止通过 Host 头分流。业务 Blueprint 统一 /api/v1，健康检查 /api/v1/health。
-- gtnh_admin 使用 `api/`、`service/` 子包，当前包含生命周期控制（`control_api.py`、`control_service.py`）、资源文件快照恢复（`snapshot_api.py`、`snapshot_service.py`）与 RCON（`rcon_api.py`、`rcon_service.py`）。初始化和全部 GTNH 接口跟随 gtnh.enabled；启动只初始化本地工作区，不连接 Engine。
+- GTNH 使用 `api/`、`service/` 子包，当前包含生命周期控制（`control_api.py`、`control_service.py`）、资源文件快照恢复（`snapshot_api.py`、`snapshot_service.py`）与 RCON（`rcon_api.py`、`rcon_service.py`）。初始化和全部 GTNH 接口跟随 gtnh.enabled；启动只初始化本地工作区，不连接 Engine。
 - runtime/ 启动时创建并被 Git 忽略；GTNH 使用 runtime/gtnh/。镜像默认以 root（UID 0）运行，/app/runtime 须对运行用户可写，所有 worker 共享目录与配置。
 - 生命周期配置为 gtnh.server.*，环境变量为 GTNH_SERVER_*。路径 /api/v1/gtnh/server/*：GET status/info/logs，POST start/stop/restart/validate/cleanup。仅 logs 接受 lines 和 skip，按末尾分页读取标准输出与错误，不创建容器或推进监听游标，不提供任意目标接口。
 - driver 为对象，type=docker，config.engine/container 声明引擎与受限 Compose 风格参数。只使用 Engine 已有镜像，不拉取；未知配置项拒绝。
-- container_name 可省略、null 或空字符串。有效配置值优先；未配置时读取 runtime/gtnh/container_name，不存在才生成 redstinger-gtnh-<UUID>，在独立 container_name.lock 内原子持久化；已有名称直接读取，名称锁不用于启停。配置值不覆盖已有备用名称文件；生成文件损坏时拒绝重新生成，显式配置可覆盖。
+- container_name 可省略、null 或空字符串。有效配置值优先；未配置时读取 runtime/gtnh/container_name，不存在才生成 gtnh-admin-<UUID>，在独立 container_name.lock 内原子持久化；已有名称直接读取，名称锁不用于启停。配置值不覆盖已有备用名称文件；生成文件损坏时拒绝重新生成，显式配置可覆盖。
 - 容器仅通过准确名称选择，后续写操作固定 ID；允许管理已有同名容器，不校验 owner 标签，不创建或读取 operation.lock/owner/owner.lock/operation.json，不继承历史 unconfirmed_stop。不支持配置 labels、pids_limit、tty、stdin_open、read_only 或 init。
 - 常用容器参数同时覆盖 YAML/环境变量校验和 SDK 映射；cpus 转 nano_cpus，restart 转 restart_policy，可选 null 不传给 Engine。配置加载器不得导入 Docker，保持停用模块依赖隔离。
 - DockerGTNHControl 固定生成容器入口和命令，以 Java 启动 GTNH，使用整合包 @java9args.txt，container.jvm.xms/xmx 默认 12G。不接受 entrypoint 或 command 配置。container.proxychains 为 bool | str，默认 false，true 使用 proxychains4，字符串指定单个可执行文件名或容器内绝对路径。启用时在 java 前添加代理程序和 -f /etc/proxychains.conf，镜像和代理配置由部署方提供。

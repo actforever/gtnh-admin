@@ -9,7 +9,7 @@ import pytest
 import app as app_module
 from utils import config
 
-DEFAULT_APP = {"name": "redstinger", "host": "127.0.0.1", "port": 8000}
+DEFAULT_APP = {"name": "gtnh-admin", "host": "127.0.0.1", "port": 8000}
 EXPECTED_APP = {**DEFAULT_APP, "docs": {"enabled": True}}
 DEFAULT_RCON = {
     "host": "127.0.0.1",
@@ -146,7 +146,7 @@ def test_local_entry_patches_before_imports_and_serves_configured_address(
         if name in {
             "flask",
             "flask_smorest",
-            "gtnh_admin.api.rcon_api",
+            "api.rcon_api",
             "gevent.pywsgi",
         }:
             assert events == ["patch"]

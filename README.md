@@ -1,6 +1,6 @@
-# redstinger
+# gtnh-admin
 
-redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按需增加的业务功能。项目不限定单一用途；每当需要新能力时，在 `src/` 中新增独立功能模块，并通过 HTTP 接口对外提供服务。
+gtnh-admin 通过 HTTP 管理 GTNH 服务器、RCON、快照和存档恢复。Compose 部署将 HTTP 网关与游戏管理内核分开，现有客户端仍使用 `/api/v1/gtnh/*`。
 
 项目采用 Python 3.13、uv、Flask、Flask-Smorest 和 Marshmallow，通过 gevent 的 greenlet 协作处理 RCON 网络等待。MCP 协议适配和 AstrBot 插件属于独立客户端项目，不放入本后端。
 
@@ -8,11 +8,10 @@ redstinger 是一个基于 Flask 的独立 HTTP 后端项目，用于承载按�
 
 | 模块 | 用途 | 当前能力 | 开关 |
 | --- | --- | --- | --- |
-| `gtnh_admin` | 管理 GTNH 服务端 | Docker 生命周期控制、快照恢复、RCON 连接检测、玩家与白名单管理 | `gtnh.enabled`，默认开启 |
+| `core` | 管理 GTNH 服务端 | Docker 生命周期控制、快照恢复、RCON 连接检测、玩家与白名单管理 | `gtnh.enabled`，默认开启 |
 | `health_check` | HTTP 健康检查 | `GET /api/v1/health` | `health_check.enabled`，默认开启 |
 | `utils` | 全项目共用工具 | 配置、请求 trace ID 与日志器 | 基础设施，无开关 |
-| `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和缓存模块占位 | 基础设施，无开关 |
-| `clients` | 第三方 API 客户端封装 | 预留模块 | 基础设施，无开关 |
+| `common` | 全项目共用类及基础能力 | 统一 HTTP 响应和事件记录 | 基础设施，无开关 |
 
 健康检查只说明 HTTP 服务能够响应，不检测 GTNH、数据库或 Redis。RCON 是 GTNH 模块内按请求连接游戏服的接口，可用于连接检测、玩家查询、白名单管理及触发 ServerUtilities 快照；GTNH 模块还负责服务启停、查询和删除快照、恢复存档。
 
@@ -23,7 +22,7 @@ control 根据进程实况和标准输出判断服务阶段，snapshot 使用 co
 ## 目录结构
 
 ```text
-redstinger/
+gtnh-admin/
 ├── README.md
 ├── AGENTS.md
 ├── pyproject.toml
@@ -38,38 +37,27 @@ redstinger/
 │   │   ├── schemas.py            # Marshmallow 请求/响应模型
 │   │   ├── service.py            # Service：业务逻辑与业务异常
 │   │   └── model.py              # Model：数据库实体；当前无实体
-│   ├── gtnh_admin/
-│   │   ├── api/
-│   │   │   ├── control_api.py    # 生命周期动作接口
-│   │   │   ├── snapshot_api.py     # 快照管理接口
-│   │   │   └── rcon_api.py       # GTNH RCON 接口
-│   │   ├── service/
-│   │   │   ├── control_service.py # GTNHControl 与 Docker 驱动
-│   │   │   ├── snapshot_service.py  # 快照索引、恢复存档
-│   │   │   ├── snapshot_files.py    # ZIP 检查和解压
-│   │   │   ├── snapshot_points.py   # 目录快照校验与复制
-│   │   │   ├── stdout.py            # 标准输出监听与事件总线
-│   │   │   ├── lifecycle_events.py  # 启动和停服事件
-│   │   │   ├── snapshot_events.py   # 快照事件和占用管理
-│   │   │   ├── rcon_service.py    # 固定 RCON 命令与结果解析
-│   │   │   └── maintenance.py     # 跨进程维护锁
-│   │   ├── schemas.py             # 控制、快照与 RCON Schema
-│   │   └── model.py
+│   ├── api/                     # HTTP 参数、响应和网关
+│   ├── core/                    # Kernel、Signal、日志监听和状态转换
+│   ├── service/                 # Docker、RCON、文件校验及恢复
+│   ├── model.py                 # SQLite 事务与迁移
+│   ├── schemas.py               # HTTP 契约
+│   ├── worker.py                # 独立内核入口
 │   ├── common/
 │   │   ├── http/
 │   │   │   ├── schemas.py        # ApiResponseSchema
 │   │   │   └── api_response.py   # ok / fail / error / page 等
-│   │   └── cache.py              # 缓存模块，未来接入 Redis
-│   ├── utils/
+│   │   └── events.py             # 业务事件记录
+│   └── utils/
 │   │   ├── config.py             # 加载根目录 config.yaml
 │   │   ├── runtime.py            # 共用运行目录
 │   │   ├── trace_context.py
 │   │   ├── log.py                # 日志实例与初始化
 │   │   └── logger.py             # 带 trace ID 的日志格式
-│   └── clients/
 ├── scripts/                     # Python / JS / sh / PowerShell 脚本
 ├── deploy/                      # 部署配置与启动入口
 │   ├── gunicorn.conf.py          # Gunicorn/gevent 配置
+│   ├── run_worker.sh             # gevent 内核入口
 │   ├── run_gunicorn.sh           # Gunicorn 启动脚本
 │   └── run_werkzeug.py           # Werkzeug 开发服务入口
 ├── Dockerfile                   # 后端镜像
@@ -152,7 +140,7 @@ sh deploy/run_gunicorn.sh
 
 脚本会定位项目根目录、设置 `PYTHONPATH`，使用 `deploy/gunicorn.conf.py` 并通过 `uv run --locked --no-sync gunicorn` 启动；因此先执行 `uv sync --locked` 安装依赖。`app:create_app()` 表示导入 `src/app.py` 并调用应用工厂；gevent worker 在加载应用前完成 monkey patch。
 
-配置文件指定 2 个 gevent worker、每个最多 64 个连接，并关闭预加载。不要添加 `--preload` 或覆盖为 sync worker。监听地址和端口仍按环境变量 > `config.yaml` 读取，默认 `127.0.0.1:8000`；需要监听所有 IPv4 接口时，可在上述启动命令前设置：
+配置文件指定 网关 2 个 gevent worker，内嵌内核时 1 个、每个最多 64 个连接，并关闭预加载。不要添加 `--preload` 或覆盖为 sync worker。监听地址和端口仍按环境变量 > `config.yaml` 读取，默认 `127.0.0.1:8000`；需要监听所有 IPv4 接口时，可在上述启动命令前设置：
 
 ```sh
 export APP_HOST=0.0.0.0
@@ -168,16 +156,19 @@ export APP_PORT=8000
 - `common/http/api_response.py` 提供 `ok`、`fail`、`error`、`unauthenticated`、`page`，集中定义通用业务码常量：`CODE_SUCCESS = 0`、`CODE_BAD_REQUEST = 400`、`CODE_UNAUTHENTICATED = 401`。HTTP 状态码使用标准库 `HTTPStatus`，与业务码分别传递；成功仍返回 HTTP 200、业务码 0，自定义业务码也可传入。
 - 追踪标识仅通过 `X-Trace-ID` 请求头和响应头传递，不放入响应正文。有效入站 ID 原样复用，缺失或无效时生成 UUID；日志使用同一 ID。未来调用下游服务时显式传入此请求头，详见 [日志与追踪约定](docs/logging.md)。
 - 每个业务模块按 `api → service → model` 分层。Controller 负责参数、业务异常到 HTTP 响应的映射；Service 负责业务逻辑并定义和抛出业务异常；Model 负责数据库实体。
-- `common/cache.py` 目前仅保留模块位置，未来使用 Redis；初始化阶段无 Redis 依赖或伪缓存实现。
 - 当前所有 HTTP 接口均公开，后续统一引入接口鉴权；RCON 密码仅用于后端连接服务端。新增破坏性操作时补齐确认、失败恢复与集成验证。
 
 ## 容器部署
+
+`backend` 在 8000 端口提供 API、文档和本地健康检查。它通过 `APP_WORKER_HOST=worker` 转交固定的 GTNH 路由并传递 X-Trace-ID。只有 `worker` 持有 Docker 套接字、RCON 密码、游戏目录和 SQLite 工作区。网关转发失败不会重试，写请求需先核对实际状态。
+
+运行单个内核实例。单进程开发可直接运行 `uv run python src/app.py`，不设置 APP_WORKER_HOST。请勿将已部署的旧项目和新项目同时连接到同一存档。升级前停止旧服务并备份整个 runtime，沿用游戏目录和既有容器名称。
 
 首次部署时在项目根目录执行 `cp compose.example.yml compose.yml`，再编辑 `compose.yml`。Git 忽略本地配置。旧版升级前请先备份已有的 `compose.yml`。
 
 > **部署前请限制访问。** Compose 默认发布 `0.0.0.0:8000` 并挂载宿主机 Docker 套接字，HTTP 接口尚未鉴权。仅本机使用时将端口映射改为 `127.0.0.1:8000:8000`。仅测试 HTTP 时请移除套接字挂载，关闭 GTNH 不会取消挂载。
 
-将 Compose 中两处生效的 `/path/to/gtnh` 替换为同一个宿主机游戏根目录。后端通过 `/gtnh` 访问快照。**需要恢复存档时**，先按[快照部署说明](docs/deployment.md#快照部署与故障处理)改用同一挂载。
+将 Compose 中两处生效的 `/path/to/gtnh` 替换为同一个宿主机游戏根目录。worker 通过 `/gtnh` 访问快照。**需要恢复存档时**，先按[快照部署说明](docs/deployment.md#快照部署与故障处理)改用同一挂载。
 
 在 Linux/NAS 项目根目录的 `.env` 或宿主机环境中设置 `GTNH_RCON_PASSWORD`。仅试运行 HTTP 服务时参见[部署说明](docs/deployment.md#compose-部署)。
 
@@ -192,7 +183,7 @@ curl -fsS http://127.0.0.1:8000/api/v1/health
 
 需要代理构建时，使用 `docker compose build --build-arg HTTP_PROXY --build-arg HTTPS_PROXY` 传入当前环境中的代理，再执行 `docker compose up -d --no-build`。
 
-镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn/gevent，默认以 root（UID 0）运行，默认监听容器的 `0.0.0.0:8000`。生产配置为 2 个 gevent worker、每个 worker 连接上限 64，关闭应用预加载；保留镜像的 Gunicorn 启动方式。通过 `APP_NAME`、`APP_HOST`、`APP_PORT` 覆盖应用配置，Gunicorn 和健康探针读取同一配置；更改端口时同步调整 `-p` 映射。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。关闭健康检查模块时，Docker 启动必须加 `--no-healthcheck`；独立探针会明确报错，不会把停用状态当作健康。
+镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn/gevent，默认以 root（UID 0）运行，默认监听容器的 `0.0.0.0:8000`。生产配置为 网关 2 个 gevent worker，内嵌内核时 1 个、每个 worker 连接上限 64，关闭应用预加载；保留镜像的 Gunicorn 启动方式。通过 `APP_NAME`、`APP_HOST`、`APP_PORT` 覆盖应用配置，Gunicorn 和健康探针读取同一配置；更改端口时同步调整 `-p` 映射。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。关闭健康检查模块时，Docker 启动必须加 `--no-healthcheck`；独立探针会明确报错，不会把停用状态当作健康。
 
 
 ## 日志
@@ -205,7 +196,7 @@ curl -fsS http://127.0.0.1:8000/api/v1/health
 
 gtnh.enabled 控制模块初始化和全部控制接口；gtnh.server.driver 声明 Docker Engine 与容器启动配置。只使用 Engine 已有镜像，参数采用受限 Compose 风格，参见 [配置说明](docs/configuration.md#生命周期驱动)。
 
-容器名使用 gtnh.server.driver.config.container.container_name（环境变量优先）。省略、null 或空字符串时读取 runtime/gtnh/container_name；首次生成 redstinger-gtnh-<UUID> 并持久化，重启后复用。以后配置名称时优先使用配置，已有备用名称文件保留。同名容器即为控制目标，无需 owner 标签。
+容器名使用 gtnh.server.driver.config.container.container_name（环境变量优先）。省略、null 或空字符串时读取 runtime/gtnh/container_name；首次生成 gtnh-admin-<UUID> 并持久化，重启后复用。以后配置名称时优先使用配置，已有备用名称文件保留。同名容器即为控制目标，无需 owner 标签。
 
 | 方法与路径 | 行为 |
 | --- | --- |
@@ -248,13 +239,13 @@ status 的 data 包含 state、running、ready、checked_at。state 使用 start
 
 GTNH 启用后，gevent 后台监听器持续跟随带时间戳的标准输出，无需配置快照目录。请保留 Server thread 和 Server Shutdown Thread 的 INFO 日志。当前进程输出 Done (...)! For help 后进入 started，输出 Stopping server 后进入 stopping，进程退出后才进入 stopped。此期间重复启停不会再提交任务。详情见[监听架构](docs/architecture.md#标准输出与事件)。
 
-runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，多个 worker 共用。启动、停止和重启共享 maintenance.lock，恢复独占。旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
+runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，由内核维护。启动、停止和重启共享 maintenance.lock，恢复独占。旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
 
 stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出则由 Engine 终止进程，stop 成功后保留容器、挂载目录和卷。后端任务超时不会取消 Engine 已收到的请求，也不自动重试。世界与配置仍须通过 volumes 持久化，镜像入口应能处理停止信号并及时保存，详见 [部署说明](docs/deployment.md)。
 
 ## GTNH RCON
 
-RCON 代码位于 `gtnh_admin`，配置位于 `gtnh.rcon.host/port/password/timeout`，对应 `GTNH_RCON_HOST/PORT/PASSWORD/TIMEOUT`。接口随 `gtnh.enabled` 注册，每次调用独立建立并关闭连接。手动创建快照仍需要 RCON，密码必填且不能为空白。
+RCON 代码位于 `service/rcon_service.py`，配置位于 `gtnh.rcon.host/port/password/timeout`，对应 `GTNH_RCON_HOST/PORT/PASSWORD/TIMEOUT`。接口随 `gtnh.enabled` 注册，每次调用独立建立并关闭连接。手动创建快照仍需要 RCON，密码必填且不能为空白。
 
 | 方法与路径 | 用途 |
 | --- | --- |
@@ -293,18 +284,18 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 
 ## GTNH 快照与恢复
 
-配置 `gtnh.snapshot.server_dir` 或 `GTNH_SNAPSHOT_SERVER_DIR`，指向后端可见的游戏根目录。快照接口仅向可信管理员开放。
+配置 `gtnh.snapshot.server_dir` 或 `GTNH_SNAPSHOT_SERVER_DIR`，指向后端可见的游戏根目录。部署方须将快照接口限制在可信管理网络内。
 
 | 接口 | 用法 |
 | --- | --- |
 | POST /api/v1/gtnh/snapshot/create | 可选 JSON `{"display_name":"my_backup","tags":["tag1","tag2"]}`，可省略请求体，所有手动快照均使用随机 ID 作为 ZIP 文件名。202 的 accepted 表示是否新提交 |
-| GET /api/v1/gtnh/snapshot/list | 按创建时间 created_at（取自文件或目录修改时间）倒序返回 snapshots，同一时间的目录快照按恢复记录从新到旧排列。kind 为 zip 或 directory，count 统计 pending、ready 和 invalid 全部状态 |
+| GET /api/v1/gtnh/snapshot/list | 按 created_at 倒序返回 snapshots。未完成的手动任务取提交时间，其余取文件或目录修改时间。kind 为 zip 或 directory，count 包括 creating、failed、pending、ready 和 invalid |
 | POST /api/v1/gtnh/snapshot/metadata | JSON 传入 snapshot_id，并指定 display_name、description、tags 中的至少一项。只更新传入的字段 |
 | POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID | 永久删除一个或多个快照，批量时重复传入 snapshot_id |
 | POST /api/v1/gtnh/snapshot/restore?snapshot_id=UUID | 恢复指定快照，202 返回 operation_id |
 | GET /api/v1/gtnh/snapshot/status | 查询最近一次恢复状态，可用 operation_id 指定单个任务 |
 
-创建时的 `display_name` 去除首尾空白后须为 1 至 80 个字符。允许同名和空格。后端只发送 `backup start <随机 ID>`，收到对应的 Created 日志且 ZIP 就绪后绑定显示名称。未指定名称时默认显示文件名中的随机 ID。同名快照可按创建时间和快照 ID 区分，恢复或删除使用快照 ID。默认展示名去掉 ZIP 文件名末尾的 `.zip`，不修改实际文件、目录快照名或手动指定的名称。清空展示名称后恢复默认显示。
+创建时的 `display_name` 去除首尾空白后须为 1 至 80 个字符。允许同名和空格。后端只发送 `backup start <随机 ID>`，ZIP 校验通过后按 UUID 绑定显示名称。未指定名称时默认显示文件名中的随机 ID。同名快照可按创建时间和快照 ID 区分，恢复或删除使用快照 ID。默认展示名去掉 ZIP 文件名末尾的 `.zip`，不修改实际文件、目录快照名或手动指定的名称。清空展示名称后恢复默认显示。
 
 创建和更新都接受 `tags` 字符串数组和最多 500 个字符的 `description`。标签去除首尾空白并按首次出现顺序去重，不接受空标签。传入 `[]` 清空标签，传入 `""` 或 `null` 清空描述。更新不会改动原文件。
 
@@ -312,7 +303,7 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 
 批量删除示例为 `POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID1&snapshot_id=UUID2`。传入不同的完整 UUID。整批预检失败时不删除任何快照。执行阶段按参数顺序逐个删除，出错即停止，已删除的快照无法撤销。遇到报错或超时请重新查询列表。
 
-1. “开始创建快照”（202，`accepted=true`）表示新任务已提交，文件完成后才会在列表中显示 ready。提交请求重叠或达到并发上限时返回“当前正在创建其他快照”（409，业务码 1103）。游戏服务报告已有备份时也使用该提示，但保留 202 和 `accepted=false`。默认同时允许 1 个创建任务，可用 gtnh.snapshot.max_concurrent 调整，已观测到的外部任务也计入占用。
+1. “开始创建快照”（202，`accepted=true`）表示新任务已提交，文件完成后才会在列表中显示 ready。提交请求重叠或达到并发上限时返回“当前正在创建其他快照”（409，业务码 1103）。游戏服务报告已有备份时也使用该提示，但保留 202 和 `accepted=false`。默认同时允许 1 个创建任务，可用 gtnh.snapshot.max_concurrent 调整，仅统计手动任务。成功提交时 data.id 返回完整 UUID。列表包含 creating 和 failed，未就绪任务大小以 0 表示。内核每 5 秒检查创建中的任务，超过 gtnh.snapshot.create_timeout（默认 600 秒）且仍无有效文件则失败并释放手动名额，迟到的有效 ZIP 可恢复为 ready。
 2. 恢复时传入列表中的完整 id。服务须为 started 或 stopped。在线恢复会自动停服、切换并重启。恢复期间 server status 返回 restoring。需要改变服务状态的操作、资源清理、快照创建、删除、修改元数据、再次恢复及白名单增删均返回 409。快照列表和任务状态仍可查询。
 3. 轮询 snapshot/status?operation_id=UUID。成功为 succeeded。启动失败时 succeeded_start_failed 表示存档已切换。failed 时查看 error，recovery_required 须先[人工核对目录](docs/deployment.md#快照部署与故障处理)。
 

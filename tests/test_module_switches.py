@@ -140,7 +140,9 @@ import sys
 from pathlib import Path
 
 disabled = json.loads(sys.argv[2])
-prefixes = ["docker", "gtnh_admin"] if "gtnh" in disabled else []
+prefixes = ["docker", "api", "service", "core", "model", "schemas"]
+if "gtnh" not in disabled:
+    prefixes = []
 if "health_check" in disabled:
     prefixes.append("health_check")
 attempted_imports = []
@@ -185,7 +187,7 @@ else:
 if "gtnh" in disabled and "health_check" in disabled:
     assert paths == {}
 if "gtnh" in disabled:
-    assert "gtnh_control" not in application.extensions
+    assert "core" not in application.extensions
     assert not (runtime.RUNTIME_PATH / "gtnh").exists()
 assert attempted_imports == []
 assert not any(

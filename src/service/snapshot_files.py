@@ -1,6 +1,5 @@
 """ServerUtilities ZIP 检查与解压。所有大文件 I/O 由调用方放入线程池。"""
 
-import json
 import ntpath
 import os
 import shutil
@@ -11,7 +10,8 @@ import zlib
 from pathlib import Path
 from uuid import uuid4
 
-from gtnh_admin.model import database
+from common import events
+from model import database
 
 ROOTS = ("World", "visualprospecting")
 _ZIP_ERRORS = (
@@ -102,7 +102,7 @@ def _inspect(path, info):
     return "ready" if _identity(_file_info(path)) == _identity(info) else "pending"
 
 
-def scan(workspace, server):
+def scan(workspace, server, timeout):
     folder = server / "backups"
     require_directory(folder)
     with database(workspace) as db:
@@ -138,22 +138,26 @@ def scan(workspace, server):
             (snapshot_id, path.name, identity, info.st_size, info.st_mtime_ns, status)
         )
     with database(workspace) as db:
-        # 扫描期间也可能提交新任务，写入前在同一事务内核对 Created 事件。
         db.execute("BEGIN IMMEDIATE")
-        waiting = {
-            row["filename"]
+        tasks = {
+            row["filename"]: row
             for row in db.execute(
-                "SELECT filename FROM snapshot_pending_name WHERE server_dir=?",
-                (str(server),),
+                "SELECT * FROM snapshot_task WHERE server_dir=?", (str(server),)
             )
         }
-        if waiting:
-            stream = db.execute(
-                "SELECT files FROM snapshot_stream WHERE server_dir=?", (str(server),)
-            ).fetchone()
-            if stream:
-                waiting.difference_update(json.loads(stream["files"]))
-            records = [record for record in records if record[1] not in waiting]
+        # 手动任务只有通过 ZIP 校验才转为正式索引，日志可以先到或丢失。
+        records = [
+            (
+                tasks[name]["id"] if name in tasks else uid,
+                name,
+                identity,
+                size,
+                stamp,
+                status,
+            )
+            for uid, name, identity, size, stamp, status in records
+            if name not in tasks or status == "ready"
+        ]
         db.executemany(
             "UPDATE snapshot SET status='missing' WHERE id=?",
             [(r["id"],) for r in old.values()],
@@ -181,8 +185,9 @@ def scan(workspace, server):
         for snapshot_id, filename, *_, status in records:
             if status != "ready":
                 continue
+            events.publish(db, "gtnh.snapshot.created", snapshot_id, filename=filename)
             pending = db.execute(
-                """DELETE FROM snapshot_pending_name WHERE server_dir=? AND filename=?
+                """DELETE FROM snapshot_task WHERE server_dir=? AND filename=?
                    RETURNING display_name,description,tags""",
                 (str(server), filename),
             ).fetchone()
@@ -192,12 +197,29 @@ def scan(workspace, server):
                        WHERE id=?""",
                     (*pending, snapshot_id),
                 )
+        failed = db.execute(
+            """UPDATE snapshot_task SET state='failed'
+               WHERE server_dir=? AND state='creating' AND submitted<=unixepoch()-?
+               RETURNING id, filename""",
+            (str(server), timeout),
+        ).fetchall()
+        for row in failed:
+            events.publish(
+                db, "gtnh.snapshot.failed", row["id"], filename=row["filename"]
+            )
         return db.execute(
             """SELECT id, filename, size, mtime_ns, status, kind,
                       display_name, description, tags
                FROM snapshot
                WHERE kind='zip' AND status!='missing'
-               ORDER BY mtime_ns DESC, filename DESC"""
+               AND filename NOT IN (SELECT filename FROM snapshot_task
+                                    WHERE server_dir=?)
+               UNION ALL
+               SELECT id, filename, 0, submitted*1000000000, state, 'zip',
+                      display_name, description, tags
+               FROM snapshot_task WHERE server_dir=?
+               ORDER BY mtime_ns DESC, filename DESC""",
+            (str(server), str(server)),
         ).fetchall()
 
 

@@ -14,7 +14,7 @@ if _docs:
     bind = [bind, _bind_address(*_docs)]
 
 worker_class = "gevent"
-workers = 2
+workers = 2 if settings.get("worker_host") else 1
 worker_connections = 64
 # 应用须在 gevent worker 完成 monkey patch 后加载。
 preload_app = False

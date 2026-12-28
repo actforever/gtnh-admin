@@ -14,10 +14,10 @@ from uuid import uuid4
 import gevent
 import portalocker
 
-from gtnh_admin import model
-from gtnh_admin.service.control_service import GTNHControl
-from gtnh_admin.service.maintenance import has_pending_start, maintenance_lock
-from gtnh_admin.service.snapshot_files import (
+import model
+from service.control_service import GTNHControl
+from service.maintenance import has_pending_start, maintenance_lock
+from service.snapshot_files import (
     ROOTS,
     SnapshotConflict,
     SnapshotError,
@@ -28,7 +28,7 @@ from gtnh_admin.service.snapshot_files import (
     scan,
     snapshot_file,
 )
-from gtnh_admin.service.snapshot_points import (
+from service.snapshot_points import (
     check_tree,
     copy_snapshot,
     delete_snapshot,
@@ -95,6 +95,7 @@ class GTNHSnapshotService:
     ):
         self.control = control
         self.monitor = None
+        self.create_timeout = 600
         self.workspace = workspace
         self.root = workspace / "snapshot"
         self.server = Path(server_dir) if server_dir else None
@@ -166,7 +167,7 @@ class GTNHSnapshotService:
         self._configured()
         with _storage(), self._index_lock():
             require_directory(self.server)
-            rows = _file_io(scan, self.workspace, self.server)
+            rows = _file_io(scan, self.workspace, self.server, self.create_timeout)
         return [self._snapshot_item(row) for row in rows]
 
     def list_snapshots(self):
@@ -194,7 +195,7 @@ class GTNHSnapshotService:
             self._index_lock(),
         ):
             require_directory(self.server)
-            _file_io(scan, self.workspace, self.server)
+            _file_io(scan, self.workspace, self.server, self.create_timeout)
             with model.database(self.workspace) as db:
                 row = db.execute(
                     "SELECT * FROM snapshot WHERE id=?", (snapshot_id,)

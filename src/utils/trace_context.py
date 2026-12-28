@@ -11,7 +11,7 @@ from uuid import uuid4
 from flask import has_request_context, request
 
 _TRACE_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-_TRACE_ID_KEY = "redstinger.trace_id"
+_TRACE_ID_KEY = "gtnh-admin.trace_id"
 
 
 def get_trace_id() -> str:

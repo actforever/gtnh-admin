@@ -14,7 +14,7 @@ from utils.logger import TraceFormatter
 
 __all__ = ["configure_logging", "log"]
 
-log = logging.getLogger("redstinger")
+log = logging.getLogger("gtnh-admin")
 _handlers: list[logging.Handler] = []
 
 

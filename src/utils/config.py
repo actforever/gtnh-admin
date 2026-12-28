@@ -50,6 +50,9 @@ def docs_address(settings):
 
 
 class _AppSchema(Schema):
+    worker_host = fields.String(
+        validate=validate.Regexp(r"\A[a-zA-Z0-9][a-zA-Z0-9.-]*\Z")
+    )
     docs = fields.Nested(_DocsSchema, required=True)
     name = fields.String(required=True, validate=_not_blank)
     host = fields.String(required=True, validate=validate.Regexp(r"\A\S+\Z"))
@@ -311,6 +314,9 @@ def _server_dir(value):
 
 
 class _SnapshotSchema(Schema):
+    create_timeout = fields.Integer(
+        strict=True, load_default=600, validate=validate.Range(min=1)
+    )
     max_concurrent = fields.Integer(
         strict=True, load_default=1, validate=validate.Range(min=1)
     )
@@ -451,12 +457,25 @@ def load_config():
             settings["enabled"] = _load_enabled(
                 settings, section, f"{section.upper()}_ENABLED"
             )
+            if (
+                section == "gtnh"
+                and settings["enabled"]
+                and data["app"].get("worker_host")
+            ):
+                disabled[section] = {"enabled": True}
+                del data[section]
+                continue
             if not settings["enabled"]:
                 disabled[section] = {"enabled": False}
                 del data[section]
                 continue
         if section == "app":
-            _override(settings, ("name", "host", "port"), "APP", integers=("port",))
+            _override(
+                settings,
+                ("name", "host", "port", "worker_host"),
+                "APP",
+                integers=("port",),
+            )
     docs = _mapping(data["app"], "docs", "app.docs")
     _override(docs, ("host", "port"), "APP_DOCS", integers=("port",))
     docs["enabled"] = _load_enabled(docs, "app.docs", "APP_DOCS_ENABLED")
@@ -500,9 +519,9 @@ def load_config():
                         snapshot[key] = legacy[old_key]
             _override(
                 snapshot,
-                ("server_dir", "max_pre_restore", "max_concurrent"),
+                ("server_dir", "max_pre_restore", "max_concurrent", "create_timeout"),
                 "GTNH_SNAPSHOT",
-                integers=("max_pre_restore", "max_concurrent"),
+                integers=("max_pre_restore", "max_concurrent", "create_timeout"),
             )
             gtnh["server"] = _load_server(gtnh.get("server", {}))
         return _ConfigSchema(exclude=tuple(disabled)).load(data) | disabled

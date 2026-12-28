@@ -2,13 +2,14 @@
 
 from http import HTTPStatus
 
-from flask import current_app, request
+from flask import request
 from flask_smorest import Blueprint
 from marshmallow import RAISE
 
+from api import dispatch
 from common.http import api_response as response
 from common.http.schemas import TRACE_ID_HEADERS, TRACE_PARAMETERS, ApiResponseSchema
-from gtnh_admin.schemas import (
+from schemas import (
     ControlCleanupResponseSchema,
     ControlInfoResponseSchema,
     ControlLogsQuerySchema,
@@ -16,7 +17,7 @@ from gtnh_admin.schemas import (
     ControlOperationResponseSchema,
     ControlResponseSchema,
 )
-from gtnh_admin.service import control_service as service
+from service import control_service as service
 
 bp = Blueprint("gtnh_server", __name__, description="GTNH 服务生命周期")
 
@@ -77,15 +78,11 @@ def _control_response(schema, http=HTTPStatus.OK, *, allow_noop=False):
     return decorate
 
 
-def _control():
-    return current_app.extensions["gtnh_control"]
-
-
 @bp.route("/gtnh/server/status", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlResponseSchema)
 def status():
     """查询服务状态"""
-    result = _control().status()
+    result = dispatch("server.status")
     return response.ok(result, message=result.pop("message"))
 
 
@@ -93,7 +90,7 @@ def status():
 @_control_response(ControlInfoResponseSchema)
 def info():
     """检查服务控制器健康状态"""
-    result = _control().info()
+    result = dispatch("server.info")
     return response.ok(result, message=result.pop("message"))
 
 
@@ -102,7 +99,7 @@ def info():
 @_control_response(ControlLogsResponseSchema)
 def logs(arguments):
     """查询最近的服务日志，从末尾跳过 skip 行后按原顺序返回。"""
-    lines = _control().logs(**arguments)
+    lines = dispatch("server.logs", arguments)
     message = (
         "查询成功" if lines else "超出查询范围" if arguments["skip"] else "暂无服务日志"
     )
@@ -118,7 +115,7 @@ def _operation_response(result):
 @_control_response(ApiResponseSchema)
 def validate():
     """检查并按需准备服务资源"""
-    _control().validate()
+    dispatch("server.validate")
     return response.ok(message="服务资源已准备")
 
 
@@ -126,21 +123,21 @@ def validate():
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
 def start():
     """启动服务"""
-    return _operation_response(_control().start())
+    return _operation_response(dispatch("server.start"))
 
 
 @bp.route("/gtnh/server/stop", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
 def stop():
     """停止服务"""
-    return _operation_response(_control().stop())
+    return _operation_response(dispatch("server.stop"))
 
 
 @bp.route("/gtnh/server/restart", methods=["POST"], parameters=TRACE_PARAMETERS)
 @_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED)
 def restart():
     """重启服务"""
-    return _operation_response(_control().restart())
+    return _operation_response(dispatch("server.restart"))
 
 
 @bp.route("/gtnh/server/cleanup", methods=["POST"], parameters=TRACE_PARAMETERS)
@@ -151,5 +148,5 @@ def cleanup():
     同步清理，未挂载的服务数据和本地日志可能丢失，挂载目录保留。
     资源不存在时返回 removed=false。服务未停止或处于维护中时返回 409。
     """
-    result = _control().cleanup()
+    result = dispatch("server.cleanup")
     return response.ok(result, message=result.pop("message"))

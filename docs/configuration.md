@@ -15,6 +15,7 @@ if (-not (Test-Path -LiteralPath config.yaml)) {
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
 | app.name | APP_NAME | 必填，非空应用名称 |
+| app.worker_host | APP_WORKER_HOST | 可选，设置后只转发 GTNH 接口到指定主机的 8000 端口。网关跳过本地 GTNH 业务配置，内核必须留空（省略此项）并配置 RCON 和驱动。 |
 | app.host | APP_HOST | 必填，HTTP 监听地址，不含空白 |
 | app.port | APP_PORT | 必填，1–65535 的整数 |
 | app.docs.enabled | APP_DOCS_ENABLED | true；Swagger UI 在 /docs，OpenAPI 在 /api/v1/openapi.json |
@@ -49,7 +50,8 @@ RCON 是 GTNH 管理的必备能力，连接配置位于 gtnh.rcon。接口路�
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
 | gtnh.snapshot.server_dir | GTNH_SNAPSHOT_SERVER_DIR | 空字符串，配置后须为后端本机绝对目录，如 /app/runtime/server |
-| gtnh.snapshot.max_concurrent | GTNH_SNAPSHOT_MAX_CONCURRENT | 手动提交时允许的并发创建总数，正整数，默认 1，计入已观测到的自动任务 |
+| gtnh.snapshot.max_concurrent | GTNH_SNAPSHOT_MAX_CONCURRENT | 手动提交时允许的并发创建总数，正整数，默认 1，仅计入手动任务 |
+| gtnh.snapshot.create_timeout | GTNH_SNAPSHOT_CREATE_TIMEOUT | 手动备份确认期限，正整数秒，默认 600 |
 | gtnh.snapshot.max_pre_restore | GTNH_SNAPSHOT_MAX_PRE_RESTORE | 每个游戏目录保留的操作前存档数，正整数，默认 5。修改后重启所有 worker |
 
 兼容旧 gtnh.backup 配置节和 GTNH_BACKUP_* 环境变量。原 max_rollback_points 改为 max_pre_restore。请勿同时声明新旧 YAML 节或重复指定保留数。同一字段以新环境变量优先，其次旧环境变量，最后读取 YAML。
@@ -98,7 +100,7 @@ container 的环境变量统一使用前缀 GTNH_SERVER_DRIVER_CONFIG_CONTAINER_
 | extra_hosts | EXTRA_HOSTS | 主机名到 IPv4/IPv6 或 host-gateway 的字符串映射 |
 | restart | RESTART | "no"、always、unless-stopped、on-failure 或 on-failure:3 |
 
-container_name 的非空配置优先（环境变量 > YAML）；否则读取 runtime/gtnh/container_name，不存在才生成 redstinger-gtnh-<UUID> 并在 container_name.lock 内原子持久化；该锁仅用于首次名称生成。空环境变量可覆盖 YAML 名称以启用自动命名。配置名称不会覆盖已有的备用名称文件；配置指定的同名容器可直接管理，不检查 owner 标签。
+container_name 的非空配置优先（环境变量 > YAML）；否则读取 runtime/gtnh/container_name，不存在才生成 gtnh-admin-<UUID> 并在 container_name.lock 内原子持久化；该锁仅用于首次名称生成。空环境变量可覆盖 YAML 名称以启用自动命名。配置名称不会覆盖已有的备用名称文件；配置指定的同名容器可直接管理，不检查 owner 标签。
 
 其余可选字段省略或设为 null 时不覆盖镜像/Engine 默认值；列表和映射也可使用 [] / {}。restart 的 "no" 在 YAML 中须加引号，避免被解析为布尔值。
 
@@ -106,7 +108,7 @@ container_name 的非空配置优先（环境变量 > YAML）；否则读取 run
 
 字段保持 Compose 命名：cpus 转为 Docker 的 NanoCpus，restart 转为 RestartPolicy，working_dir 等字段透传给 [Docker SDK 容器创建接口](https://docker-py.readthedocs.io/en/stable/containers.html)。
 
-这是受限的 Compose 风格配置，**不是完整 Compose 文件**。未知键直接报错，不支持任意 Docker flags、privileged、auto_remove、端口范围、匿名卷、相对源路径或变量插值。host/none 网络不能同时配置 ports；host 网络应设置 ports: []。volumes 的源为 Engine 主机的绝对 POSIX 路径或具名卷，不是 redstinger 容器内的路径；目标必须为唯一的绝对路径。世界、配置和需要保留的文件必须正确挂载，以免外部更换容器时丢失数据。
+这是受限的 Compose 风格配置，**不是完整 Compose 文件**。未知键直接报错，不支持任意 Docker flags、privileged、auto_remove、端口范围、匿名卷、相对源路径或变量插值。host/none 网络不能同时配置 ports；host 网络应设置 ports: []。volumes 的源为 Engine 主机的绝对 POSIX 路径或具名卷，不是 gtnh-admin 容器内的路径；目标必须为唯一的绝对路径。世界、配置和需要保留的文件必须正确挂载，以免外部更换容器时丢失数据。
 
 环境变量中的 PORTS、VOLUMES、ENVIRONMENT、DNS、EXTRA_HOSTS 使用 JSON；布尔值用 true/false，其他字段使用普通字符串或数值文本。例如：
 
@@ -132,7 +134,7 @@ java -Xms12G -Xmx12G -Dfml.readTimeout=180 @java9args.txt -jar lwjgl3ify-forgePa
 
 YAML 中请使用未加引号的布尔值。设置 `proxychains: true` 时，控制器在 java 前添加 `proxychains4 -f /etc/proxychains.conf`。设置 `proxychains: proxychains` 或 `proxychains: /usr/local/bin/proxychains4` 可替换可执行文件。只接受单个文件名或容器内绝对路径，不支持相对路径、空格、额外参数或 shell 表达式。镜像原有的初始化脚本不会执行，所需文件和环境应提前准备好。
 
-restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)，不是 redstinger 对失败 API 操作的自动重试；POST stop 保留容器。处于 restarting 的容器也会先停止；stop 不覆盖容器 StopTimeout 或 Engine 默认宽限期，等待到期由 Engine 终止进程。stop 成功后不追加状态确认查询。退出码和 OOM 记录不阻止再次启动。
+restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)，不是 gtnh-admin 对失败 API 操作的自动重试；POST stop 保留容器。处于 restarting 的容器也会先停止；stop 不覆盖容器 StopTimeout 或 Engine 默认宽限期，等待到期由 Engine 终止进程。stop 成功后不追加状态确认查询。退出码和 OOM 记录不阻止再次启动。
 
 参数只在创建容器时应用。若需更换镜像、挂载或其他创建参数，请先备份并核对持久化数据，停止游戏并确认 stopped，调用 POST /api/v1/gtnh/server/cleanup 清理旧容器，再更新配置并重启全部 worker。新配置加载后，首次 validate、start 或 restart 会在缺失时创建实例。普通 restart 不会重建容器。
 
