@@ -108,7 +108,7 @@ def create_app() -> Flask:
                 kernel.start()
         api.register_blueprint(control_bp, url_prefix="/api/v1")
         api.register_blueprint(snapshot_bp, url_prefix="/api/v1")
-        api.register_blueprint(rcon_bp, url_prefix="/api/v1/gtnh")
+        api.register_blueprint(rcon_bp, url_prefix="/api/v1")
 
     @app.after_request
     def add_trace_header(response):

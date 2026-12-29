@@ -26,7 +26,7 @@ from service import snapshot_service as service
 from utils import runtime
 from utils.config import ConfigError, load_config
 
-BASE = "/api/v1/gtnh/snapshot"
+BASE = "/api/v1/snapshot"
 NAME = "2026-11-26-12-03-59.zip"
 
 
@@ -134,7 +134,7 @@ def test_configuration_defaults_overrides_and_switch(
     assert client.get(BASE + "/list").status_code == 404
     spec = client.get("/api/v1/openapi.json").json["paths"]
     assert not any(p.startswith(BASE) for p in spec)
-    assert "/api/v1/gtnh/snapshot/create" not in spec
+    assert "/api/v1/snapshot/create" not in spec
 
 
 def test_batch_delete_mixed_snapshots(site):
@@ -372,7 +372,7 @@ def test_replaced_and_incomplete_archives(site):
 
 @pytest.mark.parametrize("action", ["restore", "delete"])
 def test_reject_filename_duplicate_and_poisoned_database(site, action):
-    url = BASE + "/delete" if action == "delete" else "/api/v1/gtnh/snapshot/restore"
+    url = BASE + "/delete" if action == "delete" else "/api/v1/snapshot/restore"
     assert site.client.get(url).status_code == 405
     assert site.client.head(url).status_code == 405
     param = "snapshot_id"
@@ -458,11 +458,9 @@ def test_online_restore_preserves_running_service(site, monkeypatch):
 
     def stop():
         check_world(site.server, b"old")
-        assert (
-            other.get("/api/v1/gtnh/server/status").json["data"]["state"] == "restoring"
-        )
+        assert other.get("/api/v1/server/status").json["data"]["state"] == "restoring"
         for action in ("stop", "restart", "cleanup"):
-            assert other.post("/api/v1/gtnh/server/" + action).status_code == 409
+            assert other.post("/api/v1/server/" + action).status_code == 409
         calls.append("stop")
         container.status = "exited"
         return {"status": "succeeded"}
@@ -470,7 +468,7 @@ def test_online_restore_preserves_running_service(site, monkeypatch):
     def start():
         assert container.status == "exited"
         check_world(site.server, b"new")
-        assert other.post("/api/v1/gtnh/server/start").status_code == 409
+        assert other.post("/api/v1/server/start").status_code == 409
         assert other.post(BASE + "/create").status_code == 409
         calls.append("start")
         container.status = "running"
@@ -483,7 +481,7 @@ def test_online_restore_preserves_running_service(site, monkeypatch):
     assert result["restart_after"] is True
     assert calls == ["stop", "start"]
     check_world(site.service.root / "directories" / result["operation_id"], b"old")
-    assert other.get("/api/v1/gtnh/server/status").json["data"]["state"] == "started"
+    assert other.get("/api/v1/server/status").json["data"]["state"] == "started"
     check_world(site.server, b"new")
 
 
@@ -651,9 +649,7 @@ def test_history_scoped_to_server(site, monkeypatch):
     other = create_app().test_client()
     assert other.get(BASE + "/history").status_code == 404
     assert other.get(BASE + "/status?operation_id=" + op).status_code == 404
-    assert (
-        other.post("/api/v1/gtnh/snapshot/restore?snapshot_id=" + op).status_code == 404
-    )
+    assert other.post("/api/v1/snapshot/restore?snapshot_id=" + op).status_code == 404
 
 
 def test_partial_copy_leaves_live_world_and_source_intact(site, monkeypatch):
@@ -751,7 +747,7 @@ def test_failed_compensation_blocks_launch_and_further_writes(site, monkeypatch)
     )
     client = create_app().test_client()
     for action in ("start", "restart"):
-        assert client.post("/api/v1/gtnh/server/" + action).status_code == 409
+        assert client.post("/api/v1/server/" + action).status_code == 409
     assert (
         site.service.root / "directories" / result["operation_id"] / "World/level.dat"
     ).read_bytes() == b"old"
@@ -810,8 +806,8 @@ def test_active_restore_excludes_start_and_delete_across_apps(site, monkeypatch)
     other = create_app().test_client()
     assert other.get(BASE + "/status").json["data"]["state"] == "preparing"
     for action in ("start", "restart"):
-        assert other.post("/api/v1/gtnh/server/" + action).status_code == 409
-    stopped = other.post("/api/v1/gtnh/server/stop")
+        assert other.post("/api/v1/server/" + action).status_code == 409
+    stopped = other.post("/api/v1/server/stop")
     assert stopped.status_code == 200
     assert stopped.json["data"]["state"] == "stopped"
     assert submit(site, "delete", snapshot_id=site.id).status_code == 409
@@ -838,13 +834,13 @@ def test_active_restore_coordinates_all_snapshot_interfaces(site, monkeypatch):
     assert entered.wait(timeout=2)
 
     other = create_app().test_client()
-    snapshot_create = other.post("/api/v1/gtnh/snapshot/create")
+    snapshot_create = other.post("/api/v1/snapshot/create")
     assert snapshot_create.status_code == 409
     assert snapshot_create.json["code"] == 1103
     assert snapshot_create.json["message"] == "服务生命周期正在维护，请稍后再试"
     assert (
         other.post(
-            "/api/v1/gtnh/snapshot/restore", query_string={"snapshot_id": first}
+            "/api/v1/snapshot/restore", query_string={"snapshot_id": first}
         ).status_code
         == 409
     )
@@ -859,7 +855,7 @@ def test_active_restore_coordinates_all_snapshot_interfaces(site, monkeypatch):
     )
     assert metadata.status_code == 409
     for action in ("add", "remove"):
-        result = other.post(f"/api/v1/gtnh/rcon/whitelist/{action}?player_name=Steve")
+        result = other.post(f"/api/v1/rcon/whitelist/{action}?player_name=Steve")
         assert result.status_code == 409 and result.json["code"] == 1103
     assert other.get(BASE + "/list").status_code == 200
     assert other.get(BASE + "/history").status_code == 404
@@ -906,7 +902,7 @@ snapshot.task.get(timeout=5)
     )
     other = create_app().test_client()
     assert other.get(BASE + "/status").json["data"]["state"] == "recovery_required"
-    assert other.post("/api/v1/gtnh/server/start").status_code == 409
+    assert other.post("/api/v1/server/start").status_code == 409
     assert not (site.server / "World").exists()
     assert len(list((site.service.root / "directories").glob("*/World/level.dat"))) == 1
 
@@ -987,7 +983,7 @@ def test_interrupted_post_switch_start_is_reported_without_recovery_requirement(
 def test_snapshot_cycle(site):
     assert site.client.post(BASE + "/rollback").status_code == 404
     op = finish(site)["operation_id"]
-    url = "/api/v1/gtnh/snapshot/list"
+    url = "/api/v1/snapshot/list"
     items = site.client.get(url).json["data"]["snapshots"]
     assert {i["kind"] for i in items} == {"directory", "zip"}
     directory = next(i for i in items if i["kind"] == "directory")
@@ -1141,7 +1137,7 @@ def test_snapshot_stream(site, monkeypatch):
     monkeypatch.setattr(
         rcon_service, "create_snapshot", lambda cfg, name: {"accepted": True}
     )
-    url = "/api/v1/gtnh/snapshot/create"
+    url = "/api/v1/snapshot/create"
     first = site.client.post(url)
     assert first.status_code == 202
     task_id = first.json["data"]["id"]
@@ -1235,7 +1231,7 @@ def test_snapshot_contract(site):
         "snapshot/history",
         "snapshot/rollback",
     ):
-        url = "/api/v1/gtnh/" + path
+        url = "/api/v1/" + path
         assert url not in paths
         assert site.client.get(url).status_code == 404
         assert site.client.post(url).status_code == 404

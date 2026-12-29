@@ -91,7 +91,7 @@ def _response(schema, http=HTTPStatus.OK):
     return decorate
 
 
-@bp.route("/gtnh/snapshot/create", methods=["POST"], parameters=TRACE_PARAMETERS)
+@bp.route("/snapshot/create", methods=["POST"], parameters=TRACE_PARAMETERS)
 @bp.arguments(SnapshotCreateSchema, location="json", unknown=RAISE, required=False)
 @_response(SnapshotStartResponseSchema, HTTPStatus.ACCEPTED)
 def create(arguments):
@@ -101,7 +101,7 @@ def create(arguments):
     return response.ok(data, message=message), HTTPStatus.ACCEPTED
 
 
-@bp.route("/gtnh/snapshot/delete", methods=["POST"], parameters=TRACE_PARAMETERS)
+@bp.route("/snapshot/delete", methods=["POST"], parameters=TRACE_PARAMETERS)
 @bp.arguments(SnapshotDeleteSchema, location="query", unknown=RAISE)
 @_response(ApiResponseSchema)
 def delete(arguments):
@@ -115,7 +115,7 @@ def delete(arguments):
     )
 
 
-@bp.route("/gtnh/snapshot/metadata", methods=["POST"], parameters=TRACE_PARAMETERS)
+@bp.route("/snapshot/metadata", methods=["POST"], parameters=TRACE_PARAMETERS)
 @bp.arguments(SnapshotMetadataUpdateSchema, location="json", unknown=RAISE)
 @_response(SnapshotResponseSchema)
 def update_metadata(arguments):
@@ -124,14 +124,14 @@ def update_metadata(arguments):
     return response.ok(dispatch("snapshot.metadata", snapshot_id, arguments))
 
 
-@bp.route("/gtnh/snapshot/list", methods=["GET"], parameters=TRACE_PARAMETERS)
+@bp.route("/snapshot/list", methods=["GET"], parameters=TRACE_PARAMETERS)
 @_response(SnapshotListResponseSchema)
 def list_snapshots():
     """按创建时间倒序查询所有快照，包括恢复前自动保留的存档。"""
     return response.ok(dispatch("snapshot.list"))
 
 
-@bp.route("/gtnh/snapshot/restore", methods=["POST"], parameters=TRACE_PARAMETERS)
+@bp.route("/snapshot/restore", methods=["POST"], parameters=TRACE_PARAMETERS)
 @bp.arguments(SnapshotQuerySchema, location="query", unknown=RAISE)
 @_response(RestoreResponseSchema, HTTPStatus.ACCEPTED)
 def restore(arguments):
@@ -140,7 +140,7 @@ def restore(arguments):
     return response.ok(result, message="已提交恢复操作"), HTTPStatus.ACCEPTED
 
 
-@bp.route("/gtnh/snapshot/status", methods=["GET"], parameters=TRACE_PARAMETERS)
+@bp.route("/snapshot/status", methods=["GET"], parameters=TRACE_PARAMETERS)
 @bp.arguments(OperationQuerySchema, location="query", unknown=RAISE)
 @_response(SnapshotStatusResponseSchema)
 def status(arguments):

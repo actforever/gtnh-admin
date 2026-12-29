@@ -11,7 +11,7 @@ import pytest
 from app import create_app
 
 APP_SETTINGS = {"name": "module-test", "host": "127.0.0.1", "port": 8000}
-RCON_PATH = "/api/v1/gtnh/rcon/list"
+RCON_PATH = "/api/v1/rcon/list"
 HEALTH_PATH = "/api/v1/health"
 
 
@@ -69,7 +69,7 @@ def test_environment_disables_only_requested_module(
     assert disabled_path not in paths
     assert other_path in paths
     if environment_name == "GTNH_ENABLED":
-        assert not any(path.startswith("/api/v1/gtnh/rcon/") for path in paths)
+        assert not any(path.startswith("/api/v1/rcon/") for path in paths)
         assert "GTNH" not in application.config
         assert "gtnh_rcon" not in application.blueprints
         assert "Cache-Control" not in response.headers
@@ -171,13 +171,13 @@ paths = spec.json["paths"]
 if "gtnh" in disabled:
     assert "GTNH" not in application.config
     assert "gtnh_rcon" not in application.blueprints
-    assert not any(path.startswith("/api/v1/gtnh/rcon/") for path in paths)
-    response = client.get("/api/v1/gtnh/rcon/list", headers={"X-Trace-ID": "disabled"})
+    assert not any(path.startswith("/api/v1/rcon/") for path in paths)
+    response = client.get("/api/v1/rcon/list", headers={"X-Trace-ID": "disabled"})
     assert response.status_code == 404
     assert response.headers["X-Trace-ID"] == "disabled"
     assert "Cache-Control" not in response.headers
 else:
-    assert "/api/v1/gtnh/rcon/list" in paths
+    assert "/api/v1/rcon/list" in paths
 if "health_check" in disabled:
     assert "health_check" not in application.blueprints
     assert "/api/v1/health" not in paths

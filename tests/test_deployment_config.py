@@ -195,9 +195,9 @@ def test_gateway_uses_worker_without_local_services(monkeypatch, config_file):
     factory = Mock(return_value=conn)
     monkeypatch.setattr(gateway, "HTTPConnection", factory)
     assert client.get("/api/v1/health").status_code == 200
-    assert client.get("/api/v1/gtnh/server/start").status_code == 405
+    assert client.get("/api/v1/server/start").status_code == 405
     factory.assert_not_called()
-    path = "/api/v1/gtnh/snapshot/create"
+    path = "/api/v1/snapshot/create"
     result = client.post(path, json={"tags": ["x"]}, headers={"X-Trace-ID": "test"})
     assert result.status_code == 202
     assert result.headers["X-Trace-ID"] == "test"
@@ -254,7 +254,7 @@ def test_gateway_to_core_over_loopback(app, monkeypatch):
         worker = Thread(target=server.handle_request, daemon=True)
         worker.start()
         result = client.get(
-            "/api/v1/gtnh/server/logs?lines=2&skip=1",
+            "/api/v1/server/logs?lines=2&skip=1",
             headers={"X-Trace-ID": "gateway-test"},
         )
         worker.join(timeout=4)

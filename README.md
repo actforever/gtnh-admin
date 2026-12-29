@@ -1,6 +1,6 @@
 # gtnh-admin
 
-gtnh-admin 通过 HTTP 管理 GTNH 服务器、RCON、快照和存档恢复。Compose 部署将 HTTP 网关与游戏管理内核分开，现有客户端仍使用 `/api/v1/gtnh/*`。
+gtnh-admin 通过 HTTP 管理 GTNH 服务器、RCON、快照和存档恢复。Compose 部署将 HTTP 网关与游戏管理内核分开，客户端统一使用 `/api/v1/*`。
 
 项目采用 Python 3.13、uv、Flask、Flask-Smorest 和 Marshmallow，通过 gevent 的 greenlet 协作处理 RCON 网络等待。MCP 协议适配和 AstrBot 插件属于独立客户端项目，不放入本后端。
 
@@ -200,14 +200,14 @@ gtnh.enabled 控制模块初始化和全部控制接口；gtnh.server.driver 声
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| GET /api/v1/gtnh/server/status | 查询服务状态 |
-| GET /api/v1/gtnh/server/logs | 查询最近的服务日志，默认 lines=10、skip=0 |
-| GET /api/v1/gtnh/server/info | 控制器健康状态与响应耗时 |
-| POST /api/v1/gtnh/server/validate | 检查并按需准备服务资源 |
-| POST /api/v1/gtnh/server/start | 启动已有实例，缺失时先创建 |
-| POST /api/v1/gtnh/server/stop | 停止服务，保留已有资源 |
-| POST /api/v1/gtnh/server/restart | 重启服务，缺失时先创建 |
-| POST /api/v1/gtnh/server/cleanup | 清理已停止服务的资源 |
+| GET /api/v1/server/status | 查询服务状态 |
+| GET /api/v1/server/logs | 查询最近的服务日志，默认 lines=10、skip=0 |
+| GET /api/v1/server/info | 控制器健康状态与响应耗时 |
+| POST /api/v1/server/validate | 检查并按需准备服务资源 |
+| POST /api/v1/server/start | 启动已有实例，缺失时先创建 |
+| POST /api/v1/server/stop | 停止服务，保留已有资源 |
+| POST /api/v1/server/restart | 重启服务，缺失时先创建 |
+| POST /api/v1/server/cleanup | 清理已停止服务的资源 |
 
 POST validate 同步检查资源是否存在，缺失时创建，不启动服务。创建成功或已有资源时均返回 HTTP 200，data 为 null。该操作不检查游戏是否就绪。
 
@@ -249,12 +249,12 @@ RCON 代码位于 `service/rcon_service.py`，配置位于 `gtnh.rcon.host/port/
 
 | 方法与路径 | 用途 |
 | --- | --- |
-| GET /api/v1/gtnh/rcon/info | 返回 healthy、elapsed_ms（连接与认证耗时） |
-| GET /api/v1/gtnh/rcon/list | 查询 online_count、max_players、players |
-| GET /api/v1/gtnh/rcon/whitelist | 查询 count、players |
-| GET /api/v1/gtnh/rcon/whitelist/list | 同上 |
-| POST /api/v1/gtnh/rcon/whitelist/add?player_name=Steve | 添加白名单玩家 |
-| POST /api/v1/gtnh/rcon/whitelist/remove?player_name=Steve | 移除白名单玩家 |
+| GET /api/v1/rcon/info | 返回 healthy、elapsed_ms（连接与认证耗时） |
+| GET /api/v1/rcon/list | 查询 online_count、max_players、players |
+| GET /api/v1/rcon/whitelist | 查询 count、players |
+| GET /api/v1/rcon/whitelist/list | 同上 |
+| POST /api/v1/rcon/whitelist/add?player_name=Steve | 添加白名单玩家 |
+| POST /api/v1/rcon/whitelist/remove?player_name=Steve | 移除白名单玩家 |
 
 白名单增删在同一连接先执行 whitelist list，忽略玩家名大小写。成功返回 HTTP 200、业务码 0，data.whitelisted 表示最终成员状态，data.changed 表示本次是否确认修改。已满足目标时不发写命令，changed=false、response 为空字符串。实际发送写命令时保留原始回复。message 区分本次添加、移除和无需修改。预查失败不写入，写入结果未知时不自动重试。
 
@@ -277,9 +277,9 @@ RCON 代码位于 `service/rcon_service.py`，配置位于 `gtnh.rcon.host/port/
 
 HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace ID 仅在 X-Trace-ID 头中。HTTP 当前公开，后续统一鉴权。
 
-生命周期接口由 `/api/v1/gtnh/control/*` 迁至 `/api/v1/gtnh/server/*`，旧路径返回 404。请同步升级 AstrBot 插件至 0.1.18，使用 `/rs server`。将 YAML 配置节 gtnh.control 改为 gtnh.server，环境变量前缀 GTNH_CONTROL_ 改为 GTNH_SERVER_。
+生命周期、RCON 和快照接口分别使用 `/api/v1/server/*`、`/api/v1/rcon/*` 和 `/api/v1/snapshot/*`。请同步升级 AstrBot 插件，使用 `/ga server` 等命令。将 YAML 配置节 gtnh.control 改为 gtnh.server，环境变量前缀 GTNH_CONTROL_ 改为 GTNH_SERVER_。
 
-旧 /api/v1/rcon/* 已迁至 /api/v1/gtnh/rcon/* 并返回 404；RCON status、/api/v1/gtnh/{start,stop,status,restart} 已移除。顶层 rcon 配置、RCON_* 环境变量与扁平 control 配置须按 [迁移说明](docs/configuration.md#旧配置迁移) 更新。存档 /save 和性能监控暂未实现。
+旧 /api/v1/gtnh/* 返回 404；RCON status、/api/v1/{start,stop,status,restart} 已移除。顶层 rcon 配置、RCON_* 环境变量与扁平 control 配置须按 [迁移说明](docs/configuration.md#旧配置迁移) 更新。存档 /save 和性能监控暂未实现。
 
 
 ## GTNH 快照与恢复
@@ -288,12 +288,12 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 
 | 接口 | 用法 |
 | --- | --- |
-| POST /api/v1/gtnh/snapshot/create | 可选 JSON `{"display_name":"my_backup","tags":["tag1","tag2"]}`，可省略请求体，所有手动快照均使用随机 ID 作为 ZIP 文件名。202 的 accepted 表示是否新提交 |
-| GET /api/v1/gtnh/snapshot/list | 按 created_at 倒序返回 snapshots。未完成的手动任务取提交时间，其余取文件或目录修改时间。kind 为 zip 或 directory，count 包括 creating、failed、pending、ready 和 invalid |
-| POST /api/v1/gtnh/snapshot/metadata | JSON 传入 snapshot_id，并指定 display_name、description、tags 中的至少一项。只更新传入的字段 |
-| POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID | 永久删除一个或多个快照，批量时重复传入 snapshot_id |
-| POST /api/v1/gtnh/snapshot/restore?snapshot_id=UUID | 恢复指定快照，202 返回 operation_id |
-| GET /api/v1/gtnh/snapshot/status | 查询最近一次恢复状态，可用 operation_id 指定单个任务 |
+| POST /api/v1/snapshot/create | 可选 JSON `{"display_name":"my_backup","tags":["tag1","tag2"]}`，可省略请求体，所有手动快照均使用随机 ID 作为 ZIP 文件名。202 的 accepted 表示是否新提交 |
+| GET /api/v1/snapshot/list | 按 created_at 倒序返回 snapshots。未完成的手动任务取提交时间，其余取文件或目录修改时间。kind 为 zip 或 directory，count 包括 creating、failed、pending、ready 和 invalid |
+| POST /api/v1/snapshot/metadata | JSON 传入 snapshot_id，并指定 display_name、description、tags 中的至少一项。只更新传入的字段 |
+| POST /api/v1/snapshot/delete?snapshot_id=UUID | 永久删除一个或多个快照，批量时重复传入 snapshot_id |
+| POST /api/v1/snapshot/restore?snapshot_id=UUID | 恢复指定快照，202 返回 operation_id |
+| GET /api/v1/snapshot/status | 查询最近一次恢复状态，可用 operation_id 指定单个任务 |
 
 创建时的 `display_name` 去除首尾空白后须为 1 至 80 个字符。允许同名和空格。后端只发送 `backup start <随机 ID>`，ZIP 校验通过后按 UUID 绑定显示名称。未指定名称时默认显示文件名中的随机 ID。同名快照可按创建时间和快照 ID 区分，恢复或删除使用快照 ID。默认展示名去掉 ZIP 文件名末尾的 `.zip`，不修改实际文件、目录快照名或手动指定的名称。清空展示名称后恢复默认显示。
 
@@ -301,7 +301,7 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 
 列表和元数据响应中的 `source` 为只读。目录还原点为 `checkpoint`。按 Server Utilities 的命名规则，形如 `2026-12-23-02-56-25.zip` 的文件标为 `auto`，其他 ZIP（包括本接口创建的 UUID 文件）标为 `manual`。旧备份和外部导入的文件没有可靠的触发记录，实际来源可能与文件名推断不同。
 
-批量删除示例为 `POST /api/v1/gtnh/snapshot/delete?snapshot_id=UUID1&snapshot_id=UUID2`。传入不同的完整 UUID。整批预检失败时不删除任何快照。执行阶段按参数顺序逐个删除，出错即停止，已删除的快照无法撤销。遇到报错或超时请重新查询列表。
+批量删除示例为 `POST /api/v1/snapshot/delete?snapshot_id=UUID1&snapshot_id=UUID2`。传入不同的完整 UUID。整批预检失败时不删除任何快照。执行阶段按参数顺序逐个删除，出错即停止，已删除的快照无法撤销。遇到报错或超时请重新查询列表。
 
 1. “开始创建快照”（202，`accepted=true`）表示新任务已提交，文件完成后才会在列表中显示 ready。提交请求重叠或达到并发上限时返回“当前正在创建其他快照”（409，业务码 1103）。游戏服务报告已有备份时也使用该提示，但保留 202 和 `accepted=false`。默认同时允许 1 个创建任务，可用 gtnh.snapshot.max_concurrent 调整，仅统计手动任务。成功提交时 data.id 返回完整 UUID。列表包含 creating 和 failed，未就绪任务大小以 0 表示。内核每 5 秒检查创建中的任务，超过 gtnh.snapshot.create_timeout（默认 600 秒）且仍无有效文件则失败并释放手动名额，迟到的有效 ZIP 可恢复为 ready。缺少完成日志时，从开始日志时间起保护停服、恢复和删除，最长一个 create_timeout 窗口。仍检测到写入中的 ZIP 时继续保护。
 2. 恢复时传入列表中的完整 id。服务须为 started 或 stopped。在线恢复会自动停服、切换并重启。恢复期间 server status 返回 restoring。需要改变服务状态的操作、资源清理、快照创建、删除、修改元数据、再次恢复及白名单增删均返回 409。快照列表和任务状态仍可查询。

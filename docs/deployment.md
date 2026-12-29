@@ -38,7 +38,7 @@ curl -fsS http://127.0.0.1:8000/api/v1/health
 ```
 
 - 默认使用镜像内置配置。如需自定义文件，先准备 `config.yaml`，再取消对应只读挂载的注释。环境变量优先。宿主机默认发布到所有 IPv4 接口的 8000 端口。独立文档端口需另外发布。停用健康模块时在服务下增加 `healthcheck: {disable: true}`。
-- 只验证 HTTP 时在 Compose 的 `environment` 中设置 `GTNH_ENABLED: "false"`，移除 `GTNH_RCON_PASSWORD` 行和后端的 `/gtnh` 挂载。启用时将 `GTNH_RCON_HOST` 指向后端可达的游戏服地址。健康检查通过仅表示 HTTP 可用，可分别访问 `/api/v1/gtnh/server/info` 和 `/api/v1/gtnh/rcon/info` 检查引擎与 RCON。
+- 只验证 HTTP 时在 Compose 的 `environment` 中设置 `GTNH_ENABLED: "false"`，移除 `GTNH_RCON_PASSWORD` 行和后端的 `/gtnh` 挂载。启用时将 `GTNH_RCON_HOST` 指向后端可达的游戏服地址。健康检查通过仅表示 HTTP 可用，可分别访问 `/api/v1/server/info` 和 `/api/v1/rcon/info` 检查引擎与 RCON。
 - 默认挂载 `/var/run/docker.sock`。常规 Linux 环境下，容器内 root 通常可直接访问该套接字，`group_add` 保持注释。若改用非 root 用户且套接字允许所属组读写，可取消 `group_add` 的注释，并在启动前执行 `export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)`。使用远程引擎时移除本地套接字挂载，按下文配置双向 TLS。
 - 默认将项目根目录的 `./runtime` 挂载到 `/app/runtime`。从旧版具名卷升级时，请先停止旧服务，备份并迁移整个卷的数据，避免丢失快照索引和控制状态。要复用已有数据或操作游戏存档，请修改 `compose.yml` 中对应的 `source` 并确认目录可写。恢复时按下文快照目录布局调整挂载和环境变量。切换挂载不会自动迁移数据。
 - 镜像默认以 root（UID 0）运行。由旧版 UID 10001 升级时，保留已有数据和属主。新文件可能归宿主机 root 所有，回退旧镜像或改用非 root 用户前，检查运行目录、快照和日志的读写权限。
@@ -77,12 +77,12 @@ gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENA
 
 配置 GTNH_RCON_HOST、GTNH_RCON_PORT、GTNH_RCON_PASSWORD、GTNH_RCON_TIMEOUT，确认服务端已开启 RCON，在可信内网使用。隔离验收时：
 
-1. GET /api/v1/gtnh/rcon/info 检查目标、认证和总连接耗时。
-2. GET /api/v1/gtnh/rcon/list 与实际在线玩家比较；GET /api/v1/gtnh/rcon/whitelist 与实际白名单比较。
-3. 选择原本不在白名单的测试玩家，连续两次 POST /api/v1/gtnh/rcon/whitelist/add?player_name=RconTestPlayer，再连续两次 POST remove。两组请求的 changed 均应先为 true 再为 false，核对 message 和实际名单。
+1. GET /api/v1/rcon/info 检查目标、认证和总连接耗时。
+2. GET /api/v1/rcon/list 与实际在线玩家比较；GET /api/v1/rcon/whitelist 与实际白名单比较。
+3. 选择原本不在白名单的测试玩家，连续两次 POST /api/v1/rcon/whitelist/add?player_name=RconTestPlayer，再连续两次 POST remove。两组请求的 changed 均应先为 true 再为 false，核对 message 和实际名单。
 4. GET/HEAD 访问写路径应为 405 且无副作用。结果未知（1007/502）先查名单，不能自动重试。
 
-旧 /api/v1/rcon/* 和 RCON status 已移除，名字允许 1–16 位英文字母、数字或下划线。POST /api/v1/gtnh/snapshot/create 仅触发手动备份。当前未实现存档 /save 和性能监控。
+旧 /api/v1/gtnh/* 和 RCON status 已移除，名字允许 1–16 位英文字母、数字或下划线。POST /api/v1/snapshot/create 仅触发手动备份。当前未实现存档 /save 和性能监控。
 
 ## Gunicorn/gevent 并发验收
 
@@ -140,14 +140,14 @@ Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API �
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| GET /api/v1/gtnh/server/status | 查询服务状态 |
-| GET /api/v1/gtnh/server/logs | 查询最近的服务日志，默认 lines=10、skip=0 |
-| GET /api/v1/gtnh/server/info | 检查控制器健康和耗时，不创建容器 |
-| POST /api/v1/gtnh/server/validate | 检查并按需准备服务资源 |
-| POST /api/v1/gtnh/server/start | 启动已有实例，缺失时先创建 |
-| POST /api/v1/gtnh/server/stop | 停止服务，保留已有资源 |
-| POST /api/v1/gtnh/server/restart | 重启服务，缺失时先创建 |
-| POST /api/v1/gtnh/server/cleanup | 清理已停止服务的资源 |
+| GET /api/v1/server/status | 查询服务状态 |
+| GET /api/v1/server/logs | 查询最近的服务日志，默认 lines=10、skip=0 |
+| GET /api/v1/server/info | 检查控制器健康和耗时，不创建容器 |
+| POST /api/v1/server/validate | 检查并按需准备服务资源 |
+| POST /api/v1/server/start | 启动已有实例，缺失时先创建 |
+| POST /api/v1/server/stop | 停止服务，保留已有资源 |
+| POST /api/v1/server/restart | 重启服务，缺失时先创建 |
+| POST /api/v1/server/cleanup | 清理已停止服务的资源 |
 
 POST validate 同步检查资源是否存在，缺失时创建，不启动服务。创建成功或已有资源时均返回 HTTP 200，data 为 null。该操作不检查游戏是否就绪。
 

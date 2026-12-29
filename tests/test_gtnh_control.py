@@ -26,7 +26,7 @@ from service import control_service as service
 from utils import runtime
 from utils.config import ConfigError, load_config
 
-BASE = "/api/v1/gtnh/server"
+BASE = "/api/v1/server"
 PREFIX = "GTNH_SERVER_DRIVER_CONFIG_"
 
 
@@ -786,10 +786,10 @@ def test_parameters_are_rejected_and_docs_match_new_routes(engine):
     for action in ("start", "stop", "restart", "validate", "cleanup", "status", "info"):
         method = "get" if action in ("status", "info") else "post"
         assert method in spec["paths"][BASE + "/" + action]
-        old = "/api/v1/gtnh/control/" + action
+        old = "/api/v1/control/" + action
         assert old not in spec["paths"]
         assert engine.client.open(old, method=method.upper()).status_code == 404
-        assert engine.client.get("/api/v1/gtnh/" + action).status_code == 404
+        assert engine.client.get("/api/v1/" + action).status_code == 404
     for action in ("start", "stop"):
         assert {"200", "202"} <= spec["paths"][BASE + "/" + action]["post"][
             "responses"
@@ -833,7 +833,7 @@ def test_disabling_gtnh_skips_driver_validation_and_initialization(monkeypatch):
     assert "core" not in app.extensions
     assert not (runtime.RUNTIME_PATH / "gtnh").exists()
     client = app.test_client()
-    assert client.get("/api/v1/gtnh/rcon/list").status_code == 404
+    assert client.get("/api/v1/rcon/list").status_code == 404
     paths = client.get("/api/v1/openapi.json").json["paths"]
     for action in ("status", "info", "start", "stop", "restart", "validate", "cleanup"):
         method = "GET" if action in ("status", "info") else "POST"

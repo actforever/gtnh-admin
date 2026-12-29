@@ -34,7 +34,7 @@ YAML 开关只接受布尔值；开关环境变量只接受大小写不敏感的
 
 ## GTNH RCON 接口
 
-RCON 是 GTNH 管理的必备能力，连接配置位于 gtnh.rcon。接口路径统一位于 /api/v1/gtnh/rcon，随 gtnh.enabled 注册，每次调用独立连接和关闭。启用 gtnh.enabled 时缺少密码、密码仅为空白或字段无效都会导致应用配置校验失败。
+RCON 是 GTNH 管理的必备能力，连接配置位于 gtnh.rcon。接口路径统一位于 /api/v1/rcon，随 gtnh.enabled 注册，每次调用独立连接和关闭。启用 gtnh.enabled 时缺少密码、密码仅为空白或字段无效都会导致应用配置校验失败。
 
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
@@ -136,14 +136,14 @@ YAML 中请使用未加引号的布尔值。设置 `proxychains: true` 时，控
 
 restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)，不是 gtnh-admin 对失败 API 操作的自动重试；POST stop 保留容器。处于 restarting 的容器也会先停止；stop 不覆盖容器 StopTimeout 或 Engine 默认宽限期，等待到期由 Engine 终止进程。stop 成功后不追加状态确认查询。退出码和 OOM 记录不阻止再次启动。
 
-参数只在创建容器时应用。若需更换镜像、挂载或其他创建参数，请先备份并核对持久化数据，停止游戏并确认 stopped，调用 POST /api/v1/gtnh/server/cleanup 清理旧容器，再更新配置并重启全部 worker。新配置加载后，首次 validate、start 或 restart 会在缺失时创建实例。普通 restart 不会重建容器。
+参数只在创建容器时应用。若需更换镜像、挂载或其他创建参数，请先备份并核对持久化数据，停止游戏并确认 stopped，调用 POST /api/v1/server/cleanup 清理旧容器，再更新配置并重启全部 worker。新配置加载后，首次 validate、start 或 restart 会在缺失时创建实例。普通 restart 不会重建容器。
 
 ## 旧配置迁移
 
-- 生命周期接口改用 /api/v1/gtnh/server/*。将 gtnh.control 整节改名为 gtnh.server，并把 GTNH_CONTROL_* 改为 GTNH_SERVER_*，包括本地 compose.yml 中的变量。启用 GTNH 时旧名称会触发启动错误。
+- 生命周期接口改用 /api/v1/server/*。将 gtnh.control 整节改名为 gtnh.server，并把 GTNH_CONTROL_* 改为 GTNH_SERVER_*，包括本地 compose.yml 中的变量。启用 GTNH 时旧名称会触发启动错误。
 
 - 顶层 rcon 映射移到 gtnh.rcon；RCON_HOST/PORT/PASSWORD/TIMEOUT 改为 GTNH_RCON_HOST/PORT/PASSWORD/TIMEOUT。删除 RCON_ENABLED 或早期 GTNH_RCON_ENABLED，接口统一随 gtnh.enabled。
-- /api/v1/rcon/* 改为 /api/v1/gtnh/rcon/*，旧路径返回 404。
+- /api/v1/gtnh/* 改为 /api/v1/*，旧路径返回 404。
 - 删除旧 gtnh.control.enabled 和 GTNH_CONTROL_ENABLED，统一使用 gtnh.enabled / GTNH_ENABLED。
 - gtnh.enabled 缺省仍为 true；启用时必须提供驱动的 image，container_name 可选，只运行其他模块时设置 gtnh.enabled: false。
 - 更早的 gtnh.rcon_host/rcon_port/rcon_password/rcon_timeout 扁平字段改为 gtnh.rcon.host/port/password/timeout。

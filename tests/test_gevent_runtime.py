@@ -31,12 +31,12 @@ from utils import config
 mode, config_path, server_kind = sys.argv[1:]
 expected_command = "whitelist add Steve" if mode == "write_timeout" else "list"
 request_path = (
-    "/api/v1/gtnh/rcon/whitelist/add?player_name=Steve"
-    if mode == "write_timeout" else "/api/v1/gtnh/rcon/list"
+    "/api/v1/rcon/whitelist/add?player_name=Steve"
+    if mode == "write_timeout" else "/api/v1/rcon/list"
 )
 if mode == "snapshot":
     expected_command = "backup start " + "a" * 32
-    request_path = "/api/v1/gtnh/snapshot/create"
+    request_path = "/api/v1/snapshot/create"
 command_received = Event()
 release_reply = Event()
 connection_closed = AsyncResult()
@@ -104,7 +104,12 @@ def rcon_handler(connection, address):
             )
             reply = packet(request_id, 0, reply_text)
             sender = gevent.spawn(trickle_reply, connection, reply)
-        assert connection.recv(1) == b"", "Unexpected extra RCON command"
+        try:
+            assert connection.recv(1) == b"", "Unexpected extra RCON command"
+        except ConnectionResetError as ex:
+            # Windows 客户端在响应仍持续写入时超时关闭，服务端可能收到 RST。
+            if sender is None or getattr(ex, "winerror", None) != 10054:
+                raise
         connection_closed.set(True)
     except Exception as ex:
         connection_closed.set_exception(ex)
@@ -157,7 +162,7 @@ if mode == "success":
     with serve_local_docs(application) as docs:
         for path, expected in [
             ("/docs", 200), ("/api/v1/openapi.json", 200),
-            ("/api/v1/health", 404), ("/api/v1/gtnh/server/start", 404),
+            ("/api/v1/health", 404), ("/api/v1/server/start", 404),
         ]:
             conn = HTTPConnection("127.0.0.1", docs.server_port, timeout=3)
             method = "POST" if path.endswith("start") else "GET"

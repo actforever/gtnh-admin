@@ -105,7 +105,7 @@ def handle_whitelist_query_error(ex):
 @bp.after_app_request
 def disable_rcon_cache(response):
     # 包含路由匹配阶段的 405，统一禁用接口缓存。
-    if request.path.startswith("/api/v1/gtnh/rcon/"):
+    if request.path.startswith("/api/v1/rcon/"):
         response.cache_control.no_store = True
     return response
 

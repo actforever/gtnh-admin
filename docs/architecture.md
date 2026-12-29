@@ -16,7 +16,7 @@ X-Trace-ID 只出现在请求/响应头和请求日志中，合法上游值原�
 
 ## GTNH RCON
 
-api/rcon_api.py 调用 service/rcon_service.py，配置位于 gtnh.rcon。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/gtnh/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，白名单写操作通过 player_name 查询参数传名。POST /api/v1/gtnh/snapshot/create 始终发送 ServerUtilities 的 backup start <随机 ID>，识别手动提交和已有快照两种回复。RCON 用于手动创建快照和游戏指令，启用 gtnh.enabled 时密码必须配置。
+api/rcon_api.py 调用 service/rcon_service.py，配置位于 gtnh.rcon。mctools 1.4.1 每请求建立并关闭连接，不共享连接、不重试。路径为 /api/v1/rcon：GET info/list/whitelist/whitelist/list；POST whitelist/add、whitelist/remove，白名单写操作通过 player_name 查询参数传名。POST /api/v1/snapshot/create 始终发送 ServerUtilities 的 backup start <随机 ID>，识别手动提交和已有快照两种回复。RCON 用于手动创建快照和游戏指令，启用 gtnh.enabled 时密码必须配置。
 
 info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 host/port）；elapsed_ms 是连接、认证及关闭总耗时，不是 ICMP ping 或游戏 tick 延迟。认证和网络失败沿用各自业务错误，不伪装成功。
 
