@@ -15,7 +15,7 @@ from common import events
 from model import database
 from service.control_service import ControlConflict
 from service.rcon_service import RconServiceError, RconWriteUncertainError
-from service.snapshot_files import SnapshotError
+from service.snapshot_files import SnapshotConflict, SnapshotError
 
 SNAPSHOT_BUSY = "当前正在创建其他快照"
 
@@ -103,6 +103,10 @@ class SnapshotHandler:
                         },
                     )
             if filename and metadata is not None:
+                display_name = metadata.get("display_name") or filename.removesuffix(
+                    ".zip"
+                )
+                self.service.check_name(db, display_name)
                 db.execute(
                     "INSERT INTO snapshot_task "
                     "(server_dir,filename,display_name,description,tags,id,submitted) "
@@ -110,7 +114,7 @@ class SnapshotHandler:
                     (
                         self.server,
                         filename,
-                        metadata.get("display_name") or filename.removesuffix(".zip"),
+                        display_name,
                         metadata.get("description"),
                         json.dumps(metadata.get("tags", [])),
                         str(UUID(filename.removesuffix(".zip"))),
@@ -125,7 +129,7 @@ class SnapshotHandler:
         self.needs_reconcile = True
 
     @contextmanager
-    def _locked(self):
+    def _locked(self, *, submitting=False):
         try:
             with portalocker.Lock(
                 self.workspace / "events.lock",
@@ -153,6 +157,8 @@ class SnapshotHandler:
                 else:
                     yield Progress(creating=creating)
         except (SnapshotError, sqlite3.Error, OSError, portalocker.LockException) as ex:
+            if submitting and isinstance(ex, SnapshotConflict):
+                raise
             raise ControlConflict("快照状态暂时无法确认，请稍后再试") from ex
 
     def _event(self, position, filename=None, initial=False, thread=None):
@@ -216,7 +222,9 @@ class SnapshotHandler:
                 raise ControlConflict("快照正在创建，暂时无法执行此操作")
 
     def submit(self, send, metadata=None):
-        with self._locked() as p:
+        if metadata and metadata.get("display_name"):
+            self.service.scan_archives()
+        with self._locked(submitting=True) as p:
             if p.creating >= self.limit:
                 raise ControlConflict(SNAPSHOT_BUSY)
             name = uuid4().hex

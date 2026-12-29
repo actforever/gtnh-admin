@@ -234,12 +234,44 @@ def record_step(workspace: Path, operation_id: str, state: str, step=0, error=No
             raise sqlite3.DatabaseError("恢复任务记录缺失")
 
 
+def default_name(row):
+    if row["kind"] == "directory":
+        return f"checkpoint-{row['target_id'][:8]}"
+    return row["filename"].removesuffix(".zip")
+
+
+def snapshot_names(db, server, exclude=None):
+    """当前有效索引及创建中预留的名称。调用方持有写事务。"""
+    rows = db.execute(
+        """SELECT s.id,s.kind,s.filename,s.display_name,h.snapshot_id AS target_id
+        FROM snapshot s LEFT JOIN snapshot_restore h ON h.id=s.id
+        WHERE s.status!='missing' AND (s.kind='zip' OR (h.server_dir=? AND h.expired=0))
+        UNION ALL
+        SELECT id,'zip',filename,display_name,NULL FROM snapshot_task
+        WHERE server_dir=? AND state='creating'""",
+        (str(server), str(server)),
+    )
+    return {
+        row["display_name"] or default_name(row) for row in rows if row["id"] != exclude
+    }
+
+
 def index_point(db, op, key, size, timestamp):
+    restore = db.execute(
+        "SELECT server_dir,snapshot_id FROM snapshot_restore WHERE id=?", (op,)
+    ).fetchone()
+    base = f"checkpoint-{restore['snapshot_id'][:8]}"
+    names = snapshot_names(db, restore["server_dir"], exclude=op)
+    name = base
+    suffix = 2
+    while name in names:
+        name = f"{base}-{suffix}"
+        suffix += 1
     db.execute(
         """INSERT INTO snapshot
-        (id,filename,identity,size,mtime_ns,status,kind)
-        VALUES (?,?,?,?,?,'ready','directory') ON CONFLICT(id) DO NOTHING""",
-        (op, "before-" + op, key, size, timestamp),
+        (id,filename,identity,size,mtime_ns,status,kind,display_name)
+        VALUES (?,?,?,?,?,'ready','directory',?) ON CONFLICT(id) DO NOTHING""",
+        (op, "before-" + op, key, size, timestamp, name if name != base else None),
     )
 
 

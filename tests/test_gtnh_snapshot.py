@@ -93,7 +93,7 @@ def directory_ids(site):
 
 
 def submit(site, action="restore", **query):
-    if action == "restore":
+    if action == "restore" and "target" not in query:
         query.setdefault("snapshot_id", site.id)
     return site.client.post(BASE + "/" + action, query_string=query)
 
@@ -1076,6 +1076,107 @@ def test_interrupted_post_switch_start_is_reported_without_recovery_requirement(
     assert not model.unsafe_restore(site.workspace)
 
 
+def test_restore_resolves_display_name_and_id(site):
+    site.service.update_metadata(site.id, {"display_name": "第一 周目"})
+    result = finish(site, target=" 第一 周目 ")
+    assert result["snapshot_id"] == site.id
+    check_world(site.server, b"new")
+    point = result["operation_id"]
+    assert finish(site, target="checkpoint-" + site.id[:8])["snapshot_id"] == point
+    check_world(site.server, b"old")
+    assert finish(site, target=site.id[:8])["snapshot_id"] == site.id
+    assert finish(site, target=site.id)["snapshot_id"] == site.id
+
+
+def test_uuid_shaped_name_only_matches_existing_id_first(site):
+    label = str(uuid4())
+    site.service.update_metadata(site.id, {"display_name": label})
+    assert finish(site, target=label)["snapshot_id"] == site.id
+    op = finish(site, snapshot_id=site.id)["operation_id"]
+    site.service.update_metadata(site.id, {"display_name": op})
+    assert finish(site, target=op)["snapshot_id"] == op
+
+
+def test_restore_rejects_ambiguous_targets_before_switch(site):
+    archive(site.folder / "other.zip")
+    items = site.service.list_snapshots()["snapshots"]
+    other = next(item["id"] for item in items if item["id"] != site.id)
+    with model.database(site.workspace) as db:
+        db.execute("UPDATE snapshot SET display_name='旧同名'")
+    result = submit(site, target="旧同名")
+    assert result.json["code"] == 1203 and "同名" in result.json["message"]
+    assert submit(site, target="不存在").json["code"] == 1202
+    assert submit(site, target="  ").status_code == 422
+    assert submit(site, target="旧同名", snapshot_id=site.id).status_code == 422
+    site.service.update_metadata(other, {"display_name": site.id[:8]})
+    assert submit(site, target=site.id[:8]).json["code"] == 1203
+    assert site.service.task is None
+    check_world(site.server, b"old")
+    assert finish(site, snapshot_id=site.id)["snapshot_id"] == site.id
+
+
+def test_reserved_names_and_rename_conflicts(site, monkeypatch):
+    from service import rcon_service
+
+    sent = []
+
+    def send(cfg, name):
+        sent.append(name)
+        return {"accepted": True}
+
+    monkeypatch.setattr(site.service.control, "status", lambda: {"ready": True})
+    monkeypatch.setattr(rcon_service, "create_snapshot", send)
+    site.service.monitor.limit = 3
+
+    def create(name):
+        return site.client.post(BASE + "/create", json={"display_name": name})
+
+    def rename(name):
+        return site.client.post(
+            BASE + "/metadata", json={"snapshot_id": site.id, "display_name": name}
+        )
+
+    archive(site.folder / "existing.zip")
+    assert create("existing").json["code"] == 1203
+    assert rename("existing").json["code"] == 1203
+    assert rename("名称").json["code"] == 0
+    assert rename("名称").json["code"] == 0
+    assert create(" 名称 ").json["code"] == 1203
+    assert create("预留").status_code == 202
+    assert create("预留").json["code"] == 1203
+    assert rename("预留").json["code"] == 1203
+    assert len(sent) == 1
+    assert create(site.path.stem).status_code == 202
+    assert rename(None).json["code"] == 1203
+
+
+def test_checkpoint_name_tracks_target_and_preserves_renames(site):
+    first = finish(site)["operation_id"]
+    second = finish(site)["operation_id"]
+    name = f"checkpoint-{site.id[:8]}"
+
+    def points():
+        return {
+            item["id"]: item
+            for item in site.service.list_snapshots()["snapshots"]
+            if item["source"] == "checkpoint"
+        }
+
+    items = points()
+    assert items[first]["display_name"] == name
+    assert items[second]["display_name"] == name + "-2"
+    assert items[first]["filename"] != items[second]["filename"]
+    site.service.update_metadata(first, {"display_name": "保留名称"})
+    site.service._prepare_directories()
+    assert points()[first]["display_name"] == "保留名称"
+    assert (
+        site.service.update_metadata(first, {"display_name": None})["display_name"]
+        == name
+    )
+    third = finish(site, snapshot_id=first)["operation_id"]
+    assert points()[third]["display_name"] == f"checkpoint-{first[:8]}"
+
+
 def test_snapshot_cycle(site):
     assert site.client.post(BASE + "/rollback").status_code == 404
     op = finish(site)["operation_id"]
@@ -1083,7 +1184,7 @@ def test_snapshot_cycle(site):
     items = site.client.get(url).json["data"]["snapshots"]
     assert {i["kind"] for i in items} == {"directory", "zip"}
     directory = next(i for i in items if i["kind"] == "directory")
-    assert directory["display_name"] == directory["filename"]
+    assert directory["display_name"] == f"checkpoint-{site.id[:8]}"
     assert directory["source"] == "checkpoint"
     site.service.update_metadata(op, {"tags": ["checkpoint"]})
     assert (
@@ -1141,7 +1242,7 @@ def test_named_creates_reconcile_without_logs_after_restart(site, monkeypatch):
     monkeypatch.setattr(site.service.control, "status", lambda: {"ready": True})
     monkeypatch.setattr(rcon_service, "create_snapshot", send)
     site.service.monitor.limit = 4
-    labels = ["第一次 登月", "第一次 登月", "../World.zip", None]
+    labels = ["第一次 登月", "第二次 登月", "../World.zip", None]
     for i, label in enumerate(labels):
         body = {"display_name": label} if label else {}
         body.update(description=f"步骤 {i}", tags=["同名", str(i)])

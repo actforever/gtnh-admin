@@ -195,7 +195,16 @@ class ControlInfoResponseSchema(ApiResponseSchema):
 
 
 class SnapshotQuerySchema(Schema):
-    snapshot_id = fields.UUID(required=True)
+    snapshot_id = fields.UUID()
+    target = fields.String(
+        validate=validate.Length(min=1, max=255),
+        metadata={"description": "显示名称、至少 4 位的唯一 ID 前缀或完整 UUID"},
+    )
+
+    @validates_schema
+    def check_target(self, data, **kwargs):
+        if len(data) != 1 or ("target" in data and not data["target"].strip()):
+            raise ValidationError("请指定 snapshot_id 或 target，二者不能同时传入")
 
 
 class SnapshotDeleteSchema(Schema):

@@ -140,7 +140,10 @@ def list_snapshots():
 @_response(RestoreResponseSchema, HTTPStatus.ACCEPTED)
 def restore(arguments):
     """恢复指定快照，保留当前存档为新快照。"""
-    result = dispatch("snapshot.restore", str(arguments["snapshot_id"]))
+    if "target" in arguments:
+        result = dispatch("snapshot.restore", None, arguments["target"].strip())
+    else:
+        result = dispatch("snapshot.restore", str(arguments["snapshot_id"]))
     return response.ok(result, message="已提交恢复操作"), HTTPStatus.ACCEPTED
 
 

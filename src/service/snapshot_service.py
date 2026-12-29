@@ -9,7 +9,7 @@ import sqlite3
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import gevent
 import portalocker
@@ -165,12 +165,7 @@ class GTNHSnapshotService:
             "id": row["id"],
             "kind": row["kind"],
             "filename": row["filename"],
-            "display_name": row["display_name"]
-            or (
-                row["filename"].removesuffix(".zip")
-                if row["kind"] == "zip"
-                else row["filename"]
-            ),
+            "display_name": row["display_name"] or model.default_name(row),
             "description": row["description"],
             "size": row["size"],
             "created_at": datetime.fromtimestamp(row["mtime_ns"] / 1e9, timezone.utc),
@@ -191,7 +186,8 @@ class GTNHSnapshotService:
         items = self.sync_archives()
         with _storage(), model.database(self.workspace) as db:
             rows = db.execute(
-                """SELECT s.*, h.snapshot_key, h.expired FROM snapshot s
+                """SELECT s.*, h.snapshot_key, h.expired, h.snapshot_id AS target_id
+                FROM snapshot s
                 JOIN snapshot_restore h ON h.id=s.id
                 WHERE h.server_dir=? AND s.kind='directory'
                 AND s.status='ready' AND h.expired=0
@@ -204,6 +200,10 @@ class GTNHSnapshotService:
         items.sort(key=lambda item: item["created_at"], reverse=True)
         return {"count": len(items), "snapshots": items}
 
+    def check_name(self, db, name, exclude=None):
+        if name in model.snapshot_names(db, self.server, exclude):
+            raise SnapshotConflict("快照名称已存在，请使用其他名称")
+
     def update_metadata(self, snapshot_id, changes):
         self._configured()
         with (
@@ -214,8 +214,11 @@ class GTNHSnapshotService:
             require_directory(self.server)
             _file_io(scan, self.workspace, self.server, self.create_timeout)
             with model.database(self.workspace) as db:
+                db.execute("BEGIN IMMEDIATE")
                 row = db.execute(
-                    "SELECT * FROM snapshot WHERE id=?", (snapshot_id,)
+                    """SELECT s.*,h.snapshot_id AS target_id FROM snapshot s
+                    LEFT JOIN snapshot_restore h ON h.id=s.id WHERE s.id=?""",
+                    (snapshot_id,),
                 ).fetchone()
                 if row and row["kind"] == "directory":
                     point = db.execute(
@@ -226,6 +229,12 @@ class GTNHSnapshotService:
                         raise SnapshotNotFound("快照不存在")
                 if not row or row["status"] == "missing":
                     raise SnapshotNotFound("快照不存在，请刷新列表")
+                if "display_name" in changes:
+                    self.check_name(
+                        db,
+                        changes["display_name"] or model.default_name(row),
+                        snapshot_id,
+                    )
                 if "tags" in changes:
                     changes = {**changes, "tags": json.dumps(changes["tags"])}
                 columns = [
@@ -239,7 +248,9 @@ class GTNHSnapshotService:
                     (*(changes[name] for name in columns), snapshot_id),
                 )
                 row = db.execute(
-                    "SELECT * FROM snapshot WHERE id=?", (snapshot_id,)
+                    """SELECT s.*, h.snapshot_id AS target_id FROM snapshot s
+                    LEFT JOIN snapshot_restore h ON h.id=s.id WHERE s.id=?""",
+                    (snapshot_id,),
                 ).fetchone()
         return self._snapshot_item(row)
 
@@ -352,6 +363,7 @@ class GTNHSnapshotService:
     def _index_point(self, op, path, key):
         size, stamp = _file_io(point_info, path)
         with model.database(self.workspace) as db:
+            db.execute("BEGIN IMMEDIATE")
             model.index_point(db, op, key, size, stamp)
 
     def _clean_expired(self):
@@ -426,7 +438,40 @@ class GTNHSnapshotService:
         if self.control.maintenance_service_state() != "stopped":
             raise SnapshotConflict("请先停止服务并等待服务停止完成")
 
-    def restore(self, snapshot_id):
+    def _resolve_target(self, target):
+        # 完整 UUID 始终能消除短 ID 和显示名称之间的歧义。
+        compact = target.replace("-", "").lower()
+        prefix = ""
+        if re.fullmatch(r"[0-9a-f]{4,32}", compact):
+            canonical = str(UUID(compact.ljust(32, "0")))
+            if "-" not in target or (
+                not target.endswith("-") and canonical.startswith(target.lower())
+            ):
+                prefix = compact
+        rows = self.list_snapshots()["snapshots"]
+        if len(prefix) == 32 and any(item["id"] == canonical for item in rows):
+            return canonical
+        named = [
+            item
+            for item in rows
+            if item["display_name"] == target and item["status"] != "failed"
+        ]
+        if len(named) > 1:
+            raise SnapshotConflict("存在多个同名快照，请使用快照 ID 恢复")
+        matches = {item["id"] for item in named}
+        if prefix:
+            matches.update(
+                item["id"]
+                for item in rows
+                if item["id"].replace("-", "").startswith(prefix)
+            )
+        if len(matches) > 1:
+            raise SnapshotConflict("匹配到多个快照，请使用完整快照 ID 恢复")
+        if not matches:
+            raise SnapshotNotFound("未找到匹配的快照，请核对名称或 ID")
+        return matches.pop()
+
+    def restore(self, snapshot_id, target=None):
         self._configured()
         lock = maintenance_lock(self.workspace)
         with _storage():
@@ -440,6 +485,8 @@ class GTNHSnapshotService:
                 require_directory(self.server)
                 self._migrate_storage()
                 self._prepare_directories()
+                if target is not None:
+                    snapshot_id = self._resolve_target(target)
                 key = None
                 with model.database(self.workspace) as db:
                     point = db.execute(
@@ -528,6 +575,7 @@ class GTNHSnapshotService:
             key = snapshot_key(saved)
             size, stamp = _file_io(point_info, saved)
             with model.database(self.workspace) as db:
+                db.execute("BEGIN IMMEDIATE")
                 model.index_point(db, op, key, size, stamp)
                 result_state = "starting_service" if restart_after else "succeeded"
                 result = db.execute(

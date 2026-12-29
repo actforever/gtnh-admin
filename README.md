@@ -290,10 +290,10 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 | GET /api/v1/snapshot/list | 按 created_at 倒序返回 snapshots。未完成的手动任务取提交时间，其余取文件或目录修改时间。kind 为 zip 或 directory，count 包括 creating、failed、pending、ready 和 invalid |
 | POST /api/v1/snapshot/metadata | JSON 传入 snapshot_id，并指定 display_name、description、tags 中的至少一项。只更新传入的字段 |
 | POST /api/v1/snapshot/delete?snapshot_id=UUID | 永久删除一个或多个快照，批量时重复传入 snapshot_id |
-| POST /api/v1/snapshot/restore?snapshot_id=UUID | 恢复指定快照，202 返回 operation_id |
+| POST /api/v1/snapshot/restore?snapshot_id=UUID | 也可用 `?target=my_backup` 传显示名称、唯一短 ID 或完整 UUID，两个参数二选一，202 返回 operation_id |
 | GET /api/v1/snapshot/status | 查询最近一次恢复状态，可用 operation_id 指定单个任务 |
 
-创建时的 `display_name` 去除首尾空白后须为 1 至 80 个字符。允许同名和空格。后端只发送 `backup start <随机 ID>`，ZIP 校验通过后按 UUID 绑定显示名称。未指定名称时默认显示文件名中的随机 ID。同名快照可按创建时间和快照 ID 区分，恢复或删除使用快照 ID。默认展示名去掉 ZIP 文件名末尾的 `.zip`，不修改实际文件、目录快照名或手动指定的名称。清空展示名称后恢复默认显示。
+创建时的 `display_name` 去除首尾空白后须为 1 至 80 个字符。允许空格。创建、改名和清空名称时检查最终显示名称，创建中的名称也会占用，冲突返回业务码 1203。后端只发送 `backup start <随机 ID>`，ZIP 校验通过后按 UUID 绑定显示名称。未指定名称时默认显示文件名中的随机 ID。默认展示名去掉 ZIP 文件名末尾的 `.zip`，不修改实际文件、目录快照名或手动指定的名称。清空展示名称后恢复默认显示。
 
 创建和更新都接受 `tags` 字符串数组和最多 500 个字符的 `description`。标签去除首尾空白并按首次出现顺序去重，不接受空标签。传入 `[]` 清空标签，传入 `""` 或 `null` 清空描述。更新不会改动原文件。
 
@@ -302,10 +302,10 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 批量删除示例为 `POST /api/v1/snapshot/delete?snapshot_id=UUID1&snapshot_id=UUID2`。传入不同的完整 UUID。整批预检失败时不删除任何快照。执行阶段按参数顺序逐个删除，出错即停止，已删除的快照无法撤销。遇到报错或超时请重新查询列表。
 
 1. “开始创建快照”（202，`accepted=true`）表示新任务已提交，文件完成后才会在列表中显示 ready。提交请求重叠或达到并发上限时返回“当前正在创建其他快照”（HTTP 200，业务码 1103）。游戏服务报告已有备份时也返回同一业务码，并保留 `accepted=false`。默认同时允许 1 个创建任务，可用 gtnh.snapshot.max_concurrent 调整，仅统计手动任务。成功提交时 data.id 返回完整 UUID。列表包含 creating 和 failed，未就绪任务大小以 0 表示。内核每 5 秒检查创建中的任务，超过 gtnh.snapshot.create_timeout（默认 600 秒）且仍无有效文件则失败并释放手动名额，迟到的有效 ZIP 可恢复为 ready。缺少完成日志时，从开始日志时间起保护停服、恢复和删除，最长一个 create_timeout 窗口。仍检测到写入中的 ZIP 时继续保护。
-2. 恢复时传入列表中的完整 id。服务须为 started 或 stopped。在线恢复会自动停服、切换并重启。恢复期间 server status 返回 restoring。需要改变服务状态的操作、资源清理、快照创建、删除、修改元数据、再次恢复及白名单增删均返回 HTTP 200 和业务码 1103 或 1203。快照列表和任务状态仍可查询。
+2. 恢复时通过 `snapshot_id` 指定完整 UUID，或通过 `target` 指定名称或 ID。完整 UUID 优先匹配已有 ID，短 ID 至少 4 位。名称去除首尾空白后区分大小写精确匹配。历史重名或名称与短 ID 匹配到多个快照时返回 1203，请改用完整 UUID。服务须为 started 或 stopped。在线恢复会自动停服、切换并重启。恢复期间 server status 返回 restoring。需要改变服务状态的操作、资源清理、快照创建、删除、修改元数据、再次恢复及白名单增删均返回 HTTP 200 和业务码 1103 或 1203。快照列表和任务状态仍可查询。
 3. 轮询 snapshot/status?operation_id=UUID。成功为 succeeded。等待游戏就绪超时为 succeeded_start_timeout，同一次启动后续就绪可更新为 succeeded。启动失败时 succeeded_start_failed 表示存档已切换。failed 时查看 error，recovery_required 须先[人工核对目录](docs/deployment.md#快照部署与故障处理)。
 
-每次成功切换会将原存档保存为目录快照，ID 等于本次 operation_id。可用同一个 restore 接口再次恢复。gtnh.snapshot.max_pre_restore 默认保留最近 5 份目录快照，ZIP 的保留由模组管理。文件身份变化后会分配新 ID，原有展示名称和描述不会继承。
+每次成功切换会将原存档保存为目录快照，ID 等于本次 operation_id。还原点默认显示为 `checkpoint-<目标快照 ID 前 8 位>`，手动改名优先。生成名称已被占用时依次追加 `-2`、`-3` 等后缀。可用同一个 restore 接口再次恢复。gtnh.snapshot.max_pre_restore 默认保留最近 5 份目录快照，ZIP 的保留由模组管理。文件身份变化后会分配新 ID，原有展示名称和描述不会继承。
 
 SQLite 位于 runtime/gtnh/data.db。World/、visualprospecting/ 与游戏根目录下的 .gtnh-admin/ 必须支持同一挂载内重命名。升级前停止旧 kernel 并保留完整副本。旧接口已移除，不提供操作历史或独立回滚。
 
