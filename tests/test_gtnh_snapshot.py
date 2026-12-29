@@ -1503,6 +1503,100 @@ def test_legacy_snapshot_config(config_file, monkeypatch):
         load_config()
 
 
+@pytest.mark.parametrize("mode", ["restart", "replace", "cleanup", "idle"])
+def test_stdout_rotates_blocked_stream_and_replays_done(site, monkeypatch, mode):
+    from gevent.event import Event
+    from gevent.socket import socketpair
+
+    from core import stdout
+    from core.signal import Signal
+
+    kernel = site.client.application.extensions["core"]
+    attrs = {"StartedAt": "2099-01-01T00:00:00Z"}
+    container = SimpleNamespace(id="a", status="running", attrs={"State": attrs})
+    current = container
+    monkeypatch.setattr(
+        kernel.control, "_state", lambda: control.ContainerState(current)
+    )
+    old, writer = socketpair()
+    opened = Event()
+    closed = Event()
+    switched = Event()
+    paused = Event()
+    streams = []
+    logs = [
+        (
+            "2099-01-01T00:00:01Z",
+            "[00:00:01] [Server thread/INFO]: Starting minecraft server version 1.7.10",
+        )
+    ]
+
+    def read(since, *, follow=False):
+        if not follow:
+            yield from logs
+            if current is None:
+                paused.set()
+            return
+        streams.append(since)
+        if len(streams) == 1:
+            try:
+                opened.set()
+                old.recv(1)  # 模拟停服后旧 socket 仍然阻塞
+            finally:
+                old.close()
+                closed.set()
+        else:
+            assert closed.is_set()
+            yield from logs
+            switched.set()
+            Event().wait()
+
+    monkeypatch.setattr(kernel.control, "iter_stdout", read)
+    if mode == "idle":
+        monkeypatch.setattr(stdout, "_IDLE_SECONDS", 0.2)
+    observe = Signal("server.observe")
+    kernel.dispatch(observe)
+    owner = gevent.spawn(kernel.listener.watch)
+    try:
+        assert opened.wait(timeout=3)
+        kernel.dispatch(observe)
+        gevent.sleep(0.01)
+        assert not closed.is_set()
+        if mode == "cleanup":
+            current = None
+            kernel.dispatch(observe)
+            assert paused.wait(timeout=3) and closed.is_set()
+            assert len(streams) == 1
+            current = container
+        if mode in ("cleanup", "replace"):
+            container.id = "b"
+        if mode in ("cleanup", "restart"):
+            attrs["StartedAt"] = "2099-01-01T00:00:02Z"
+        op = kernel.lifecycle.track("server.start", None)
+        logs.append(
+            (
+                "2099-01-01T00:00:03Z",
+                "[00:00:03] [Server thread/INFO]: Done (4.059s)! "
+                'For help, type "help" or "?"',
+            )
+        )
+        kernel.dispatch(observe)
+        assert switched.wait(timeout=3)
+        assert streams == [logs[0][0], logs[-1][0]]
+        assert kernel.control.status()["ready"]
+        with model.database(site.workspace) as db:
+            rows = db.execute("SELECT type,payload FROM event ORDER BY id").fetchall()
+        assert [r["type"] for r in rows] == [
+            "gtnh.server.starting",
+            "gtnh.server.started",
+        ]
+        assert json.loads(rows[-1]["payload"])["operation_ids"] == [op]
+    finally:
+        owner.kill()
+        writer.close()
+        old.close()
+
+
 def test_follow_takeover_replay_and_delayed_archive(site, monkeypatch):
     from gevent.event import Event
 

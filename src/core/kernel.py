@@ -52,6 +52,8 @@ class Kernel:
         )
         self.last_container = None
         self.listener = StdoutListener(self.control, self.dispatch)
+        self.observed_start = object()  # 首次观测也要通知，包括当前没有容器。
+        self.subscriptions.subscribe(("container.instance",), self.listener.switch)
         if self.snapshot.server:
             self.snapshot.monitor = SnapshotHandler(
                 self.snapshot, settings["max_concurrent"], self.listener
@@ -99,6 +101,9 @@ class Kernel:
         exit_info, startup_id, state = self.control.observe()
         # Docker I/O 期间可能刚登记了新恢复，不能把旧观测应用到新任务。
         stale = self.start_check.is_set()
+        if startup_id != self.observed_start:
+            self.subscriptions.notify("container.instance", startup_id)
+            self.observed_start = startup_id
         self.lifecycle.observe(exit_info)
         identity = (startup_id, state.name)
         if stale:

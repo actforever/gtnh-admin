@@ -15,6 +15,11 @@ class Subscriptions:
         for topic in topics:
             self.listeners.setdefault(topic, []).append(wake)
 
+    def notify(self, topic, *args):
+        """仅用于内核内部观测，不写入对外的业务事件流。"""
+        for callback in self.listeners.get(topic, ()):
+            callback(*args)
+
     @contextmanager
     def transaction(self, connection):
         wakeups = set()
