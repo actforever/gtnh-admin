@@ -15,7 +15,7 @@ if (-not (Test-Path -LiteralPath config.yaml)) {
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
 | app.name | APP_NAME | 必填，非空应用名称 |
-| app.worker_host | APP_WORKER_HOST | 可选，设置后只转发 GTNH 接口到指定主机的 8000 端口。网关跳过本地 GTNH 业务配置，内核必须留空（省略此项）并配置 RCON 和驱动。 |
+| app.kernel_host | APP_KERNEL_HOST | 可选，设置后只转发 GTNH 接口到指定主机的 8000 端口。网关跳过本地 GTNH 业务配置，内核必须留空（省略此项）并配置 RCON 和驱动。 |
 | app.host | APP_HOST | 必填，HTTP 监听地址，不含空白 |
 | app.port | APP_PORT | 必填，1–65535 的整数 |
 | app.docs.enabled | APP_DOCS_ENABLED | true；Swagger UI 在 /docs，OpenAPI 在 /api/v1/openapi.json |
@@ -52,7 +52,7 @@ RCON 是 GTNH 管理的必备能力，连接配置位于 gtnh.rcon。接口路�
 | gtnh.snapshot.server_dir | GTNH_SNAPSHOT_SERVER_DIR | 空字符串，配置后须为后端本机绝对目录，如 /app/runtime/server |
 | gtnh.snapshot.max_concurrent | GTNH_SNAPSHOT_MAX_CONCURRENT | 手动提交时允许的并发创建总数，正整数，默认 1，仅计入手动任务 |
 | gtnh.snapshot.create_timeout | GTNH_SNAPSHOT_CREATE_TIMEOUT | 手动任务确认期限和每条未配对备份日志的保护期限，正整数秒，默认 600 |
-| gtnh.snapshot.max_pre_restore | GTNH_SNAPSHOT_MAX_PRE_RESTORE | 每个游戏目录保留的操作前存档数，正整数，默认 5。修改后重启所有 worker |
+| gtnh.snapshot.max_pre_restore | GTNH_SNAPSHOT_MAX_PRE_RESTORE | 每个游戏目录保留的操作前存档数，正整数，默认 5。修改后重启 kernel |
 
 兼容旧 gtnh.backup 配置节和 GTNH_BACKUP_* 环境变量。原 max_rollback_points 改为 max_pre_restore。请勿同时声明新旧 YAML 节或重复指定保留数。同一字段以新环境变量优先，其次旧环境变量，最后读取 YAML。
 
@@ -136,7 +136,7 @@ YAML 中请使用未加引号的布尔值。设置 `proxychains: true` 时，控
 
 restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)，不是 gtnh-admin 对失败 API 操作的自动重试；POST stop 保留容器。处于 restarting 的容器也会先停止；stop 不覆盖容器 StopTimeout 或 Engine 默认宽限期，等待到期由 Engine 终止进程。stop 成功后不追加状态确认查询。退出码和 OOM 记录不阻止再次启动。
 
-参数只在创建容器时应用。若需更换镜像、挂载或其他创建参数，请先备份并核对持久化数据，停止游戏并确认 stopped，调用 POST /api/v1/server/cleanup 清理旧容器，再更新配置并重启全部 worker。新配置加载后，首次 validate、start 或 restart 会在缺失时创建实例。普通 restart 不会重建容器。
+参数只在创建容器时应用。若需更换镜像、挂载或其他创建参数，请先备份并核对持久化数据，停止游戏并确认 stopped，调用 POST /api/v1/server/cleanup 清理旧容器，再更新配置并重启 kernel。新配置加载后，首次 validate、start 或 restart 会在缺失时创建实例。普通 restart 不会重建容器。
 
 ## 旧配置迁移
 
@@ -152,7 +152,7 @@ restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/
 - container_name 移到 driver.config.container.container_name，并配置 image 和持久化挂载。
 - 删除旧 GTNH_CONTROL_ENGINE_URL/CONTAINER_NAME/CERT_DIR/DRIVER 环境变量。
 - 升级时从 container 中删除 entrypoint、command、labels、pids_limit、tty、stdin_open、read_only 和 init，即使值为 null 或空映射也要删除。启用 GTNH 时这些旧键会触发未知字段错误。对应环境变量不再读取。
-- 直接使用配置的 container_name 管理同名容器，不再校验归属标签；旧 operation.lock、owner、owner.lock、operation.json 不再读取，残留无需清理。升级后重启所有 worker。
+- 直接使用配置的 container_name 管理同名容器，不再校验归属标签；旧 operation.lock、owner、owner.lock、operation.json 不再读取，残留无需清理。升级后重启 api 和 kernel。
 
 ## 运行目录与日志
 

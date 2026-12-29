@@ -10,9 +10,11 @@
 
 ## Compose 部署
 
-同一镜像启动 backend 与 worker。仅 backend 向宿主机发布 8000 端口，worker 在 Compose 网络内使用 8000 端口。只运行一个 worker，勿向外发布其端口。backend 配置 APP_WORKER_HOST=worker，worker 不设置此项。游戏目录、运行目录、引擎挂载与 RCON 配置均放在 worker。健康探针分别检查各容器自身，网关健康不保证内核可用。禁用模块时在两个服务中同步设置开关。
+同一镜像启动 api 与 kernel。仅 api 向宿主机发布 8000 端口，kernel 在 Compose 网络内使用 8000 端口。只运行一个 kernel，勿向外发布其端口。api 配置 APP_KERNEL_HOST=kernel，kernel 不设置此项。游戏目录、运行目录、引擎挂载与 RCON 配置均放在 kernel。健康探针分别检查各容器自身，网关健康不保证内核可用。禁用模块时在两个服务中同步设置开关。
 
-迁移前先停止旧 Compose 项目并备份游戏目录和 runtime。新项目名称会改变默认网络与服务名，已部署的客户端应核对后端地址。不要让两个项目同时操作游戏。单机独立模式可直接使用 sh deploy/run_worker.sh，另起网关时给网关设置 APP_WORKER_HOST，内核必须在该主机 8000 端口监听。
+从旧版升级时，先在原目录执行 docker compose down，再修改 compose.yml。将 backend、worker 服务分别改名为 api、kernel，同步修改 depends_on、启动脚本 deploy/run_kernel.sh 和 APP_KERNEL_HOST=kernel。旧变量 APP_WORKER_HOST 和 YAML 配置 app.worker_host 已停用，后者改为 app.kernel_host。默认发布 0.0.0.0:8000，接口无鉴权，请限制可访问的来源。
+
+迁移前先停止旧 Compose 项目并备份游戏目录和 runtime。新项目名称会改变默认网络与服务名，已部署的客户端应核对后端地址。不要让两个项目同时操作游戏。单机独立模式可直接使用 sh deploy/run_kernel.sh，另起网关时给网关设置 APP_KERNEL_HOST，内核必须在该主机 8000 端口监听。
 
 升级时同步更新本地 compose.yml 中的 GTNH_CONTROL_* 为 GTNH_SERVER_*，并将自定义 config.yaml 中的 gtnh.control 改为 gtnh.server。
 
@@ -20,7 +22,7 @@
 
 首次部署时执行 `cp compose.example.yml compose.yml`，再编辑本地配置。仓库只跟踪 [Compose 模板](../compose.example.yml)。从旧版升级前先将现有 `compose.yml` 备份到仓库外，更新后恢复本地配置并对照模板检查差异。
 
-将 `compose.yml` 中 `GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES` 和 worker `/gtnh` 挂载的 `source` 都改为同一宿主机绝对路径，例如 `/home/hank/GTNH`。该目录须已存在，包含游戏存档及备份。后端通过 `GTNH_SNAPSHOT_SERVER_DIR=/gtnh` 访问它。
+将 `compose.yml` 中 `GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES` 和 kernel `/gtnh` 挂载的 `source` 都改为同一宿主机绝对路径，例如 `/home/hank/GTNH`。该目录须已存在，包含游戏存档及备份。后端通过 `GTNH_SNAPSHOT_SERVER_DIR=/gtnh` 访问它。
 
 **默认的独立挂载不支持跨挂载恢复存档。** 需要恢复时，按[快照部署说明](#快照部署与故障处理)改用共享父目录挂载。
 
@@ -33,7 +35,7 @@ test -d ./runtime || mkdir -m 0750 ./runtime
 docker compose config -q
 docker compose up -d --build
 docker compose ps
-docker compose logs --tail=50 backend worker
+docker compose logs --tail=50 api kernel
 curl -fsS http://127.0.0.1:8000/api/v1/health
 ```
 
@@ -92,7 +94,7 @@ gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENA
 
 ## 独立文档地址
 
-设置 APP_DOCS_HOST 和 APP_DOCS_PORT 后重启所有 worker。独立监听时，主端口访问 /docs 应返回 404，文档端口访问 /docs 和 /api/v1/openapi.json 应返回 200，访问 /api/v1/health 应返回 404。健康探针继续使用主端口。容器内如需映射文档端口，可设置 APP_DOCS_HOST=0.0.0.0、APP_DOCS_PORT=8001 并使用 `-p 127.0.0.1:8001:8001` 限制到宿主机本地。
+设置 APP_DOCS_HOST 和 APP_DOCS_PORT 后重启 api。独立监听时，主端口访问 /docs 应返回 404，文档端口访问 /docs 和 /api/v1/openapi.json 应返回 200，访问 /api/v1/health 应返回 404。健康探针继续使用主端口。容器内如需映射文档端口，可设置 APP_DOCS_HOST=0.0.0.0、APP_DOCS_PORT=8001 并使用 `-p 127.0.0.1:8001:8001` 限制到宿主机本地。
 
 ## Docker 生命周期
 
@@ -118,7 +120,7 @@ volumes:
 
 container_name 可选：显式配置的名称直接作为控制目标，已有同名容器也会被管理；未配置时在 runtime/gtnh/container_name 生成并保存名称。后续配置值优先，详见配置说明。
 
-为 gtnh-admin 持久挂载 /app/runtime，容器默认以 root（UID 0）运行，宿主机 bind mount 必须可写。自动生成的容器名位于 /app/runtime/gtnh/container_name，所有 worker 共享此目录和同一配置。container_name.lock 仅用于首次名称生成，不参与启停；不要在运行时删除名称文件或名称锁文件。
+为 gtnh-admin 持久挂载 /app/runtime，容器默认以 root（UID 0）运行，宿主机 bind mount 必须可写。自动生成的容器名位于 /app/runtime/gtnh/container_name，内核重启时复用此目录和配置。container_name.lock 仅用于首次名称生成，不参与启停；不要在运行时删除名称文件或名称锁文件。
 
 以下仅供已准备好配置文件与可写 runtime 目录的 Linux 隔离环境使用：
 
@@ -167,15 +169,15 @@ status/info 同步访问 Engine，不创建查询任务、不等启停任务。E
 
 后台错误日志包含动作和安全业务错误。启动请求未确认时保留保护标记。普通 start/stop 后不追加查询，实际状态由 status 核对。创建前检查本地镜像，启停前拒绝不安全停止信号及 AutoRemove。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。容器已退出不保证世界已保存。
 
-worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断。旧 operation.lock、operation.json、owner、owner.lock 不再使用，即使残留也不会阻止操作。升级须重启全部 worker，持久化 container_name 保留自动生成的目标名称。
+kernel 退出不会自动恢复任务；新请求以 Docker 实况重新判断。旧 operation.lock、operation.json、owner、owner.lock 不再使用，即使残留也不会阻止操作。升级须重启 kernel，持久化 container_name 保留自动生成的目标名称。
 
 启停请求不串行化，Engine 处理冲突；多步 start/stop/restart 不保证组合原子性。接受请求不代表执行成功，失败见日志。
 
 ## 快照部署与故障处理
 
-升级前停止旧 worker，确认没有进行中的创建或恢复任务，备份整个 runtime/gtnh 与游戏存档。SQLite 将 backups 或 backup 迁移为 snapshot，backup_history 或 restore_operations 迁移为 snapshot_restore，backup_stream 迁移为 snapshot_stream，恢复任务的 backup_id 改为 snapshot_id。新旧表同时存在时中止迁移。
+升级前停止旧 kernel，确认没有进行中的创建或恢复任务，备份整个 runtime/gtnh 与游戏存档。SQLite 将 backups 或 backup 迁移为 snapshot，backup_history 或 restore_operations 迁移为 snapshot_restore，backup_stream 迁移为 snapshot_stream，恢复任务的 backup_id 改为 snapshot_id。新旧表同时存在时中止迁移。
 
-配置游戏目录后，服务在维护锁内将 runtime/gtnh/backup 重命名为 snapshot，再将其中的 rollback 重命名为 directories。若有未确认的存档切换，先按旧路径核对，处理后再重启。新旧目录冲突时不得覆盖。不要混用新旧 worker。调低 max_pre_restore 会清理超额目录快照，长期保存的存档请提前离线归档。
+配置游戏目录后，服务在维护锁内将 runtime/gtnh/backup 重命名为 snapshot，再将其中的 rollback 重命名为 directories。若有未确认的存档切换，先按旧路径核对，处理后再重启。新旧目录冲突时不得覆盖。不要混用新旧 kernel。调低 max_pre_restore 会清理超额目录快照，长期保存的存档请提前离线归档。
 
 **让 gtnh-admin 在同一个挂载内看到游戏目录和恢复工作区。** 先停服并保留独立备份。按下表准备数据，移除后端单独的 `/gtnh` 挂载，将 `/srv/gtnh-admin/runtime` 挂到 `/app/runtime`。在 Compose 的 `environment` 中将 `GTNH_SNAPSHOT_SERVER_DIR` 改为 `/app/runtime/server`，将 `GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES` 改为 `'["/srv/gtnh-admin/runtime/server:/gtnh"]'`。游戏容器的工作目录仍为 `/gtnh`。
 
@@ -193,8 +195,8 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 - GTNH 2.8.4 使用 ServerUtilities 2.2.2。核对模组配置的备份路径、额外探矿文件和 `only_snapshot_claimed_chunks=false`。仅备份认领区块时，ZIP 校验通过也不能保证世界完整。先用非生产 ZIP 检查内部确有 World/level.dat 和 visualprospecting/ 下的文件，其他目录不恢复。
 - 首次验收在隔离服触发备份，等列表返回 ready。分别验证 stopped 和 started 状态下的 restore：运行态应自动停止、切换并重新启动，server status 全程显示 restoring，外部启停返回 HTTP 200 和业务码 1103。恢复后检查两个目录、实际进服和写入权限，再从目录快照恢复并核对 directories/ 内保存的进度。对独立副本验证删除和轮换，切勿用唯一备份做删除测试。
 - 恢复成功后，operation_id 对应恢复前的目录快照。再次恢复时先把所选目录快照复制到 staging 后再切换，请预留一份完整存档的临时空间并核验复制后游戏用户的读写权限。每次成功及重启加载较小的保留上限时会淘汰超额快照。清理异常会记录日志，需离线核对残留目录。
-- `start-*.pending` 表示某次启动未确认。先停止相关 worker，核实控制端没有待完成的启动请求、服务确已停止且无其他写入者，再人工移走对应标记。不要仅凭一次 stopped 判断未确认请求已结束。
-- preparing 或 extracting 中断后，下一次持独占锁核对时任务标记 failed。切换中断或自动回退未完成时为 `recovery_required`，禁止启动、重启和再次切换。停止所有 worker，保留 data.db 及其日志文件、游戏目录和整个 snapshot/ 的副本，再离线核对 `snapshot_restore` 表中该任务的 id、snapshot_id、step。前两步依次移出 World 与 visualprospecting 至 directories/<任务 ID>，后两步从 staging/<任务 ID>（若为旧版中断，需核对旧目录布局） 移入同名目录。进程可能在重命名和记账之间退出，以实际内容为准。先把新数据另存，成对还原原存档并验证一致性。确认安全后仅将该任务的 state 更新为 failed、step 归零并记录处理原因，再重启所有 worker。无法确认时保持停服，勿直接删除数据库或覆盖目录。
+- `start-*.pending` 表示某次启动未确认。先停止相关 kernel，核实控制端没有待完成的启动请求、服务确已停止且无其他写入者，再人工移走对应标记。不要仅凭一次 stopped 判断未确认请求已结束。
+- preparing 或 extracting 中断后，下一次持独占锁核对时任务标记 failed。切换中断或自动回退未完成时为 `recovery_required`，禁止启动、重启和再次切换。停止 kernel，保留 data.db 及其日志文件、游戏目录和整个 snapshot/ 的副本，再离线核对 `snapshot_restore` 表中该任务的 id、snapshot_id、step。前两步依次移出 World 与 visualprospecting 至 directories/<任务 ID>，后两步从 staging/<任务 ID>（若为旧版中断，需核对旧目录布局） 移入同名目录。进程可能在重命名和记账之间退出，以实际内容为准。先把新数据另存，成对还原原存档并验证一致性。确认安全后仅将该任务的 state 更新为 failed、step 归零并记录处理原因，再重启 kernel。无法确认时保持停服，勿直接删除数据库或覆盖目录。
 
 ## 隔离验收
 
@@ -202,14 +204,14 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 2. stop 后核对保存日志、原 ID、挂载目录和卷，再次 stop 应返回 200 与“服务已经停止”，再 start 验证原 ID 及世界数据。
 3. restart 应保持容器 ID 不变，确认运行会话更新。停止失败不得继续启动。
 4. 慢停止时连续三次 stop，确认不发删除请求。停止完成后再次调用应返回“服务已经停止”。健康检查及 status 可响应。
-5. 模拟异常退出和 OOM，确认已退出容器可重新启动。模拟停止超时确认不继续重启。重启 worker 后，同名已有容器仍可操作。
+5. 模拟异常退出和 OOM，确认已退出容器可重新启动。模拟停止超时确认不继续重启。重启 kernel 后，同名已有容器仍可操作。
 6. 重建 gtnh-admin 并复用 runtime，确认自动生成的名称不变；添加显式配置后应优先使用配置的容器。
 
 本地使用真实 SDK 与模拟 Engine/回环服务验证失败、并发和响应契约。停止过程中的 404、短暂 stopping 状态与其他冲突由本地集成测试覆盖。真实 RCON、完整游戏就绪、世界保存、镜像构建和证书握手仍需用户在 Linux/NAS 的隔离服务器上验收。
 
 ### 服务阶段排查
 
-所有 GTNH 部署均需允许读取带时间戳的 stdout，并保留服务端 INFO 日志。升级后首次监听会补读已有日志。如果本次启动的 Done 标志已经被轮换清除，运行中的服务可能保持 starting，直到下一次正常启动。不要把 ready 用作卡服检测。升级时同时重启全部 worker。
+所有 GTNH 部署均需允许读取带时间戳的 stdout，并保留服务端 INFO 日志。升级后首次监听会补读已有日志。如果本次启动的 Done 标志已经被轮换清除，运行中的服务可能保持 starting，直到下一次正常启动。不要把 ready 用作卡服检测。升级时同时重启 api 和 kernel。
 
 ### 快照事件排查
 

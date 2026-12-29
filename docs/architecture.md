@@ -32,17 +32,17 @@ src 下平铺 api、core、service，包含生命周期控制（control_api.py/c
 
 DockerGTNHControl 在创建阶段覆盖镜像入口和命令，组装 Java 参数和可选的代理程序前缀（默认使用 proxychains4，也可指定文件名或容器内绝对路径），使用参数数组，不拼接 shell 脚本。Java 模块参数由整合包的 java9args.txt 提供。
 
-容器按准确名称识别。有效配置 container_name 优先，否则读取 runtime/gtnh/container_name；首次生成 UUID 名称，在 container_name.lock 内通过临时文件、fsync、原子替换持久化，保证多个 worker 共用同一名称。名称锁只用于首次生成，已有文件直接读取；无效文件不自动重置。配置名称不覆盖备用名称文件，取消配置后可复用原生成名称。
+容器按准确名称识别。有效配置 container_name 优先，否则读取 runtime/gtnh/container_name；首次生成 UUID 名称，在 container_name.lock 内通过临时文件、fsync、原子替换持久化，保证多个进程 共用同一名称。名称锁只用于首次生成，已有文件直接读取；无效文件不自动重置。配置名称不覆盖备用名称文件，取消配置后可复用原生成名称。
 
 POST start/stop/restart 同步查 Docker 实况，通过本次启动后的日志判断运行阶段。对外 state 使用 starting、started、stopping、stopped、restarting、unavailable，不暴露 Docker 原始状态。start 对运行且 ready 的服务返回“服务已经启动”，对处于 starting 阶段返回“服务正在启动”，对已停止服务提交启动任务。stop 对已停止服务返回“服务已经停止”，对运行服务提交停止任务。restart 依次停止并启动同一实例。需要执行的请求派发独立 gevent greenlet，返回 202、accepted=true、in_progress=true 和阶段文案。各启停请求不去重，启动、停止和重启遵循维护锁。
 
-validate 按准确名称检查容器，缺失时使用本地镜像创建，创建受共享维护锁和 engine.timeout 限制。start 和 restart 自动调用 validate。status 和 stop 在容器缺失时返回 stopped，不创建资源。已有容器沿用原配置，普通重启不会应用新的镜像、环境变量、端口或挂载。 多 worker 不串行化启停。后台重新核对名称和状态后固定 ID，restart 的两步不保证原子性。info 和存档维护内的状态检查始终只读。
+validate 按准确名称检查容器，缺失时使用本地镜像创建，创建受共享维护锁和 engine.timeout 限制。start 和 restart 自动调用 validate。status 和 stop 在容器缺失时返回 stopped，不创建资源。已有容器沿用原配置，普通重启不会应用新的镜像、环境变量、端口或挂载。 多进程 不串行化启停。后台重新核对名称和状态后固定 ID，restart 的两步不保证原子性。info 和存档维护内的状态检查始终只读。
 
 POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed 表示本次是否实际删除。Docker 驱动只删除名称匹配且处于 created 或 exited 的容器。容器不存在时返回 removed=false，不执行创建。服务未停止、维护锁冲突或启动结果未确认时返回 HTTP 200 和业务码 1103。清理全程持有独占维护锁，使用 engine.timeout 限制同步调用。检查名称后按固定 ID 删除，不强制停止，不删除卷。
 
 stop 对 running/restarting 不传 timeout，遵循容器 StopTimeout 或 Engine 默认宽限期，到期可由 Engine 发送 SIGKILL。启动和停止前检查 AutoRemove 及停止信号。created/exited 可直接启动，退出码和 OOM 不阻止复用。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。失败仅记录安全日志，不自动重试。
 
-不维护 operation.lock、operation.json、owner 或 owner.lock；旧文件不读取、不修改。后台不再对 start/stop 追加 inspect 或 reload，也不生成结果状态快照；只记录命令执行结果，服务状态由用户调用 status 查询。任务结果仅存于当前 greenlet，进程退出不恢复执行；后续请求重新读实况，不受历史任务影响。所有 worker 使用相同配置与 runtime，以复用持久化容器名。
+不维护 operation.lock、operation.json、owner 或 owner.lock；旧文件不读取、不修改。后台不再对 start/stop 追加 inspect 或 reload，也不生成结果状态快照；只记录命令执行结果，服务状态由用户调用 status 查询。任务结果仅存于当前 greenlet，进程退出不恢复执行；后续请求重新读实况，不受历史任务影响。内核重启时使用相同配置与 runtime，以复用持久化容器名。
 
 GET status 仅读取状态，data 含 state/running/ready/checked_at（不暴露 container_id）。存在活跃存档任务时优先从共享维护状态返回 restoring，不执行应用探测。其他情况下 Docker 负责进程实况，running 时通过 service_phase 判断本次启动进度。停止中的容器返回 stopping，已停止返回 stopped，不支持状态返回 unavailable。后台 409 不缓存、不回写已发出的 HTTP 响应。GET info 仅返回 healthy 与 elapsed_ms，异常说明放顶层 message，不输出底层驱动、URL、宿主机、环境、凭据或证书内容。
 
@@ -66,7 +66,7 @@ utils/config.py 安全加载固定位置 config.yaml，环境变量优先，停�
 
 ## 内核与事件
 
-部署时 backend 通过固定路由向 worker:8000 发起一次 HTTP 请求。worker 使用相同 Schema 校验输入并构造 Signal。不存在接受任意信号名称或驱动参数的公共接口。未设置 app.worker_host 时，应用在本地组装同一内核。
+部署时 api 通过固定路由向 kernel:8000 发起一次 HTTP 请求。kernel 使用相同 Schema 校验输入并构造 Signal。不存在接受任意信号名称或驱动参数的公共接口。未设置 app.kernel_host 时，应用在本地组装同一内核。
 
 Kernel 将 API 操作、stdout、补读结束和定时检查送入 gevent 队列。内核循环只做准入和窗口切换。空闲时允许进入快照提交或恢复窗口。提交返回或异常即释放提交窗口，恢复窗口保持到后台任务退出。网络与文件操作由发起请求的 greenlet、后台任务和线程池执行。维护锁、文件身份校验和恢复日志继续保护跨进程冲突与崩溃恢复。
 

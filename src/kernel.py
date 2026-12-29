@@ -14,7 +14,7 @@ def main():
 
     application = create_app()
     if "core" not in application.extensions and application.config.get("GTNH"):
-        raise RuntimeError("worker 不允许配置 APP_WORKER_HOST")
+        raise RuntimeError("kernel 不允许配置 APP_KERNEL_HOST")
     server = WSGIServer(
         (application.config["APP_HOST"], application.config["APP_PORT"]),
         application,

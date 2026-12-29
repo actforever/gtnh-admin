@@ -6,7 +6,7 @@ app:
   host: 127.0.0.1
   # APP_PORT：HTTP 监听端口。
   port: 8000
-  # worker_host: worker  # APP_WORKER_HOST，仅网关设置
+  # kernel_host: kernel  # APP_KERNEL_HOST，仅网关设置
   docs:
     # APP_DOCS_ENABLED：开启 /docs 和 /api/v1/openapi.json。
     enabled: true

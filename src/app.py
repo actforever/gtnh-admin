@@ -87,18 +87,18 @@ def create_app() -> Flask:
         from api.rcon_api import bp as rcon_bp
         from api.snapshot_api import bp as snapshot_bp
 
-        if settings.get("worker_host"):
+        if settings.get("kernel_host"):
             from api.gateway import forward
 
             @app.before_request
-            def route_to_worker():
+            def route_to_kernel():
                 if request.blueprint in {
                     event_bp.name,
                     control_bp.name,
                     rcon_bp.name,
                     snapshot_bp.name,
                 }:
-                    return forward(settings["worker_host"])
+                    return forward(settings["kernel_host"])
         else:
             from core.kernel import Kernel
 

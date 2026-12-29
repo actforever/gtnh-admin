@@ -37,7 +37,7 @@ def submit_tool_result(arguments): ...
 
 ## 内核
 
-- src 下平铺 api、core、service，HTTP 前缀为 /api/v1。Compose 的 backend 设置 APP_WORKER_HOST=worker，只转发已注册的 GTNH 路由并传递追踪头。只有 worker 挂载 runtime、游戏目录和 Docker 套接字并校验 RCON 密码。sh deploy/run_worker.sh 启动单实例 gevent 内核。开发时不设置 APP_WORKER_HOST 可内嵌内核。
+- src 下平铺 api、core、service，HTTP 前缀为 /api/v1。Compose 的 api 设置 APP_KERNEL_HOST=kernel，只转发已注册的 GTNH 路由并传递追踪头。只有 kernel 挂载 runtime、游戏目录和 Docker 套接字并校验 RCON 密码。sh deploy/run_kernel.sh 启动单实例 gevent 内核。开发时不设置 APP_KERNEL_HOST 可内嵌内核。
 
 ## 开发与验证
 
@@ -50,7 +50,7 @@ def submit_tool_result(arguments): ...
 - gevent 并发测试在 Windows 本地隔离子进程中执行，使用回环假 RCON 与真实 gevent HTTP 请求，避免 monkey patch 污染 pytest 主进程；Linux Gunicorn、Docker 和真实 GTNH 仍由用户验收。
 - 容器使用 Docker Hub 官方 Python 基础镜像，通过 pip 安装固定版本 uv，不引用 GHCR 镜像。
 - Linux/NAS 代理通过预定义 build args 传入，不写入 Dockerfile 的 ENV。
-- 根目录 `compose.yml` 默认发布到 `0.0.0.0:8000`，挂载 `./runtime` 到 `/app/runtime`、游戏根目录到 `/gtnh` 及宿主机 Docker 套接字。配置文件挂载与 `group_add` 默认注释。`GTNH_SNAPSHOT_SERVER_DIR=/gtnh`，worker 与游戏容器须共用同一游戏目录。恢复前须按部署文档将游戏目录与工作区放在同一挂载内。HTTP 无鉴权，部署时须限制访问，不使用本地 Engine 时移除套接字挂载。
+- 根目录 `compose.yml` 默认发布到 `0.0.0.0:8000`，挂载 `./runtime` 到 `/app/runtime`、游戏根目录到 `/gtnh` 及宿主机 Docker 套接字。配置文件挂载与 `group_add` 默认注释。`GTNH_SNAPSHOT_SERVER_DIR=/gtnh`，kernel 与游戏容器须共用同一游戏目录。恢复前须按部署文档将游戏目录与工作区放在同一挂载内。HTTP 无鉴权，部署时须限制访问，不使用本地 Engine 时移除套接字挂载。
 - 本地不调用 Docker（包括 config）。镜像构建和 Linux/NAS/GTNH 验收由用户在部署环境完成；准确记录未验证内容。
 - `health_check.enabled=false` 时健康接口为 404，Docker 部署必须禁用镜像探针（`--no-healthcheck`）；独立探针检测到模块关闭后明确失败且不发送 HTTP，不伪装健康。
 - 不提交虚拟环境、密钥、环境文件、缓存、日志或 IDE 状态。按当前用户要求，HTTP 接口暂不鉴权，未来统一实现；不设置独立 GTNH API token，不提供通用 shell、任意 RCON 命令或任意路径接口。
@@ -105,7 +105,7 @@ Co-authored-by: Codex <codex@openai.com>
 
 - app.docs.enabled / APP_DOCS_ENABLED 同时控制 /docs 和 /api/v1/openapi.json。app.docs.host/port 分别继承主地址。独立监听时仅提供只读文档，禁用 Try it out，主地址不提供文档，禁止通过 Host 头分流。业务 Blueprint 统一 /api/v1，健康检查 /api/v1/health。
 - GTNH 使用 `api/`、`service/` 子包，当前包含生命周期控制（`control_api.py`、`control_service.py`）、资源文件快照恢复（`snapshot_api.py`、`snapshot_service.py`）与 RCON（`rcon_api.py`、`rcon_service.py`）。初始化和全部 GTNH 接口跟随 gtnh.enabled；启动只初始化本地工作区，不连接 Engine。
-- runtime/ 启动时创建并被 Git 忽略；GTNH 使用 runtime/gtnh/。镜像默认以 root（UID 0）运行，/app/runtime 须对运行用户可写，所有 worker 共享目录与配置。
+- runtime/ 启动时创建并被 Git 忽略；GTNH 使用 runtime/gtnh/。镜像默认以 root（UID 0）运行，/app/runtime 须对运行用户可写，kernel 挂载运行目录并加载业务配置。
 - 生命周期配置为 gtnh.server.*，环境变量为 GTNH_SERVER_*。路径 /api/v1/server/*：GET status/info/logs，POST start/stop/restart/validate/cleanup。仅 logs 接受 lines 和 skip，按末尾分页读取标准输出与错误，不创建容器或推进监听游标，不提供任意目标接口。
 - driver 为对象，type=docker，config.engine/container 声明引擎与受限 Compose 风格参数。只使用 Engine 已有镜像，不拉取；未知配置项拒绝。
 - container_name 可省略、null 或空字符串。有效配置值优先；未配置时读取 runtime/gtnh/container_name，不存在才生成 gtnh-admin-<UUID>，在独立 container_name.lock 内原子持久化；已有名称直接读取，名称锁不用于启停。配置值不覆盖已有备用名称文件；生成文件损坏时拒绝重新生成，显式配置可覆盖。
@@ -123,7 +123,7 @@ Co-authored-by: Codex <codex@openai.com>
 - status 优先读取共享存档任务状态，存在活跃 restore 时返回 restoring。否则读取 Engine，data 返回 state/running/ready/checked_at（不暴露 container_id）。进程运行时使用 service_phase 中不早于 Docker StartedAt 的事件。启动完成为 started，开始停服为 stopping，进程退出才为 stopped。控制器不调用 RCON。
 - info 仅返回控制器 healthy 与 elapsed_ms，异常说明放顶层 message，不暴露 url、驱动类型、Engine/宿主机信息、凭据或证书；URL 配置仍只允许 Unix socket 或 HTTPS 双向 TLS。
 - 支持停止 restarting 容器。stop 不传 timeout，沿用 StopTimeout 或 Engine 默认宽限期，禁止无限等待。后台任务受 gtnh.server.timeout 限制，超时不取消 Engine 操作。复用 created/exited，不按退出码或 OOM 拦截。实际启停前校验停止信号及 AutoRemove，常规启停禁止删除容器或卷。普通 start/stop 后不追加查询。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。失败记录安全日志，不自动重试。
-- worker 退出不自动恢复任务；后续请求重新判断状态。名称生成锁随进程退出释放，文件可保留。升级须重启所有 worker，旧文件残留无需清理。
+- kernel 退出不自动恢复任务；后续请求重新判断状态。名称生成锁随进程退出释放，文件可保留。升级须重启 kernel，旧文件残留无需清理。
 - 本地用真实 SDK 加模拟 HTTP 验证缺失时创建、启停复用、失败和并发；覆盖重复请求独立提交、旧操作锁忽略、容器名跨进程复用与配置优先级。真实 Linux/Gunicorn/Engine/GTNH 验收由用户完成，见 docs/deployment.md。
 
 # Ponytail, lazy senior dev mode

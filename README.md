@@ -42,7 +42,7 @@ gtnh-admin/
 │   ├── service/                 # Docker、RCON、文件校验及恢复
 │   ├── model.py                 # SQLite 事务与迁移
 │   ├── schemas.py               # HTTP 契约
-│   ├── worker.py                # 独立内核入口
+│   ├── kernel.py                # 独立内核入口
 │   ├── common/
 │   │   ├── http/
 │   │   │   ├── schemas.py        # ApiResponseSchema
@@ -57,7 +57,7 @@ gtnh-admin/
 ├── scripts/                     # Python / JS / sh / PowerShell 脚本
 ├── deploy/                      # 部署配置与启动入口
 │   ├── gunicorn.conf.py          # Gunicorn/gevent 配置
-│   ├── run_worker.sh             # gevent 内核入口
+│   ├── run_kernel.sh             # gevent 内核入口
 │   ├── run_gunicorn.sh           # Gunicorn 启动脚本
 │   └── run_werkzeug.py           # Werkzeug 开发服务入口
 ├── Dockerfile                   # 后端镜像
@@ -161,15 +161,15 @@ export APP_PORT=8000
 
 ## 容器部署
 
-`backend` 在 8000 端口提供 API、文档和本地健康检查。它通过 `APP_WORKER_HOST=worker` 转交固定的 GTNH 路由并传递 X-Trace-ID。只有 `worker` 持有 Docker 套接字、RCON 密码、游戏目录和 SQLite 工作区。网关转发失败不会重试，写请求需先核对实际状态。
+`api` 在 8000 端口提供 API、文档和本地健康检查。它通过 `APP_KERNEL_HOST=kernel` 转交固定的 GTNH 路由并传递 X-Trace-ID。只有 `kernel` 持有 Docker 套接字、RCON 密码、游戏目录和 SQLite 工作区。网关转发失败不会重试，写请求需先核对实际状态。
 
-运行单个内核实例。单进程开发可直接运行 `uv run python src/app.py`，不设置 APP_WORKER_HOST。请勿将已部署的旧项目和新项目同时连接到同一存档。升级前停止旧服务并备份整个 runtime，沿用游戏目录和既有容器名称。
+运行单个内核实例。单进程开发可直接运行 `uv run python src/app.py`，不设置 APP_KERNEL_HOST。请勿将已部署的旧项目和新项目同时连接到同一存档。升级前停止旧服务并备份整个 runtime，沿用游戏目录和既有容器名称。
 
 首次部署时在项目根目录执行 `cp compose.example.yml compose.yml`，再编辑 `compose.yml`。Git 忽略本地配置。旧版升级前请先备份已有的 `compose.yml`。
 
 > **部署前请限制访问。** Compose 默认发布 `0.0.0.0:8000` 并挂载宿主机 Docker 套接字，HTTP 接口尚未鉴权。仅本机使用时将端口映射改为 `127.0.0.1:8000:8000`。仅测试 HTTP 时请移除套接字挂载，关闭 GTNH 不会取消挂载。
 
-将 Compose 中两处生效的 `/path/to/gtnh` 替换为同一个宿主机游戏根目录。worker 通过 `/gtnh` 访问快照。**需要恢复存档时**，先按[快照部署说明](docs/deployment.md#快照部署与故障处理)改用同一挂载。
+将 Compose 中两处生效的 `/path/to/gtnh` 替换为同一个宿主机游戏根目录。kernel 通过 `/gtnh` 访问快照。**需要恢复存档时**，先按[快照部署说明](docs/deployment.md#快照部署与故障处理)改用同一挂载。
 
 在 Linux/NAS 项目根目录的 `.env` 或宿主机环境中设置 `GTNH_RCON_PASSWORD`。仅试运行 HTTP 服务时参见[部署说明](docs/deployment.md#compose-部署)。
 
@@ -240,7 +240,7 @@ status 的 data 包含 state、running、ready、checked_at。state 使用 start
 
 GTNH 启用后，gevent 后台监听器持续跟随带时间戳的标准输出，无需配置快照目录。请保留 Server thread 和 Server Shutdown Thread 的 INFO 日志。当前进程输出 Done (...)! For help 后进入 started，输出 Stopping server 后进入 stopping，进程退出后才进入 stopped。此期间重复启停不会再提交任务。详情见[监听架构](docs/architecture.md#标准输出与事件)。
 
-runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，由内核维护。启动、停止和重启共享 maintenance.lock，恢复独占。旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启所有 worker；Docker 部署须持久挂载可写 /app/runtime。
+runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，由内核维护。启动、停止和重启共享 maintenance.lock，恢复独占。旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启 api 和 kernel；Docker 部署须持久挂载可写 /app/runtime。
 
 stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出则由 Engine 终止进程，stop 成功后保留容器、挂载目录和卷。后端任务超时不会取消 Engine 已收到的请求，也不自动重试。世界与配置仍须通过 volumes 持久化，镜像入口应能处理停止信号并及时保存，详见 [部署说明](docs/deployment.md)。
 
@@ -310,7 +310,7 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 
 每次成功切换会将原存档保存为目录快照，ID 等于本次 operation_id。可用同一个 restore 接口再次恢复。gtnh.snapshot.max_pre_restore 默认保留最近 5 份目录快照，ZIP 的保留由模组管理。文件身份变化后会分配新 ID，原有展示名称和描述不会继承。
 
-SQLite 位于 runtime/gtnh/data.db。World/、visualprospecting/ 与 runtime/gtnh/snapshot/ 必须支持同一挂载内重命名。升级前停止旧 worker 并保留完整副本。旧接口已移除，不提供操作历史或独立回滚。
+SQLite 位于 runtime/gtnh/data.db。World/、visualprospecting/ 与 runtime/gtnh/snapshot/ 必须支持同一挂载内重命名。升级前停止旧 kernel 并保留完整副本。旧接口已移除，不提供操作历史或独立回滚。
 
 业务码 1201/200 表示未配置目录，1202/200 表示快照或任务不存在，1203/200 表示状态冲突，1204/200 表示存储不可用。服务业务码中，1101 表示引擎不可用，1102 表示目标不存在，1103 表示操作冲突，1104 表示超时，1105 表示结果未确认。
 

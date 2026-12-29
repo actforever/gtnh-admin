@@ -50,7 +50,7 @@ def docs_address(settings):
 
 
 class _AppSchema(Schema):
-    worker_host = fields.String(
+    kernel_host = fields.String(
         validate=validate.Regexp(r"\A[a-zA-Z0-9][a-zA-Z0-9.-]*\Z")
     )
     docs = fields.Nested(_DocsSchema, required=True)
@@ -460,7 +460,7 @@ def load_config():
             if (
                 section == "gtnh"
                 and settings["enabled"]
-                and data["app"].get("worker_host")
+                and data["app"].get("kernel_host")
             ):
                 disabled[section] = {"enabled": True}
                 del data[section]
@@ -470,9 +470,14 @@ def load_config():
                 del data[section]
                 continue
         if section == "app":
+            if "APP_WORKER_HOST" in os.environ or "worker_host" in settings:
+                raise ConfigError(
+                    "请将 APP_WORKER_HOST 改为 APP_KERNEL_HOST，"
+                    "app.worker_host 改为 app.kernel_host"
+                )
             _override(
                 settings,
-                ("name", "host", "port", "worker_host"),
+                ("name", "host", "port", "kernel_host"),
                 "APP",
                 integers=("port",),
             )
