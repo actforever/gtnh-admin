@@ -351,7 +351,7 @@ def test_maintenance_and_info_do_not_create(engine):
     assert engine.client.get(BASE + "/info").status_code == 200
     with maintenance_lock(engine.control.workspace):
         assert engine.client.get(BASE + "/status").status_code == 200
-        assert engine.client.post(BASE + "/validate").status_code == 409
+        assert engine.client.post(BASE + "/validate").json["code"] == 1103
     assert writes(engine) == []
 
 
@@ -482,7 +482,7 @@ def test_stopped_container_stop_does_not_require_stop_configuration(
 def test_start_conflicting_state_is_rejected_before_scheduling(engine, status):
     existing(engine, status=status)
     result = engine.client.post(BASE + "/start")
-    assert result.status_code == 409 and result.json["code"] == 1103
+    assert result.status_code == 200 and result.json["code"] == 1103
     assert engine.control.task is None and writes(engine) == []
     assert not (engine.control.workspace / "operation.json").exists()
 
@@ -499,7 +499,7 @@ def test_preflight_failure_does_not_accept_a_task(engine, action, failure):
         engine.delay = path
         engine.control.engine_timeout = 0.02
     result = engine.client.post(BASE + "/" + action)
-    assert result.status_code == (502 if failure == "connection" else 504)
+    assert result.status_code == 200
     assert result.json["code"] == (1101 if failure == "connection" else 1104)
     assert "private" not in result.text
     assert engine.control.task is None and writes(engine) == []
@@ -590,7 +590,7 @@ def test_failed_stop_never_removes_or_starts(engine, field, value, error):
     setattr(engine, field, value)
     if field == "status":
         response = engine.client.post(BASE + "/restart")
-        assert response.status_code == 409 and response.json["code"] == 1103
+        assert response.status_code == 200 and response.json["code"] == 1103
         assert writes(engine) == []
         return
     operation = finish(engine, "restart")
@@ -606,7 +606,7 @@ def test_failed_stop_never_removes_or_starts(engine, field, value, error):
 @pytest.mark.parametrize("action", ["start", "restart", "validate"])
 def test_missing_image_does_not_create_or_pull(engine, action):
     engine.image_missing = True
-    assert engine.client.post(BASE + "/" + action).status_code == 404
+    assert engine.client.post(BASE + "/" + action).json["code"] == 1102
     assert engine.control.task is None
     assert writes(engine) == []
 
@@ -701,7 +701,7 @@ def test_info_is_minimal_and_engine_failure_reports_unhealthy(engine):
     assert failed.json["message"] == "服务控制器不可用"
     assert set(failed.json["data"]) == {"healthy", "elapsed_ms"}
     assert failed.json["data"]["healthy"] is False
-    assert engine.client.get(BASE + "/status").status_code == 502
+    assert engine.client.get(BASE + "/status").json["code"] == 1101
 
 
 @pytest.mark.parametrize("status", ["created", "exited"])
@@ -729,18 +729,18 @@ def test_cleanup_removes_once_then_start_creates_new_instance(engine, status):
 def test_cleanup_requires_stopped_service(engine, status):
     existing(engine, status)
     result = engine.client.post(BASE + "/cleanup")
-    assert result.status_code == 409
+    assert result.status_code == 200 and result.json["code"] == 1103
     assert result.json["message"] == "服务尚未停止，无法清理资源"
     assert writes(engine) == []
 
 
-@pytest.mark.parametrize("code,expected", [(404, 200), (409, 409), (500, 502)])
+@pytest.mark.parametrize("code,expected", [(404, 0), (409, 1103), (500, 1101)])
 def test_cleanup_does_not_retry_or_change_target(engine, code, expected):
     existing(engine, "exited")
     request = ("DELETE", f"/containers/{engine.id}")
     engine.replies[request] = code, "private engine details"
     result = engine.client.post(BASE + "/cleanup")
-    assert result.status_code == expected
+    assert result.status_code == 200 and result.json["code"] == expected
     assert b"private" not in result.data
     if code == 404:
         assert result.json["data"] == {"removed": False}
@@ -750,19 +750,19 @@ def test_cleanup_does_not_retry_or_change_target(engine, code, expected):
 def test_cleanup_blocked_by_maintenance_or_unconfirmed_start(engine, monkeypatch):
     existing(engine, "exited")
     with engine.control.maintenance_window():
-        assert engine.client.post(BASE + "/cleanup").status_code == 409
+        assert engine.client.post(BASE + "/cleanup").json["code"] == 1103
     with monkeypatch.context() as patch:
         patch.setattr(service, "unsafe_restore", lambda workspace: True)
-        assert engine.client.post(BASE + "/cleanup").status_code == 409
+        assert engine.client.post(BASE + "/cleanup").json["code"] == 1103
     (engine.control.workspace / "start-test.pending").touch()
-    assert engine.client.post(BASE + "/cleanup").status_code == 409
+    assert engine.client.post(BASE + "/cleanup").json["code"] == 1103
     assert engine.calls == []
 
 
 def test_cleanup_rejects_wrong_name(engine):
     existing(engine, "exited")
     engine.name = "other"
-    assert engine.client.post(BASE + "/cleanup").status_code == 409
+    assert engine.client.post(BASE + "/cleanup").json["code"] == 1103
     assert writes(engine) == []
 
 
@@ -799,7 +799,9 @@ def test_parameters_are_rejected_and_docs_match_new_routes(engine):
     status_schema = spec["components"]["schemas"]["ControlResponse"]["properties"][
         "data"
     ]
-    name = status_schema["$ref"].rsplit("/", 1)[-1]
+    name = next(
+        item["$ref"] for item in status_schema["anyOf"] if "$ref" in item
+    ).rsplit("/", 1)[-1]
     assert "operation" not in spec["components"]["schemas"][name]["properties"]
 
 
@@ -1500,7 +1502,7 @@ def test_create_conflict_rechecks_name_once(engine):
 
 def test_create_conflict_without_matching_container_fails(engine):
     engine.replies["POST", "/containers/create"] = (409, "conflict")
-    assert engine.client.post(BASE + "/start").status_code == 409
+    assert engine.client.post(BASE + "/start").json["code"] == 1103
     assert writes(engine) == [("POST", "/containers/create")]
     assert engine.control.task is None
 
@@ -1533,7 +1535,11 @@ def test_maintenance_cycle_reuses_same_container(engine):
 def test_create_failure_does_not_dispatch_or_retry(engine, action):
     engine.replies["POST", "/containers/create"] = (500, "private failure")
     response = engine.client.post(BASE + "/" + action)
-    assert response.status_code == 502 and "private" not in response.text
+    assert (
+        response.status_code == 200
+        and response.json["code"] == 1101
+        and "private" not in response.text
+    )
     assert writes(engine) == [("POST", "/containers/create")]
     assert engine.control.task is None
 
@@ -1541,13 +1547,13 @@ def test_create_failure_does_not_dispatch_or_retry(engine, action):
 def test_preflight_rejects_id_lookup_with_different_name(engine):
     existing(engine)
     engine.name = "unrelated"
-    assert engine.client.get(BASE + "/status").status_code == 409
+    assert engine.client.get(BASE + "/status").json["code"] == 1103
     assert writes(engine) == []
 
 
 def test_image_lookup_failure_does_not_accept_task(engine):
     engine.fail = "/images/gtnh:local/json"
-    assert engine.client.post(BASE + "/start").status_code == 502
+    assert engine.client.post(BASE + "/start").json["code"] == 1101
     assert writes(engine) == [] and engine.control.task is None
 
 
@@ -1681,13 +1687,13 @@ def test_unsupported_states_report_snapshot_and_reject_operations(
     assert status_response["data"]["ready"] is False
 
     start_response = engine.client.post(BASE + "/start")
-    assert start_response.status_code == 409
+    assert start_response.status_code == 200 and start_response.json["code"] == 1103
     assert start_response.json["message"] == f"{expected_message}，无法启动"
     assert engine.control.task is None
 
     for action in ("stop", "restart"):
         response = engine.client.post(BASE + "/" + action)
-        assert response.status_code == 409 and response.json["code"] == 1103
+        assert response.status_code == 200 and response.json["code"] == 1103
     assert engine.control.task is None
     assert writes(engine) == []
 
@@ -1718,7 +1724,7 @@ def test_queued_start_holds_shared_maintenance_lock(engine, action):
     from service.maintenance import maintenance_lock
 
     assert engine.client.post(BASE + "/" + action).status_code == 202
-    assert engine.client.post(BASE + "/cleanup").status_code == 409
+    assert engine.client.post(BASE + "/cleanup").json["code"] == 1103
     with pytest.raises(portalocker.exceptions.AlreadyLocked):
         with maintenance_lock(engine.control.workspace):
             pytest.fail("已提交的启动任务应阻止恢复")
@@ -1726,7 +1732,7 @@ def test_queued_start_holds_shared_maintenance_lock(engine, action):
         engine.control.task.get(timeout=2)
     with maintenance_lock(engine.control.workspace):
         assert engine.client.post(BASE + "/start").status_code == 200
-        assert engine.client.post(BASE + "/restart").status_code == 409
+        assert engine.client.post(BASE + "/restart").json["code"] == 1103
     assert not list(engine.control.workspace.glob("start-*.pending"))
 
 
@@ -1736,7 +1742,7 @@ def test_queued_stop_holds_shared_maintenance_lock(engine):
     existing(engine)
     with maintenance_lock(engine.control.workspace):
         blocked = engine.client.post(BASE + "/stop")
-        assert blocked.status_code == 409
+        assert blocked.status_code == 200 and blocked.json["code"] == 1103
         assert blocked.json["message"] == "存档维护中或状态无法确认，暂时无法执行此操作"
     engine.delay = f"/containers/{engine.id}/stop"
     assert engine.client.post(BASE + "/stop").status_code == 202

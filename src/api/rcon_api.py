@@ -37,42 +37,34 @@ bp.register_error_handler(ControlConflict, handle_control_error)
 _ERROR_RESPONSES = {
     rcon_service.RconNotConfiguredError: (
         CODE_RCON_NOT_CONFIGURED,
-        HTTPStatus.SERVICE_UNAVAILABLE,
         "尚未配置 RCON 密码",
     ),
     rcon_service.RconAuthenticationError: (
         CODE_RCON_AUTHENTICATION_FAILED,
-        HTTPStatus.BAD_GATEWAY,
         "RCON 认证失败",
     ),
     rcon_service.RconConnectionError: (
         CODE_RCON_CONNECTION_FAILED,
-        HTTPStatus.BAD_GATEWAY,
         "无法建立 RCON 连接",
     ),
     rcon_service.RconTimeoutError: (
         CODE_RCON_TIMEOUT,
-        HTTPStatus.GATEWAY_TIMEOUT,
         "RCON 操作超时",
     ),
     rcon_service.RconResponseError: (
         CODE_RCON_INVALID_RESPONSE,
-        HTTPStatus.BAD_GATEWAY,
         "无法解析 RCON 回复",
     ),
     rcon_service.RconCommandRejectedError: (
         CODE_RCON_COMMAND_REJECTED,
-        HTTPStatus.BAD_GATEWAY,
         None,
     ),
     rcon_service.RconWriteUncertainError: (
         CODE_RCON_WRITE_UNCERTAIN,
-        HTTPStatus.BAD_GATEWAY,
         None,
     ),
     rcon_service.RconInvalidPlayerError: (
         CODE_RCON_INVALID_PLAYER,
-        HTTPStatus.UNPROCESSABLE_ENTITY,
         "玩家名格式无效",
     ),
 }
@@ -80,8 +72,8 @@ _ERROR_RESPONSES = {
 
 @bp.errorhandler(rcon_service.RconServiceError)
 def handle_rcon_error(ex):
-    code, status, message = _ERROR_RESPONSES[type(ex)]
-    return fail(message or str(ex), code=code, http=status)
+    code, message = _ERROR_RESPONSES[type(ex)]
+    return ok(message=message or str(ex), code=code)
 
 
 @bp.errorhandler(HTTPStatus.UNPROCESSABLE_ENTITY)
@@ -115,21 +107,9 @@ def _rcon_response(schema, http=HTTPStatus.OK):
 
     def decorate(view):
         view = bp.response(http, schema, headers=TRACE_ID_HEADERS)(view)
-        if schema is WhitelistChangeResponseSchema:
-            view = bp.alt_response(
-                HTTPStatus.CONFLICT,
-                schema=ApiResponseSchema,
-                description="服务正在维护，未修改白名单",
-                headers=TRACE_ID_HEADERS,
-            )(view)
         for status, description in (
-            (HTTPStatus.SERVICE_UNAVAILABLE, "未配置 RCON（业务码 1001）"),
-            (
-                HTTPStatus.BAD_GATEWAY,
-                "RCON 失败或写入结果未知（业务码 1002/1003/1005/1006/1007）",
-            ),
-            (HTTPStatus.GATEWAY_TIMEOUT, "RCON 查询或登录超时（业务码 1004）"),
-            (HTTPStatus.UNPROCESSABLE_ENTITY, "参数校验失败（业务码 422 或 1008）"),
+            (HTTPStatus.BAD_GATEWAY, "内核连接失败"),
+            (HTTPStatus.UNPROCESSABLE_ENTITY, "参数校验失败"),
         ):
             view = bp.alt_response(
                 status,

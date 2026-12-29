@@ -171,7 +171,7 @@ def test_unconfigured_endpoint_keeps_health_available(
 ):
     settings["password"] = ""
     response = configured_client.get(PLAYERS_URL)
-    assert response.status_code == 503
+    assert response.status_code == 200
     assert response.json["code"] == 1001
     assert response.headers["Cache-Control"] == "no-store"
     assert response.json["data"] is None
@@ -182,7 +182,7 @@ def test_unconfigured_endpoint_keeps_health_available(
 def test_rcon_login_rejection_closes_connection(configured_client, fake_rcon):
     fake_rcon.authenticated = False
     response = configured_client.get(PLAYERS_URL)
-    assert response.status_code == 502
+    assert response.status_code == 200
     assert response.json["code"] == 1002
     assert fake_rcon.instances[0].commands == []
     assert fake_rcon.instances[0].closed
@@ -191,11 +191,11 @@ def test_rcon_login_rejection_closes_connection(configured_client, fake_rcon):
 @pytest.mark.parametrize(
     ("stage", "exception", "status", "business_code"),
     [
-        ("login", TimeoutError("private upstream detail"), 504, 1004),
-        ("command", TimeoutError("private upstream detail"), 504, 1004),
-        ("login", ConnectionRefusedError("private upstream detail"), 502, 1003),
-        ("command", ConnectionResetError("private upstream detail"), 502, 1003),
-        ("command", RCONAuthenticationError("private upstream detail"), 502, 1002),
+        ("login", TimeoutError("private upstream detail"), 200, 1004),
+        ("command", TimeoutError("private upstream detail"), 200, 1004),
+        ("login", ConnectionRefusedError("private upstream detail"), 200, 1003),
+        ("command", ConnectionResetError("private upstream detail"), 200, 1003),
+        ("command", RCONAuthenticationError("private upstream detail"), 200, 1002),
     ],
 )
 def test_rcon_failures_are_translated_and_connection_closed(
@@ -222,7 +222,7 @@ def test_rcon_failures_are_translated_and_connection_closed(
 def test_unrecognized_response_returns_gateway_error(configured_client, fake_rcon):
     fake_rcon.response = "private unsupported server response"
     response = configured_client.get(PLAYERS_URL)
-    assert response.status_code == 502
+    assert response.status_code == 200
     assert response.json["code"] == 1005
     assert response.json["data"] is None
     assert "private unsupported" not in response.get_data(as_text=True)
@@ -244,11 +244,13 @@ def test_players_openapi_describes_public_payload_and_failures(client):
     assert not spec.get("security")
     success = resolve(operation["responses"]["200"])
     envelope = resolve(success["content"]["application/json"]["schema"])
-    data = resolve(envelope["properties"]["data"])
+    data = resolve(
+        next(item for item in envelope["properties"]["data"]["anyOf"] if "$ref" in item)
+    )
     assert set(data["properties"]) == {"online_count", "max_players", "players"}
     assert set(data["required"]) == {"online_count", "max_players", "players"}
     assert resolve(data["properties"]["players"])["type"] == "array"
-    for status in ("200", "502", "503", "504"):
+    for status in ("200", "502"):
         response = resolve(operation["responses"][status])
         assert "X-Trace-ID" in response["headers"]
 
@@ -277,7 +279,7 @@ def test_info_authenticates_without_sending_a_command(configured_client, fake_rc
 def test_info_rejected_login_is_not_reported_as_connected(configured_client, fake_rcon):
     fake_rcon.authenticated = False
     response = configured_client.get("/api/v1/rcon/info")
-    assert response.status_code == 502
+    assert response.status_code == 200
     assert response.json["code"] == 1002
     assert response.json["data"] is None
     assert fake_rcon.instances[0].commands == []
@@ -327,7 +329,7 @@ def test_whitelist_query_aliases_return_players(
 def test_invalid_whitelist_output_is_rejected(configured_client, fake_rcon, output):
     fake_rcon.response = output
     response = configured_client.get("/api/v1/rcon/whitelist")
-    assert response.status_code == 502
+    assert response.status_code == 200
     assert response.json["code"] == 1005
     assert fake_rcon.instances[0].closed
 
@@ -374,7 +376,7 @@ def test_whitelist_precheck_error_never_writes(
 ):
     fake_rcon.precheck = reply
     response = configured_client.post("/api/v1/rcon/whitelist/add?player_name=Steve")
-    assert response.status_code == 502 and response.json["code"] == code
+    assert response.status_code == 200 and response.json["code"] == code
     assert fake_rcon.instances[0].commands == ["whitelist list"]
 
 
@@ -531,7 +533,7 @@ def test_whitelist_write_login_failure_never_sends_command(
     response = configured_client.post(
         f"/api/v1/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
     )
-    assert response.status_code == 502
+    assert response.status_code == 200
     assert response.json["code"] == 1002
     assert response.headers["Cache-Control"] == "no-store"
     assert len(fake_rcon.instances) == 1
@@ -556,7 +558,7 @@ def test_whitelist_write_transport_failure_has_unknown_result_and_no_retry(
     response = configured_client.post(
         f"/api/v1/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
     )
-    assert response.status_code == 502
+    assert response.status_code == 200
     assert response.json["code"] == 1007
     assert response.json["data"] is None
     assert response.headers["Cache-Control"] == "no-store"
@@ -590,7 +592,7 @@ def test_whitelist_explicit_rejection_is_distinct_from_unknown_result(
     response = configured_client.post(
         f"/api/v1/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
     )
-    assert response.status_code == 502
+    assert response.status_code == 200
     assert response.json["code"] == 1006
     if "Could not add" in reply:
         assert response.json["message"] == "无法将 Steve 加入白名单"
@@ -626,7 +628,7 @@ def test_unrecognized_whitelist_write_reply_is_uncertain(
     response = configured_client.post(
         f"/api/v1/rcon/whitelist/{action}", query_string={"player_name": "Steve"}
     )
-    assert response.status_code == 502
+    assert response.status_code == 200
     assert response.json["code"] == 1007
     assert response.json["data"] is None
     assert len(fake_rcon.instances) == 1
@@ -759,12 +761,12 @@ for (const pattern of input.patterns) {
 @pytest.mark.parametrize(
     ("path", "stage", "status", "code"),
     [
-        (PLAYERS_URL, "login", 504, 1004),
-        (PLAYERS_URL, "command", 504, 1004),
-        ("/api/v1/rcon/info", "login", 504, 1004),
-        ("/api/v1/rcon/whitelist/add", "login", 504, 1004),
-        ("/api/v1/rcon/whitelist/add", "command", 504, 1004),
-        ("/api/v1/rcon/whitelist/remove", "command", 504, 1004),
+        (PLAYERS_URL, "login", 200, 1004),
+        (PLAYERS_URL, "command", 200, 1004),
+        ("/api/v1/rcon/info", "login", 200, 1004),
+        ("/api/v1/rcon/whitelist/add", "login", 200, 1004),
+        ("/api/v1/rcon/whitelist/add", "command", 200, 1004),
+        ("/api/v1/rcon/whitelist/remove", "command", 200, 1004),
     ],
 )
 def test_rcon_deadline_closes_connection_without_retry(
@@ -818,12 +820,12 @@ SNAPSHOT_URL = "/api/v1/snapshot/create"
     ("reply", "status", "code", "accepted"),
     [
         ("§aRcon launched a manual backup!§r", 202, 0, True),
-        ("Backup in progress!", 202, 0, False),
-        ("You do not have permission to use this command", 502, 1006, None),
-        ("Unknown command. Try /help for a list of commands.", 502, 1006, None),
-        ("Rcon launched a manual backup! unexpected", 502, 1007, None),
-        ("", 502, 1007, None),
-        (None, 502, 1007, None),
+        ("Backup in progress!", 200, 1103, False),
+        ("You do not have permission to use this command", 200, 1006, None),
+        ("Unknown command. Try /help for a list of commands.", 200, 1006, None),
+        ("Rcon launched a manual backup! unexpected", 200, 1007, None),
+        ("", 200, 1007, None),
+        (None, 200, 1007, None),
     ],
 )
 def test_snapshot_create(configured_client, fake_rcon, reply, status, code, accepted):
@@ -833,8 +835,10 @@ def test_snapshot_create(configured_client, fake_rcon, reply, status, code, acce
     result = configured_client.post(SNAPSHOT_URL)
     assert result.status_code == status
     assert result.json["code"] == code
-    assert result.json["data"] == ({"accepted": accepted} if code == 0 else None)
-    if code == 0:
+    assert result.json["data"] == (
+        {"accepted": accepted} if accepted is not None else None
+    )
+    if accepted is not None:
         assert result.json["message"] == (
             "开始创建快照" if accepted else "当前正在创建其他快照"
         )
@@ -876,7 +880,7 @@ def test_snapshot_create_rejects_external_commands(configured_client, fake_rcon)
         "message": "服务进程正在运行，但RCON 不可用",
     }
     result = configured_client.post(SNAPSHOT_URL)
-    assert result.status_code == 409 and result.json["code"] == 1103
+    assert result.status_code == 200 and result.json["code"] == 1103
     assert not fake_rcon.instances
     configured_client.application.extensions["core"].control.status = lambda: {
         "ready": True,
@@ -884,7 +888,7 @@ def test_snapshot_create_rejects_external_commands(configured_client, fake_rcon)
     }
     fake_rcon.failure = ("login", TimeoutError())
     result = configured_client.post(SNAPSHOT_URL)
-    assert result.status_code == 504 and not fake_rcon.instances[0].commands
+    assert result.status_code == 200 and not fake_rcon.instances[0].commands
 
 
 def test_snapshot_create_waits_for_lifecycle_maintenance(configured_client, fake_rcon):
@@ -895,5 +899,5 @@ def test_snapshot_create_waits_for_lifecycle_maintenance(configured_client, fake
 
     configured_client.application.extensions["core"].control.maintenance_window = locked
     result = configured_client.post(SNAPSHOT_URL)
-    assert result.status_code == 409 and result.json["code"] == 1103
+    assert result.status_code == 200 and result.json["code"] == 1103
     assert not fake_rcon.instances

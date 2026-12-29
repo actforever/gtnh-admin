@@ -29,7 +29,10 @@ TRACE_PARAMETERS = [
 
 
 class ApiResponseSchema(Schema):
-    code = fields.Integer(required=True)
+    code = fields.Integer(
+        required=True,
+        metadata={"description": "HTTP 2xx 时，0 表示成功，非零表示业务错误。"},
+    )
     message = fields.String(required=True)
     data = fields.Dict(
         keys=fields.String(),

@@ -152,8 +152,9 @@ export APP_PORT=8000
 ## 统一响应与模块约定
 
 - 业务 API 的 JSON 响应使用 `code`、`message`、`data`；`data` 是对象或 `null`，成功业务码为 `0`。
+- 客户端应先检查 HTTP 是否为 2xx，再判断 `code`。已处理的业务错误统一返回 HTTP 200 和非零业务码（100x、110x、120x）。请求格式或参数校验失败、路由错误、网关连接失败与未处理异常仍使用 4xx 或 5xx。旧客户端若只看 HTTP 状态，升级前须改为检查业务码。
 - `common/http/schemas.py` 提供 `ApiResponseSchema`。模块可继承该模型，为 `data` 声明更具体的响应结构。
-- `common/http/api_response.py` 提供 `ok`、`fail`、`error`、`unauthenticated`、`page`，集中定义通用业务码常量：`CODE_SUCCESS = 0`、`CODE_BAD_REQUEST = 400`、`CODE_UNAUTHENTICATED = 401`。HTTP 状态码使用标准库 `HTTPStatus`，与业务码分别传递；成功仍返回 HTTP 200、业务码 0，自定义业务码也可传入。
+- `common/http/api_response.py` 提供 `ok`、`fail`、`error`、`unauthenticated`、`page`，集中定义通用业务码常量：`CODE_SUCCESS = 0`、`CODE_BAD_REQUEST = 400`、`CODE_UNAUTHENTICATED = 401`。HTTP 状态码使用标准库 `HTTPStatus`，与业务码分别传递；已处理的业务结果使用 HTTP 200 或 202。
 - 追踪标识仅通过 `X-Trace-ID` 请求头和响应头传递，不放入响应正文。有效入站 ID 原样复用，缺失或无效时生成 UUID；日志使用同一 ID。未来调用下游服务时显式传入此请求头，详见 [日志与追踪约定](docs/logging.md)。
 - 每个业务模块按 `api → service → model` 分层。Controller 负责参数、业务异常到 HTTP 响应的映射；Service 负责业务逻辑并定义和抛出业务异常；Model 负责数据库实体。
 - 当前所有 HTTP 接口均公开，后续统一引入接口鉴权；RCON 密码仅用于后端连接服务端。新增破坏性操作时补齐确认、失败恢复与集成验证。
@@ -211,7 +212,7 @@ gtnh.enabled 控制模块初始化和全部控制接口；gtnh.server.driver 声
 
 POST validate 同步检查资源是否存在，缺失时创建，不启动服务。创建成功或已有资源时均返回 HTTP 200，data 为 null。该操作不检查游戏是否就绪。
 
-POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed 表示本次是否实际删除。Docker 驱动只删除名称匹配且处于 created 或 exited 的容器。容器不存在时返回 removed=false，不执行创建。服务未停止、维护锁冲突或启动结果未确认时返回 409。清理会丢弃容器可写层和本地容器日志，保留镜像、卷与挂载目录。请先核对容器名称和数据挂载。清理后可继续轮询 status。
+POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed 表示本次是否实际删除。Docker 驱动只删除名称匹配且处于 created 或 exited 的容器。容器不存在时返回 removed=false，不执行创建。服务未停止、维护锁冲突或启动结果未确认时返回 HTTP 200 和业务码 1103。清理会丢弃容器可写层和本地容器日志，保留镜像、卷与挂载目录。请先核对容器名称和数据挂载。清理后可继续轮询 status。
 
 logs 从末尾跳过 skip 行后取 lines 行，data.lines 按原顺序返回标准输出和错误。lines 为 1 到 100，skip 非负，两者之和至多 10000。日志文本超过 8 KiB 时保留末尾并以省略号标记。服务停止后仍可查询，容器缺失时返回空列表。日志可能包含玩家 IP 和聊天记录，HTTP 无鉴权，务必限制访问。
 
@@ -260,20 +261,20 @@ RCON 代码位于 `service/rcon_service.py`，配置位于 `gtnh.rcon.host/port/
 
 白名单写操作仍通过 player_name 查询参数传名，改用 POST；GET/HEAD 返回 405，不执行命令。名字支持 1–16 位英文字母、数字、下划线。所有响应 no-store，不接受任意目标、凭据或命令。
 
-玩家名格式错误时，接口返回 HTTP 422 和中文提示，不连接游戏服务。例如添加“滚木”会提示“无法将 滚木 加入白名单”。合法名字被服务明确拒绝添加时，返回 HTTP 502、业务码 1006，提示“无法将 Steve 加入白名单”。
+玩家名格式错误时，接口返回 HTTP 422 和中文提示，不连接游戏服务。例如添加“滚木”会提示“无法将 滚木 加入白名单”。合法名字被服务明确拒绝添加时，返回 HTTP 200、业务码 1006，提示“无法将 Steve 加入白名单”。
 
 密码缺失或空白时应用配置校验失败，不会启动 HTTP 服务。info 的 elapsed_ms 是连接、认证及关闭总耗时，不是游戏性能指标。白名单列表不代表白名单限制是否开启。
 
 | 业务码 | HTTP | 含义 |
 | --- | --- | --- |
-| 1001 | 503 | 密码未配置，仅作为 Service 防御性错误 |
-| 1002 | 502 | 认证失败 |
-| 1003 | 502 | 无法建立 RCON 连接 |
-| 1004 | 504 | 整次读取/连接操作超时 |
-| 1005 | 502 | 查询回复格式无效 |
-| 1006 | 502 | 明确拒绝写命令 |
-| 1007 | 502 | 写入结果未知，先查白名单或快照列表，不自动重试 |
-| 1008 | 422 | Service 玩家名无效 |
+| 1001 | 200 | 密码未配置，仅作为 Service 防御性错误 |
+| 1002 | 200 | 认证失败 |
+| 1003 | 200 | 无法建立 RCON 连接 |
+| 1004 | 200 | 整次读取/连接操作超时 |
+| 1005 | 200 | 查询回复格式无效 |
+| 1006 | 200 | 明确拒绝写命令 |
+| 1007 | 200 | 写入结果未知，先查白名单或快照列表，不自动重试 |
+| 1008 | 200 | Service 玩家名无效 |
 
 HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace ID 仅在 X-Trace-ID 头中。HTTP 当前公开，后续统一鉴权。
 
@@ -288,7 +289,7 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 
 | 接口 | 用法 |
 | --- | --- |
-| POST /api/v1/snapshot/create | 可选 JSON `{"display_name":"my_backup","tags":["tag1","tag2"]}`，可省略请求体，所有手动快照均使用随机 ID 作为 ZIP 文件名。202 的 accepted 表示是否新提交 |
+| POST /api/v1/snapshot/create | 可选 JSON `{"display_name":"my_backup","tags":["tag1","tag2"]}`，可省略请求体，所有手动快照均使用随机 ID 作为 ZIP 文件名。HTTP 202 表示已提交，忙碌时返回 HTTP 200 和业务码 1103 |
 | GET /api/v1/snapshot/list | 按 created_at 倒序返回 snapshots。未完成的手动任务取提交时间，其余取文件或目录修改时间。kind 为 zip 或 directory，count 包括 creating、failed、pending、ready 和 invalid |
 | POST /api/v1/snapshot/metadata | JSON 传入 snapshot_id，并指定 display_name、description、tags 中的至少一项。只更新传入的字段 |
 | POST /api/v1/snapshot/delete?snapshot_id=UUID | 永久删除一个或多个快照，批量时重复传入 snapshot_id |
@@ -303,15 +304,15 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 
 批量删除示例为 `POST /api/v1/snapshot/delete?snapshot_id=UUID1&snapshot_id=UUID2`。传入不同的完整 UUID。整批预检失败时不删除任何快照。执行阶段按参数顺序逐个删除，出错即停止，已删除的快照无法撤销。遇到报错或超时请重新查询列表。
 
-1. “开始创建快照”（202，`accepted=true`）表示新任务已提交，文件完成后才会在列表中显示 ready。提交请求重叠或达到并发上限时返回“当前正在创建其他快照”（409，业务码 1103）。游戏服务报告已有备份时也使用该提示，但保留 202 和 `accepted=false`。默认同时允许 1 个创建任务，可用 gtnh.snapshot.max_concurrent 调整，仅统计手动任务。成功提交时 data.id 返回完整 UUID。列表包含 creating 和 failed，未就绪任务大小以 0 表示。内核每 5 秒检查创建中的任务，超过 gtnh.snapshot.create_timeout（默认 600 秒）且仍无有效文件则失败并释放手动名额，迟到的有效 ZIP 可恢复为 ready。缺少完成日志时，从开始日志时间起保护停服、恢复和删除，最长一个 create_timeout 窗口。仍检测到写入中的 ZIP 时继续保护。
-2. 恢复时传入列表中的完整 id。服务须为 started 或 stopped。在线恢复会自动停服、切换并重启。恢复期间 server status 返回 restoring。需要改变服务状态的操作、资源清理、快照创建、删除、修改元数据、再次恢复及白名单增删均返回 409。快照列表和任务状态仍可查询。
+1. “开始创建快照”（202，`accepted=true`）表示新任务已提交，文件完成后才会在列表中显示 ready。提交请求重叠或达到并发上限时返回“当前正在创建其他快照”（HTTP 200，业务码 1103）。游戏服务报告已有备份时也返回同一业务码，并保留 `accepted=false`。默认同时允许 1 个创建任务，可用 gtnh.snapshot.max_concurrent 调整，仅统计手动任务。成功提交时 data.id 返回完整 UUID。列表包含 creating 和 failed，未就绪任务大小以 0 表示。内核每 5 秒检查创建中的任务，超过 gtnh.snapshot.create_timeout（默认 600 秒）且仍无有效文件则失败并释放手动名额，迟到的有效 ZIP 可恢复为 ready。缺少完成日志时，从开始日志时间起保护停服、恢复和删除，最长一个 create_timeout 窗口。仍检测到写入中的 ZIP 时继续保护。
+2. 恢复时传入列表中的完整 id。服务须为 started 或 stopped。在线恢复会自动停服、切换并重启。恢复期间 server status 返回 restoring。需要改变服务状态的操作、资源清理、快照创建、删除、修改元数据、再次恢复及白名单增删均返回 HTTP 200 和业务码 1103 或 1203。快照列表和任务状态仍可查询。
 3. 轮询 snapshot/status?operation_id=UUID。成功为 succeeded。启动失败时 succeeded_start_failed 表示存档已切换。failed 时查看 error，recovery_required 须先[人工核对目录](docs/deployment.md#快照部署与故障处理)。
 
 每次成功切换会将原存档保存为目录快照，ID 等于本次 operation_id。可用同一个 restore 接口再次恢复。gtnh.snapshot.max_pre_restore 默认保留最近 5 份目录快照，ZIP 的保留由模组管理。文件身份变化后会分配新 ID，原有展示名称和描述不会继承。
 
 SQLite 位于 runtime/gtnh/data.db。World/、visualprospecting/ 与 runtime/gtnh/snapshot/ 必须支持同一挂载内重命名。升级前停止旧 worker 并保留完整副本。旧接口已移除，不提供操作历史或独立回滚。
 
-业务码 1201/503 表示未配置目录，1202/404 表示快照或任务不存在，1203/409 表示状态冲突，1204/503 表示存储不可用。控制器异常沿用 110x 业务码。
+业务码 1201/200 表示未配置目录，1202/200 表示快照或任务不存在，1203/200 表示状态冲突，1204/200 表示存储不可用。服务业务码中，1101 表示引擎不可用，1102 表示目标不存在，1103 表示操作冲突，1104 表示超时，1105 表示结果未确认。
 
 ## 事件通知
 

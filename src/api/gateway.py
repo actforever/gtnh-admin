@@ -5,7 +5,7 @@ from http.client import HTTPConnection, HTTPException
 
 from flask import Response, request
 
-from common.http.api_response import CODE_CONTROL_ENGINE_UNAVAILABLE, fail
+from common.http.api_response import fail
 from utils.trace_context import get_trace_id
 
 
@@ -23,7 +23,7 @@ def forward(host):
     except (HTTPException, OSError):
         return fail(
             "内核连接失败，操作结果未确认",
-            code=CODE_CONTROL_ENGINE_UNAVAILABLE,
+            code=HTTPStatus.BAD_GATEWAY,
             http=HTTPStatus.BAD_GATEWAY,
         )
     finally:

@@ -32,23 +32,17 @@ bp = Blueprint("gtnh_snapshot", __name__, description="GTNH 快照与恢复")
 bp.register_error_handler(ControlError, handle_control_error)
 bp.register_error_handler(rcon_service.RconServiceError, handle_rcon_error)
 _ERRORS = {
-    service.SnapshotNotConfigured: (
-        response.CODE_SNAPSHOT_NOT_CONFIGURED,
-        HTTPStatus.SERVICE_UNAVAILABLE,
-    ),
-    service.SnapshotNotFound: (response.CODE_SNAPSHOT_NOT_FOUND, HTTPStatus.NOT_FOUND),
-    service.SnapshotConflict: (response.CODE_SNAPSHOT_CONFLICT, HTTPStatus.CONFLICT),
-    service.SnapshotStorageError: (
-        response.CODE_SNAPSHOT_STORAGE,
-        HTTPStatus.SERVICE_UNAVAILABLE,
-    ),
+    service.SnapshotNotConfigured: response.CODE_SNAPSHOT_NOT_CONFIGURED,
+    service.SnapshotNotFound: response.CODE_SNAPSHOT_NOT_FOUND,
+    service.SnapshotConflict: response.CODE_SNAPSHOT_CONFLICT,
+    service.SnapshotStorageError: response.CODE_SNAPSHOT_STORAGE,
 }
 
 
 @bp.errorhandler(service.SnapshotError)
 def handle_snapshot_error(ex):
-    code, status = _ERRORS[type(ex)]
-    return response.fail(str(ex), code=code, http=status)
+    code = _ERRORS[type(ex)]
+    return response.ok(message=str(ex), code=code)
 
 
 @bp.before_request
@@ -82,7 +76,14 @@ def disable_cache(result):
 def _response(schema, http=HTTPStatus.OK):
     def decorate(view):
         view = bp.response(http, schema, headers=TRACE_ID_HEADERS)(view)
-        for status in (400, 404, 409, 422, 502, 503, 504):
+        if http == HTTPStatus.ACCEPTED:
+            view = bp.alt_response(
+                HTTPStatus.OK,
+                schema=schema,
+                description="未提交新任务，请检查业务码",
+                headers=TRACE_ID_HEADERS,
+            )(view)
+        for status in (400, 422, 502):
             view = bp.alt_response(
                 status, schema=ApiResponseSchema, headers=TRACE_ID_HEADERS
             )(view)
@@ -97,8 +98,11 @@ def _response(schema, http=HTTPStatus.OK):
 def create(arguments):
     """申请创建快照，完成后自动入库。"""
     data = dispatch("snapshot.create", arguments)
-    message = "开始创建快照" if data["accepted"] else SNAPSHOT_BUSY
-    return response.ok(data, message=message), HTTPStatus.ACCEPTED
+    if not data["accepted"]:
+        return response.ok(
+            data, code=response.CODE_CONTROL_CONFLICT, message=SNAPSHOT_BUSY
+        )
+    return response.ok(data, message="开始创建快照"), HTTPStatus.ACCEPTED
 
 
 @bp.route("/snapshot/delete", methods=["POST"], parameters=TRACE_PARAMETERS)

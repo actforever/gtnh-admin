@@ -27,7 +27,7 @@ def submit_tool_result(arguments): ...
 ```
 
 - 公共响应位于 `common/http/schemas.py` 和 `common/http/api_response.py`，正文统一包含 `code`、`message`、`data`，不包含 `trace_id`。具体响应可继承 `ApiResponseSchema` 细化 `data`。
-- 通用业务响应码集中定义为 `api_response.py` 中的 `CODE_*` 常量，调用时复用常量；新增模块业务码也应使用具名常量。HTTP 状态使用标准库 `HTTPStatus`，与业务码分别传递，不要求两者数值一致。
+- 通用业务响应码集中定义为 `api_response.py` 中的 `CODE_*` 常量，调用时复用常量；新增模块业务码也应使用具名常量。HTTP 状态使用标准库 `HTTPStatus`，已处理的业务异常使用 HTTP 200 和非零业务码。请求校验、路由、网关和未处理异常保留 HTTP 4xx/5xx。
 - 追踪标识统一使用 `X-Trace-ID` 请求/响应头：合法上游值原样复用，缺失或无效时生成 UUID。仅接受 1 至 128 个 ASCII 字符，首字符为字母或数字，其余可含字母、数字、点、下划线、连字符；每请求单独缓存，不可用于鉴权或幂等。新增下游客户端须显式传递 `get_trace_id()`，OpenAPI 同步说明请求头和响应头。
 - 返回 Flask Response 时，Flask-Smorest 不再执行 Schema 序列化；确保运行时输出与声明相符。
 - 业务日志统一使用 `from utils.log import log`，默认控制台输出，`LOG_DIR` 非空才启用文件；应用工厂初始化日志，Flask 异常日志共享 trace ID。不重复捕获并记录同一未处理异常，不记录密钥或敏感请求体。日志配置改变时同步更新 `docs/configuration.md`、`docs/logging.md` 和 `.env.example`。
@@ -84,7 +84,7 @@ Co-authored-by: Codex <codex@openai.com>
 - RCON 用于游戏指令和手动创建快照，生命周期不依赖 RCON。gtnh.enabled 启用时密码必填且非空白，缺失或无效配置使应用启动失败；只有停用 gtnh.enabled 才跳过 RCON 配置、路由及依赖导入。认证失败为上游错误，不是 HTTP 调用者鉴权。
 - 名单解析保留旧/新英文格式，拒绝未知文本、人数不符及重复/非法名字；旧 whitelist 标题 seen 不作上限，不推断白名单限制是否开启。
 - 白名单增删在同一连接与总超时内先查 whitelist list，按完整玩家名忽略大小写匹配。预查失败不写入，已满足目标则跳过写入并返回空字符串 response。成功返回 200/0、whitelisted、changed 和明确提示，仅预查需要修改且写入确认成功时 changed=true。添加时 Player is already whitelisted、移除时目标名匹配的旧版 Could not remove ... from the whitelist 和新版 Player is not whitelisted 均为幂等成功，changed=false。只匹配已知完整回复，不吞掉权限、网络或未知结果错误。
-- 查询超时 1004/504；明确拒绝命令 1006/502；发送写命令后的超时、断线、协议错误或未知回复为 1007/502，先查询对应名单或快照列表再决定，不自动重试。Service 名字错误 1008/422。
+- 查询超时 1004/200；明确拒绝命令 1006/200；发送写命令后的超时、断线、协议错误或未知回复为 1007/200，先查询对应名单或快照列表再决定，不自动重试。Service 名字错误 1008/200。
 - 旧 /api/v1/gtnh/* 返回 404；RCON status 已移除。RCON 无 HTTP 头，不能向 RCON 服务端透传 X-Trace-ID。
 
 ## GTNH 快照
@@ -92,7 +92,7 @@ Co-authored-by: Codex <codex@openai.com>
 - 恢复期间拒绝快照元数据修改和白名单增删。白名单写入从预查到结束持有共享维护锁。
 - 仅 POST /api/v1/snapshot/delete 接受多个 snapshot_id 查询参数。拒绝重复 UUID，在共享维护锁和索引锁内预检所有目标，逐项复核并删除。执行失败时停止并提示已完成数量，不自动重试。
 
-- POST /api/v1/snapshot/create 随 gtnh.enabled 注册，可选 JSON display_name（去除首尾空白后 1–80 字符）、description（最多 500 字符）和 tags（字符串列表）。先非阻塞获取 snapshot-submit.lock，再在 control 独占维护窗口内确认 status.ready 后执行 ServerUtilities 的 backup start <id>。所有请求都使用后端随机生成的 32 位十六进制 UUID，禁止拼接用户输入。snapshot_task 按 server_dir 和完整文件名保存 UUID、提交时间、状态、名称、描述和标签，允许文件校验补登记，ZIP ready 时在索引事务内消费，明确拒绝时撤销，结果未知时保留。默认展示名仅对 ZIP 去除末尾 .zip。提交重叠与超限返回相同的快照冲突提示，其他维护冲突保留原提示。202 的 accepted 表示是否新提交，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
+- POST /api/v1/snapshot/create 随 gtnh.enabled 注册，可选 JSON display_name（去除首尾空白后 1–80 字符）、description（最多 500 字符）和 tags（字符串列表）。先非阻塞获取 snapshot-submit.lock，再在 control 独占维护窗口内确认 status.ready 后执行 ServerUtilities 的 backup start <id>。所有请求都使用后端随机生成的 32 位十六进制 UUID，禁止拼接用户输入。snapshot_task 按 server_dir 和完整文件名保存 UUID、提交时间、状态、名称、描述和标签，允许文件校验补登记，ZIP ready 时在索引事务内消费，明确拒绝时撤销，结果未知时保留。默认展示名仅对 ZIP 去除末尾 .zip。提交重叠与超限返回相同的快照冲突提示，其他维护冲突保留原提示。HTTP 202 表示已提交，忙碌时返回 HTTP 200 和业务码 1103，不能承诺 ZIP 已完成。拒绝和结果未知沿用 1006/1007。
 - /api/v1/snapshot 下统一提供 GET list、status 和 POST create、metadata、delete、restore。写操作使用 snapshot_id，恢复仅通过 POST restore?snapshot_id=UUID。每次成功切换将原进度保存为以 operation_id 标识的目录快照。status 只返回单次恢复状态，不提供历史列表和操作回滚。gtnh.snapshot.server_dir 须为绝对路径。
 - GTNHControl.iter_stdout(since, follow=True) 持续读取标准输出。stdout.py 的 StdoutListener 通过 listener.lock 选主，在 gevent greenlet 内监听。统一使用 core.Signal，Kernel 协调提交与恢复，SQLite 保存状态和 7 天业务事件，不做事件溯源。stdout_cursor 记录续读位置，snapshot_stream 按 server_dir 保存日志游标、带线程和时间的 starts 及按文件名记录时间的 files。未配对日志独立按 create_timeout 过期，校验仍为 pending 的 ZIP 延续保护，禁止以任务超时抵扣其他活动。手动提交前预留名额，仅手动 creating 任务计入 gtnh.snapshot.max_concurrent（默认 1），文件 ready 或 create_timeout（默认 600 秒）失败后释放。冲突操作须先补读并检查。
 - SQLite 位于 runtime/gtnh/data.db。snapshot 表保存 ZIP 和目录索引，snapshot_restore 保留恢复状态和目录校验信息，snapshot_stream 保存日志游标及占用。升级时事务迁移旧表，冲突时拒绝覆盖。模组 ZIP 存在 backups/，文件名只读。display_name、description 和 tags 绑定 snapshot_id。metadata 只修改传入字段，tags 整组替换、按顺序去重。source 只读，目录为 checkpoint，时间戳 ZIP 为 auto，其他 ZIP 为 manual，文件身份变化后不得继承旧元数据。写操作只认 UUID，拒绝链接、穿越、写入中或无效的 ZIP。扫描和解压交给 gevent 线程池。

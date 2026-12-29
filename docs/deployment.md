@@ -80,7 +80,7 @@ gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENA
 1. GET /api/v1/rcon/info 检查目标、认证和总连接耗时。
 2. GET /api/v1/rcon/list 与实际在线玩家比较；GET /api/v1/rcon/whitelist 与实际白名单比较。
 3. 选择原本不在白名单的测试玩家，连续两次 POST /api/v1/rcon/whitelist/add?player_name=RconTestPlayer，再连续两次 POST remove。两组请求的 changed 均应先为 true 再为 false，核对 message 和实际名单。
-4. GET/HEAD 访问写路径应为 405 且无副作用。结果未知（1007/502）先查名单，不能自动重试。
+4. GET/HEAD 访问写路径应为 405 且无副作用。结果未知（1007/200）先查名单，不能自动重试。
 
 旧 /api/v1/gtnh/* 和 RCON status 已移除，名字允许 1–16 位英文字母、数字或下划线。POST /api/v1/snapshot/create 仅触发手动备份。当前未实现存档 /save 和性能监控。
 
@@ -88,7 +88,7 @@ gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENA
 
 保留镜像 Gunicorn 入口：网关 2 个 gevent worker，内嵌内核时 1 个，每个最多 64 个连接，preload_app=False；不使用 sync worker 或 --preload。本地入口同样使用 gevent，Windows 不运行 Gunicorn/Docker。
 
-在 Linux/NAS 隔离环境验证慢 RCON、慢 Engine 停止期间，健康检查与其他只读请求仍能响应；X-Trace-ID 不串用。让连接或读取超过总时限，核对 RCON 1004/504、写入后 1007/502，不自动重试。
+在 Linux/NAS 隔离环境验证慢 RCON、慢 Engine 停止期间，健康检查与其他只读请求仍能响应；X-Trace-ID 不串用。让连接或读取超过总时限，核对 RCON 1004/200、写入后 1007/200，不自动重试。
 
 ## 独立文档地址
 
@@ -151,7 +151,7 @@ Docker socket 赋予后端引擎管理权限，readonly 挂载不能限制 API �
 
 POST validate 同步检查资源是否存在，缺失时创建，不启动服务。创建成功或已有资源时均返回 HTTP 200，data 为 null。该操作不检查游戏是否就绪。
 
-POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed 表示本次是否实际删除。Docker 驱动只删除名称匹配且处于 created 或 exited 的容器。容器不存在时返回 removed=false，不执行创建。服务未停止、维护锁冲突或启动结果未确认时返回 409。清理会丢弃容器可写层和本地容器日志，保留镜像、卷与挂载目录。请先核对容器名称和数据挂载。清理后可继续轮询 status。
+POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed 表示本次是否实际删除。Docker 驱动只删除名称匹配且处于 created 或 exited 的容器。容器不存在时返回 removed=false，不执行创建。服务未停止、维护锁冲突或启动结果未确认时返回 HTTP 200 和业务码 1103。清理会丢弃容器可写层和本地容器日志，保留镜像、卷与挂载目录。请先核对容器名称和数据挂载。清理后可继续轮询 status。
 
 logs 从末尾跳过 skip 行后取 lines 行，data.lines 按原顺序返回标准输出和错误。lines 为 1 到 100，skip 非负，两者之和至多 10000。日志文本超过 8 KiB 时保留末尾并以省略号标记。服务停止后仍可查询，容器缺失时返回空列表。日志可能包含玩家 IP 和聊天记录，HTTP 无鉴权，务必限制访问。
 
@@ -161,7 +161,7 @@ logs 从末尾跳过 skip 行后取 lines 行，data.lines 按原顺序返回标
 
 status 的 data 包含 state/running/ready/checked_at；启停和重启接口的 data 仅包含 accepted/in_progress/state；info 仅返回 healthy 与 elapsed_ms。state 为 starting、started、stopping、stopped、restarting、restoring、unavailable。运行中的服务输出 Done 标志后为 started/ready=true，之前为 starting/ready=false，输出 Stopping server 后为 stopping/ready=false；已停止为 stopped。存在活跃 restore 时返回 restoring，并拒绝其他生命周期操作。RCON 失败不会丢失生命周期状态，也不向 control 响应暴露 RCON 错误细节。
 
-status/info 同步访问 Engine，不创建查询任务、不等启停任务。Engine 查询受 engine.timeout 限制。status 的 Engine 网络失败为 1101/502 或 1104/504；info 返回 healthy=false。running=true 只表示进程存在，ready=true 表示本次启动已完成且尚未收到停服信号。
+status/info 同步访问 Engine，不创建查询任务、不等启停任务。Engine 查询受 engine.timeout 限制。status 的 Engine 网络失败为 1101/200 或 1104/200；info 返回 healthy=false。running=true 只表示进程存在，ready=true 表示本次启动已完成且尚未收到停服信号。
 
 [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) 不指定 timeout，使用容器 StopTimeout 或 Engine 默认宽限期（Linux 未配置时为 10 秒）；先发送停止信号，到期仍未退出则由 Engine 发送 SIGKILL。后端在 stop 成功返回后保留容器，不追加状态确认查询，也不再用 -1 覆盖为无限等待。gtnh.server.timeout 是后台任务总时限，超时不会撤销 Engine 操作，也不触发自动重试。Java 应在宽限期内保存退出，否则 Engine 终止进程可能导致未保存的数据丢失。
 
@@ -187,11 +187,11 @@ worker 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 游戏只需访问 server 子目录。后端和游戏用户均需能读写新旧存档，检查 UID、共享组和默认 ACL。恢复不会从 ZIP 继承文件属主。后端内将两处分别 bind mount 即便设备号相同也可能报 EXDEV，程序会中止并尝试回退。远程 Engine 连接本身不授予文件访问能力。
 
 - 触发 ServerUtilities 备份要求控制 status 的 ready=true，并在 control 独占维护窗口内提交 RCON 命令。等待列表中的目标 ZIP 变为 ready 后再停服。手动创建依赖 ServerUtilities 的 `backup start <id>`。核对 ZIP 文件名为 32 位十六进制 UUID 加 `.zip`，Created 日志包含相同文件名。完成日志缺失时可通过文件校验登记。若 `delete_custom_name_backups=false`，这类 ZIP 可能不参与模组滚动清理，请核对磁盘空间和保留策略。
-- restore 接受 state=stopped 或 started。服务的状态必须为终态，starting/stopping/restarting 返回 409。任务记录 restart_after，运行时先完成备份校验和解压，再停止、切换并重新启动。整个任务持有独占维护锁。
+- restore 接受 state=stopped 或 started。服务的状态必须为终态，starting/stopping/restarting 返回 HTTP 200 和业务码 1203。任务记录 restart_after，运行时先完成备份校验和解压，再停止、切换并重新启动。整个任务持有独占维护锁。
 - 切换成功后重新启动失败时，任务进入 succeeded_start_failed。存档已经切换，服务保持 stopped，使用 snapshot/list 查询恢复前的目录快照。
 - 仅内核挂载 runtime。需验证 SQLite 事务、文件锁和重命名语义。网络共享盘需单独验收。备份期间避免外部脚本替换文件，恢复期间禁用其他启动入口。维护锁只能约束共用它的进程。
 - GTNH 2.8.4 使用 ServerUtilities 2.2.2。核对模组配置的备份路径、额外探矿文件和 `only_snapshot_claimed_chunks=false`。仅备份认领区块时，ZIP 校验通过也不能保证世界完整。先用非生产 ZIP 检查内部确有 World/level.dat 和 visualprospecting/ 下的文件，其他目录不恢复。
-- 首次验收在隔离服触发备份，等列表返回 ready。分别验证 stopped 和 started 状态下的 restore：运行态应自动停止、切换并重新启动，server status 全程显示 restoring，外部启停返回 409。恢复后检查两个目录、实际进服和写入权限，再从目录快照恢复并核对 directories/ 内保存的进度。对独立副本验证删除和轮换，切勿用唯一备份做删除测试。
+- 首次验收在隔离服触发备份，等列表返回 ready。分别验证 stopped 和 started 状态下的 restore：运行态应自动停止、切换并重新启动，server status 全程显示 restoring，外部启停返回 HTTP 200 和业务码 1103。恢复后检查两个目录、实际进服和写入权限，再从目录快照恢复并核对 directories/ 内保存的进度。对独立副本验证删除和轮换，切勿用唯一备份做删除测试。
 - 恢复成功后，operation_id 对应恢复前的目录快照。再次恢复时先把所选目录快照复制到 staging 后再切换，请预留一份完整存档的临时空间并核验复制后游戏用户的读写权限。每次成功及重启加载较小的保留上限时会淘汰超额快照。清理异常会记录日志，需离线核对残留目录。
 - `start-*.pending` 表示某次启动未确认。先停止相关 worker，核实控制端没有待完成的启动请求、服务确已停止且无其他写入者，再人工移走对应标记。不要仅凭一次 stopped 判断未确认请求已结束。
 - preparing 或 extracting 中断后，下一次持独占锁核对时任务标记 failed。切换中断或自动回退未完成时为 `recovery_required`，禁止启动、重启和再次切换。停止所有 worker，保留 data.db 及其日志文件、游戏目录和整个 snapshot/ 的副本，再离线核对 `snapshot_restore` 表中该任务的 id、snapshot_id、step。前两步依次移出 World 与 visualprospecting 至 directories/<任务 ID>，后两步从 staging/<任务 ID>（若为旧版中断，需核对旧目录布局） 移入同名目录。进程可能在重命名和记账之间退出，以实际内容为准。先把新数据另存，成对还原原存档并验证一致性。确认安全后仅将该任务的 state 更新为 failed、step 归零并记录处理原因，再重启所有 worker。无法确认时保持停服，勿直接删除数据库或覆盖目录。

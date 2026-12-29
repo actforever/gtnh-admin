@@ -56,7 +56,7 @@ RCON 是 GTNH 管理的必备能力，连接配置位于 gtnh.rcon。接口路�
 
 兼容旧 gtnh.backup 配置节和 GTNH_BACKUP_* 环境变量。原 max_rollback_points 改为 max_pre_restore。请勿同时声明新旧 YAML 节或重复指定保留数。同一字段以新环境变量优先，其次旧环境变量，最后读取 YAML。
 
-目录下应有 `backups/`、`World/` 和 `visualprospecting/`。留空时手动创建和文件接口返回 1201/503。GTNH 文件接口与触发 ServerUtilities 的快照创建接口均随 gtnh.enabled。
+目录下应有 `backups/`、`World/` 和 `visualprospecting/`。留空时手动创建和文件接口返回 1201/200。GTNH 文件接口与触发 ServerUtilities 的快照创建接口均随 gtnh.enabled。
 
 启用文件管理时，GTNH 在 runtime/gtnh/data.db 初始化 SQLite，工作目录固定为 runtime/gtnh/snapshot。需确保存档与工作目录可以相互重命名。不要将工作目录放入快照或世界目录。安装示例及中断处理见[部署说明](deployment.md#快照部署与故障处理)。
 

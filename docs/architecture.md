@@ -24,7 +24,7 @@ info 只连接、认证并关闭，仅返回 healthy、elapsed_ms（不暴露 ho
 
 增删白名单在同一连接和总超时内先查 whitelist list，按不区分大小写的完整玩家名判断。已满足目标时不写入，返回 changed=false 和空字符串 response，不回传预查名单。预查失败不写入。预查与写入并非原子操作，changed=true 表示预查时需要修改且写命令明确回复成功。若写入时收到 Player is already whitelisted（添加）、目标名匹配的 Could not remove ... from the whitelist 或 Player is not whitelisted（移除），返回 changed=false。保留写命令原始回复。权限错误、目标不匹配和未知结果不报成功。
 
-gtnh.rcon.timeout 限制整次连接、认证、命令操作；socket 超时使用同值。读取超时为 1004/504，写命令发出后的超时、断线或未知回复为 1007/502，须查名单或快照列表后再决定，不自动重试。所有响应 no-store；GET/HEAD 访问写路径返回 405，无副作用。
+gtnh.rcon.timeout 限制整次连接、认证、命令操作；socket 超时使用同值。读取超时为 1004/200，写命令发出后的超时、断线或未知回复为 1007/200，须查名单或快照列表后再决定，不自动重试。所有响应 no-store；GET/HEAD 访问写路径返回 405，无副作用。
 
 ## GTNH 生命周期
 
@@ -38,7 +38,7 @@ POST start/stop/restart 同步查 Docker 实况，通过本次启动后的日志
 
 validate 按准确名称检查容器，缺失时使用本地镜像创建，创建受共享维护锁和 engine.timeout 限制。start 和 restart 自动调用 validate。status 和 stop 在容器缺失时返回 stopped，不创建资源。已有容器沿用原配置，普通重启不会应用新的镜像、环境变量、端口或挂载。 多 worker 不串行化启停。后台重新核对名称和状态后固定 ID，restart 的两步不保证原子性。info 和存档维护内的状态检查始终只读。
 
-POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed 表示本次是否实际删除。Docker 驱动只删除名称匹配且处于 created 或 exited 的容器。容器不存在时返回 removed=false，不执行创建。服务未停止、维护锁冲突或启动结果未确认时返回 409。清理全程持有独占维护锁，使用 engine.timeout 限制同步调用。检查名称后按固定 ID 删除，不强制停止，不删除卷。
+POST cleanup 同步清理已停止服务的资源，HTTP 200 的 data.removed 表示本次是否实际删除。Docker 驱动只删除名称匹配且处于 created 或 exited 的容器。容器不存在时返回 removed=false，不执行创建。服务未停止、维护锁冲突或启动结果未确认时返回 HTTP 200 和业务码 1103。清理全程持有独占维护锁，使用 engine.timeout 限制同步调用。检查名称后按固定 ID 删除，不强制停止，不删除卷。
 
 stop 对 running/restarting 不传 timeout，遵循容器 StopTimeout 或 Engine 默认宽限期，到期可由 Engine 发送 SIGKILL。启动和停止前检查 AutoRemove 及停止信号。created/exited 可直接启动，退出码和 OOM 不阻止复用。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。失败仅记录安全日志，不自动重试。
 

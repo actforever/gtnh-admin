@@ -228,7 +228,7 @@ try:
     assert not pending.ready(), "Health check waited for the RCON query to finish"
     if mode == "snapshot":
         status, body, _ = http_get(request_path, "duplicate")
-        assert status == 409 and body["code"] == 1103
+        assert status == 200 and body["code"] == 1103
         assert body["message"] == "当前正在创建其他快照"
     release_reply.set()
     status, body, trace_id = pending.get(timeout=7)
@@ -243,7 +243,7 @@ try:
         }
     else:
         expected_status, expected_code = (
-            (502, 1007) if mode == "write_timeout" else (504, 1004)
+            (200, 1007) if mode == "write_timeout" else (200, 1004)
         )
         assert status == expected_status and body["code"] == expected_code
         assert body["data"] is None
@@ -271,7 +271,7 @@ finally:
 
 @pytest.mark.parametrize(
     ("mode", "status"),
-    [("success", 200), ("snapshot", 202), ("timeout", 504), ("write_timeout", 502)],
+    [("success", 200), ("snapshot", 202), ("timeout", 200), ("write_timeout", 200)],
 )
 @pytest.mark.parametrize("server_kind", ["gevent", "werkzeug"])
 def test_gevent_serves_health_during_rcon_and_closes_connection(

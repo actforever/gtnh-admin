@@ -50,7 +50,7 @@ def write_config(path, *, gtnh=True, health=True, docs=True):
     ("environment_name", "disabled_path", "other_path", "other_status"),
     [
         ("GTNH_ENABLED", RCON_PATH, HEALTH_PATH, 200),
-        ("HEALTH_CHECK_ENABLED", HEALTH_PATH, RCON_PATH, 502),
+        ("HEALTH_CHECK_ENABLED", HEALTH_PATH, RCON_PATH, 200),
     ],
 )
 def test_environment_disables_only_requested_module(
@@ -64,7 +64,7 @@ def test_environment_disables_only_requested_module(
     assert response.status_code == 404
     assert response.headers["X-Trace-ID"] == "disabled-module"
     assert response.json["code"] == 404
-    assert client.get(other_path).status_code in {other_status, 504}
+    assert client.get(other_path).status_code == other_status
     paths = client.get("/api/v1/openapi.json").json["paths"]
     assert disabled_path not in paths
     assert other_path in paths
@@ -83,7 +83,7 @@ def test_environment_can_reenable_modules_disabled_in_file(config_file, monkeypa
     monkeypatch.setenv("HEALTH_CHECK_ENABLED", "True")
     client = create_app().test_client()
     assert client.get(HEALTH_PATH).status_code == 200
-    assert client.get(RCON_PATH).status_code in {502, 504}
+    assert client.get(RCON_PATH).status_code == 200
     paths = client.get("/api/v1/openapi.json").json["paths"]
     assert HEALTH_PATH in paths and RCON_PATH in paths
 
@@ -115,22 +115,22 @@ def test_module_registrations_and_hooks_do_not_leak_between_apps(config_file):
     both_application = create_app()
 
     for application, health_status, rcon_status in (
-        (gtnh_application, 404, 502),
+        (gtnh_application, 404, 200),
         (health_application, 200, 404),
-        (both_application, 200, 502),
-        (gtnh_application, 404, 502),
+        (both_application, 200, 200),
+        (gtnh_application, 404, 200),
     ):
         client = application.test_client()
         assert client.get(HEALTH_PATH).status_code == health_status
         response = client.get(RCON_PATH)
-        assert response.status_code in {rcon_status, 504}
-        if rcon_status == 502:
+        assert response.status_code == rcon_status
+        if rcon_status == 200:
             assert response.headers["Cache-Control"] == "no-store"
         else:
             assert "Cache-Control" not in response.headers
         paths = client.get("/api/v1/openapi.json").json["paths"]
         assert (HEALTH_PATH in paths) == (health_status == 200)
-        assert (RCON_PATH in paths) == (rcon_status == 502)
+        assert (RCON_PATH in paths) == (rcon_status == 200)
 
 
 _IMPORT_PROBE = r"""

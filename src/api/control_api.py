@@ -22,24 +22,18 @@ from service import control_service as service
 bp = Blueprint("gtnh_server", __name__, description="GTNH 服务生命周期")
 
 _ERRORS = {
-    service.EngineUnavailable: (
-        response.CODE_CONTROL_ENGINE_UNAVAILABLE,
-        HTTPStatus.BAD_GATEWAY,
-    ),
-    service.TargetNotFound: (
-        response.CODE_CONTROL_TARGET_NOT_FOUND,
-        HTTPStatus.NOT_FOUND,
-    ),
-    service.ControlConflict: (response.CODE_CONTROL_CONFLICT, HTTPStatus.CONFLICT),
-    service.ControlTimeout: (response.CODE_CONTROL_TIMEOUT, HTTPStatus.GATEWAY_TIMEOUT),
-    service.ControlUncertain: (response.CODE_CONTROL_UNCERTAIN, HTTPStatus.BAD_GATEWAY),
+    service.EngineUnavailable: response.CODE_CONTROL_ENGINE_UNAVAILABLE,
+    service.TargetNotFound: response.CODE_CONTROL_TARGET_NOT_FOUND,
+    service.ControlConflict: response.CODE_CONTROL_CONFLICT,
+    service.ControlTimeout: response.CODE_CONTROL_TIMEOUT,
+    service.ControlUncertain: response.CODE_CONTROL_UNCERTAIN,
 }
 
 
 @bp.errorhandler(service.ControlError)
 def handle_control_error(ex):
-    code, status = _ERRORS[type(ex)]
-    return response.fail(str(ex) or type(ex).__doc__, code=code, http=status)
+    code = _ERRORS[type(ex)]
+    return response.ok(message=str(ex) or type(ex).__doc__, code=code)
 
 
 @bp.before_request
@@ -59,17 +53,17 @@ def disable_cache(result):
     return result
 
 
-def _control_response(schema, http=HTTPStatus.OK, *, allow_noop=False):
+def _control_response(schema, http=HTTPStatus.OK):
     def decorate(view):
         view = bp.response(http, schema, headers=TRACE_ID_HEADERS)(view)
-        if allow_noop:
+        if http == HTTPStatus.ACCEPTED:
             view = bp.alt_response(
                 HTTPStatus.OK,
                 schema=schema,
-                description="服务已处于目标状态，无需创建任务",
+                description="未提交新任务，请检查业务码",
                 headers=TRACE_ID_HEADERS,
             )(view)
-        for status in (400, 404, 409, 502, 504):
+        for status in (400, 422, 502):
             view = bp.alt_response(
                 status, schema=ApiResponseSchema, headers=TRACE_ID_HEADERS
             )(view)
@@ -120,14 +114,14 @@ def validate():
 
 
 @bp.route("/server/start", methods=["POST"], parameters=TRACE_PARAMETERS)
-@_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
+@_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED)
 def start():
     """启动服务"""
     return _operation_response(dispatch("server.start"))
 
 
 @bp.route("/server/stop", methods=["POST"], parameters=TRACE_PARAMETERS)
-@_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED, allow_noop=True)
+@_control_response(ControlOperationResponseSchema, HTTPStatus.ACCEPTED)
 def stop():
     """停止服务"""
     return _operation_response(dispatch("server.stop"))

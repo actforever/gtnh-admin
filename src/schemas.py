@@ -34,7 +34,7 @@ class OnlinePlayersSchema(Schema):
 
 
 class OnlinePlayersResponseSchema(ApiResponseSchema):
-    data = fields.Nested(OnlinePlayersSchema, required=True)
+    data = fields.Nested(OnlinePlayersSchema, required=True, allow_none=True)
 
 
 class PlayerNameQuerySchema(Schema):
@@ -55,7 +55,7 @@ class RconInfoSchema(Schema):
 
 
 class RconInfoResponseSchema(ApiResponseSchema):
-    data = fields.Nested(RconInfoSchema, required=True)
+    data = fields.Nested(RconInfoSchema, required=True, allow_none=True)
 
 
 class SnapshotStartSchema(Schema):
@@ -64,7 +64,7 @@ class SnapshotStartSchema(Schema):
 
 
 class SnapshotStartResponseSchema(ApiResponseSchema):
-    data = fields.Nested(SnapshotStartSchema, required=True)
+    data = fields.Nested(SnapshotStartSchema, required=True, allow_none=True)
 
 
 class WhitelistSchema(Schema):
@@ -76,7 +76,7 @@ class WhitelistSchema(Schema):
 
 
 class WhitelistResponseSchema(ApiResponseSchema):
-    data = fields.Nested(WhitelistSchema, required=True)
+    data = fields.Nested(WhitelistSchema, required=True, allow_none=True)
 
 
 class WhitelistChangeSchema(Schema):
@@ -94,7 +94,7 @@ class WhitelistChangeSchema(Schema):
 
 
 class WhitelistChangeResponseSchema(ApiResponseSchema):
-    data = fields.Nested(WhitelistChangeSchema, required=True)
+    data = fields.Nested(WhitelistChangeSchema, required=True, allow_none=True)
 
 
 class ServerStateSchema(Schema):
@@ -124,7 +124,7 @@ class ServerStateSchema(Schema):
 
 
 class ControlResponseSchema(ApiResponseSchema):
-    data = fields.Nested(ServerStateSchema, required=True)
+    data = fields.Nested(ServerStateSchema, required=True, allow_none=True)
 
 
 class SubmissionSchema(Schema):
@@ -154,7 +154,7 @@ class SubmissionSchema(Schema):
 
 
 class ControlOperationResponseSchema(ApiResponseSchema):
-    data = fields.Nested(SubmissionSchema, required=True)
+    data = fields.Nested(SubmissionSchema, required=True, allow_none=True)
 
 
 class ControlCleanupSchema(Schema):
@@ -164,7 +164,7 @@ class ControlCleanupSchema(Schema):
 
 
 class ControlCleanupResponseSchema(ApiResponseSchema):
-    data = fields.Nested(ControlCleanupSchema, required=True)
+    data = fields.Nested(ControlCleanupSchema, required=True, allow_none=True)
 
 
 class ControlLogsQuerySchema(Schema):
@@ -182,7 +182,7 @@ class ControlLogsSchema(Schema):
 
 
 class ControlLogsResponseSchema(ApiResponseSchema):
-    data = fields.Nested(ControlLogsSchema, required=True)
+    data = fields.Nested(ControlLogsSchema, required=True, allow_none=True)
 
 
 class ControlInfoSchema(Schema):
@@ -191,7 +191,7 @@ class ControlInfoSchema(Schema):
 
 
 class ControlInfoResponseSchema(ApiResponseSchema):
-    data = fields.Nested(ControlInfoSchema, required=True)
+    data = fields.Nested(ControlInfoSchema, required=True, allow_none=True)
 
 
 class SnapshotQuerySchema(Schema):
@@ -271,11 +271,11 @@ class SnapshotListSchema(Schema):
 
 
 class SnapshotListResponseSchema(ApiResponseSchema):
-    data = fields.Nested(SnapshotListSchema, required=True)
+    data = fields.Nested(SnapshotListSchema, required=True, allow_none=True)
 
 
 class SnapshotResponseSchema(ApiResponseSchema):
-    data = fields.Nested(SnapshotSchema, required=True)
+    data = fields.Nested(SnapshotSchema, required=True, allow_none=True)
 
 
 class RestoreSubmissionSchema(Schema):
@@ -285,7 +285,7 @@ class RestoreSubmissionSchema(Schema):
 
 
 class RestoreResponseSchema(ApiResponseSchema):
-    data = fields.Nested(RestoreSubmissionSchema, required=True)
+    data = fields.Nested(RestoreSubmissionSchema, required=True, allow_none=True)
 
 
 class SnapshotStatusSchema(Schema):
@@ -318,4 +318,4 @@ class SnapshotStatusSchema(Schema):
 
 
 class SnapshotStatusResponseSchema(ApiResponseSchema):
-    data = fields.Nested(SnapshotStatusSchema, required=True)
+    data = fields.Nested(SnapshotStatusSchema, required=True, allow_none=True)

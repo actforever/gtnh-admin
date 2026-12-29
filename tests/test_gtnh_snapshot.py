@@ -146,19 +146,17 @@ def test_batch_delete_mixed_snapshots(site):
 
 
 def test_batch_delete_preflight(site):
-    for other, status in (
+    for other, code in (
         ("bad", 422),
         (site.id.replace("-", ""), 400),
-        (str(uuid4()), 404),
+        (str(uuid4()), 1202),
     ):
-        assert (
-            submit(site, "delete", snapshot_id=[site.id, other]).status_code == status
-        )
+        assert submit(site, "delete", snapshot_id=[site.id, other]).json["code"] == code
         assert site.path.exists()
     op = finish(site)["operation_id"]
     assert submit(site, "restore", snapshot_id=[site.id, op]).status_code == 400
     (site.service.root / "directories" / op / "extra").touch()
-    assert submit(site, "delete", snapshot_id=[site.id, op]).status_code == 404
+    assert submit(site, "delete", snapshot_id=[site.id, op]).json["code"] == 1202
     assert site.path.exists()
 
 
@@ -172,7 +170,11 @@ def test_batch_delete_io_failure_stops_at_failed_item(site, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(Path, "unlink", denied)
         response = submit(site, "delete", snapshot_id=[first, site.id, last])
-    assert response.status_code == 503 and "1/3" in response.json["message"]
+    assert (
+        response.status_code == 200
+        and response.json["code"] == 1204
+        and "1/3" in response.json["message"]
+    )
     assert "private" not in response.text
     assert site.path.exists() and directory_ids(site) == {last}
 
@@ -201,7 +203,7 @@ def test_list_and_delete_with_persistent_ids(site):
     assert client.get(BASE + "/status").json["data"]["state"] == "idle"
     assert submit(site, "delete", snapshot_id=site.id).status_code == 200
     assert not site.path.exists() and other.is_file()
-    assert submit(site, "delete", snapshot_id=site.id).status_code == 404
+    assert submit(site, "delete", snapshot_id=site.id).json["code"] == 1202
     other.unlink()
     assert client.get(BASE + "/list").json["data"] == {"count": 0, "snapshots": []}
 
@@ -353,11 +355,11 @@ def test_replaced_and_incomplete_archives(site):
         json={"snapshot_id": site.id, "display_name": "old metadata", "tags": ["old"]},
     )
     site.path.write_bytes(b"partial")
-    assert submit(site).status_code == 409
-    assert submit(site, "delete", snapshot_id=site.id).status_code == 409
+    assert submit(site).json["code"] == 1203
+    assert submit(site, "delete", snapshot_id=site.id).json["code"] == 1203
     current = site.service.sync_archives()[0]
     assert current["status"] == "pending" and current["id"] != site.id
-    assert submit(site, "delete", snapshot_id=current["id"]).status_code == 409
+    assert submit(site, "delete", snapshot_id=current["id"]).json["code"] == 1203
     archive(site.path, b"replacement")
     refreshed = site.service.sync_archives()[0]
     assert refreshed["status"] == "ready" and refreshed["id"] != site.id
@@ -366,7 +368,7 @@ def test_replaced_and_incomplete_archives(site):
         and refreshed["description"] is None
         and refreshed["tags"] == []
     )
-    assert submit(site, "delete", snapshot_id=site.id).status_code == 404
+    assert submit(site, "delete", snapshot_id=site.id).json["code"] == 1202
     assert site.path.exists()
 
 
@@ -388,14 +390,14 @@ def test_reject_filename_duplicate_and_poisoned_database(site, action):
     assert site.client.post(BASE + "/rollback?path=bad").status_code == 404
     assert site.client.get(BASE + "/list?path=bad").status_code == 400
     assert (
-        site.client.get(BASE + "/status?operation_id=" + str(uuid4())).status_code
-        == 404
+        site.client.get(BASE + "/status?operation_id=" + str(uuid4())).json["code"]
+        == 1202
     )
     with model.database(site.workspace) as db:
         db.execute("UPDATE snapshot SET filename='../outside.zip'")
     target = site.server / "outside.zip"
     site.path.rename(target)
-    assert submit(site, action, snapshot_id=site.id).status_code == 409
+    assert submit(site, action, snapshot_id=site.id).json["code"] == 1203
     assert target.exists()
     check_world(site.server, b"old")
 
@@ -403,16 +405,16 @@ def test_reject_filename_duplicate_and_poisoned_database(site, action):
 def test_no_hardlink_or_missing_directory(site):
     target = site.server / "outside.zip"
     target.hardlink_to(site.path)
-    assert submit(site, "delete", snapshot_id=site.id).status_code == 409
+    assert submit(site, "delete", snapshot_id=site.id).json["code"] == 1203
     assert site.service.list_snapshots()["count"] == 0
     site.folder.rename(site.server / "gone")
-    assert site.client.get(BASE + "/list").status_code == 503
+    assert site.client.get(BASE + "/list").json["code"] == 1204
     assert target.exists()
 
 
 def test_restore_then_directory_restore_preserves_both_worlds(site):
     assert submit(site, "rollback").status_code == 404
-    assert submit(site, snapshot_id=str(uuid4())).status_code == 404
+    assert submit(site, snapshot_id=str(uuid4())).json["code"] == 1202
     result = finish(site)
     assert result["state"] == "succeeded" and result["step"] == 4
     op = result["operation_id"]
@@ -460,7 +462,7 @@ def test_online_restore_preserves_running_service(site, monkeypatch):
         check_world(site.server, b"old")
         assert other.get("/api/v1/server/status").json["data"]["state"] == "restoring"
         for action in ("stop", "restart", "cleanup"):
-            assert other.post("/api/v1/server/" + action).status_code == 409
+            assert other.post("/api/v1/server/" + action).json["code"] == 1103
         calls.append("stop")
         container.status = "exited"
         return {"status": "succeeded"}
@@ -468,8 +470,8 @@ def test_online_restore_preserves_running_service(site, monkeypatch):
     def start():
         assert container.status == "exited"
         check_world(site.server, b"new")
-        assert other.post("/api/v1/server/start").status_code == 409
-        assert other.post(BASE + "/create").status_code == 409
+        assert other.post("/api/v1/server/start").json["code"] == 1103
+        assert other.post(BASE + "/create").json["code"] == 1103
         calls.append("start")
         container.status = "running"
         return {"status": "succeeded"}
@@ -514,7 +516,7 @@ def test_restore_rejects_transient_service_state(site, monkeypatch, state):
     monkeypatch.setattr(
         site.service.control, "maintenance_service_state", lambda: state
     )
-    assert submit(site).status_code == 409
+    assert submit(site).json["code"] == 1203
     assert site.service.task is None
     check_world(site.server, b"old")
 
@@ -547,11 +549,11 @@ def test_history_retention(site, monkeypatch):
     assert failed["state"] == "failed" and failed["operation_id"] not in directory_ids(
         site
     )
-    assert submit(site, snapshot_id=failed["operation_id"]).status_code == 404
+    assert submit(site, snapshot_id=failed["operation_id"]).json["code"] == 1202
     third = finish(site, snapshot_id=first)
     check_world(site.server, b"old")
     assert directory_ids(site) == {third["operation_id"], second}
-    assert submit(site, snapshot_id=first).status_code == 409
+    assert submit(site, snapshot_id=first).json["code"] == 1203
     assert not (site.service.root / "directories" / first).exists()
     assert site.path.exists()
 
@@ -640,7 +642,7 @@ def test_failed_cleanup_preserves_replacement_and_completed_switch(site):
     assert first not in directory_ids(site)
     assert finish(site)["state"] == "succeeded"
     assert marker.exists()
-    assert submit(site, snapshot_id=first).status_code == 409
+    assert submit(site, snapshot_id=first).json["code"] == 1203
 
 
 def test_history_scoped_to_server(site, monkeypatch):
@@ -648,8 +650,8 @@ def test_history_scoped_to_server(site, monkeypatch):
     monkeypatch.setenv("GTNH_SNAPSHOT_SERVER_DIR", str(site.folder))
     other = create_app().test_client()
     assert other.get(BASE + "/history").status_code == 404
-    assert other.get(BASE + "/status?operation_id=" + op).status_code == 404
-    assert other.post("/api/v1/snapshot/restore?snapshot_id=" + op).status_code == 404
+    assert other.get(BASE + "/status?operation_id=" + op).json["code"] == 1202
+    assert other.post("/api/v1/snapshot/restore?snapshot_id=" + op).json["code"] == 1202
 
 
 def test_partial_copy_leaves_live_world_and_source_intact(site, monkeypatch):
@@ -678,7 +680,7 @@ def test_require_terminal_service_state(site, monkeypatch, state):
     monkeypatch.setattr(
         site.service.control, "maintenance_service_state", lambda: state
     )
-    assert submit(site).status_code == 409
+    assert submit(site).json["code"] == 1203
     check_world(site.server, b"old")
 
 
@@ -688,9 +690,9 @@ def test_controller_unavailable_and_pending_start(site, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(site.service.control, "maintenance_service_state", unavailable)
-        assert submit(site).status_code == 502
+        assert submit(site).json["code"] == 1101
     (site.workspace / "start-test.pending").touch()
-    assert submit(site).status_code == 409
+    assert submit(site).json["code"] == 1203
     check_world(site.server, b"old")
 
 
@@ -739,7 +741,7 @@ def test_failed_compensation_blocks_launch_and_further_writes(site, monkeypatch)
     result = finish(site)
     assert result["state"] == "recovery_required"
     assert result["step"] == 1
-    assert submit(site).status_code == 409
+    assert submit(site).json["code"] == 1203
     monkeypatch.setattr(
         control.DockerGTNHControl,
         "validate",
@@ -747,7 +749,7 @@ def test_failed_compensation_blocks_launch_and_further_writes(site, monkeypatch)
     )
     client = create_app().test_client()
     for action in ("start", "restart"):
-        assert client.post("/api/v1/server/" + action).status_code == 409
+        assert client.post("/api/v1/server/" + action).json["code"] == 1103
     assert (
         site.service.root / "directories" / result["operation_id"] / "World/level.dat"
     ).read_bytes() == b"old"
@@ -778,7 +780,7 @@ def test_bad_archive_cannot_be_restored(site, bad):
     os.utime(site.path, (time.time() - 60,) * 2)
     item = site.service.sync_archives()[0]
     assert item["status"] == "invalid"
-    assert submit(site, snapshot_id=item["id"]).status_code == 409
+    assert submit(site, snapshot_id=item["id"]).json["code"] == 1203
     check_world(site.server, b"old")
 
 
@@ -806,12 +808,12 @@ def test_active_restore_excludes_start_and_delete_across_apps(site, monkeypatch)
     other = create_app().test_client()
     assert other.get(BASE + "/status").json["data"]["state"] == "preparing"
     for action in ("start", "restart"):
-        assert other.post("/api/v1/server/" + action).status_code == 409
+        assert other.post("/api/v1/server/" + action).json["code"] == 1103
     stopped = other.post("/api/v1/server/stop")
     assert stopped.status_code == 200
     assert stopped.json["data"]["state"] == "stopped"
-    assert submit(site, "delete", snapshot_id=site.id).status_code == 409
-    assert submit(site).status_code == 409
+    assert submit(site, "delete", snapshot_id=site.id).json["code"] == 1203
+    assert submit(site).json["code"] == 1103
     assert other.get(BASE + "/list").status_code == 200
     site.service.task.get(timeout=5)
     assert site.service.status()["state"] == "succeeded"
@@ -835,28 +837,27 @@ def test_active_restore_coordinates_all_snapshot_interfaces(site, monkeypatch):
 
     other = create_app().test_client()
     snapshot_create = other.post("/api/v1/snapshot/create")
-    assert snapshot_create.status_code == 409
-    assert snapshot_create.json["code"] == 1103
+    assert snapshot_create.status_code == 200 and snapshot_create.json["code"] == 1103
     assert snapshot_create.json["message"] == "服务生命周期正在维护，请稍后再试"
     assert (
         other.post(
             "/api/v1/snapshot/restore", query_string={"snapshot_id": first}
-        ).status_code
-        == 409
+        ).json["code"]
+        == 1203
     )
     assert (
-        other.post(BASE + "/delete", query_string={"snapshot_id": site.id}).status_code
-        == 409
+        other.post(BASE + "/delete", query_string={"snapshot_id": site.id}).json["code"]
+        == 1203
     )
 
     metadata = other.post(
         BASE + "/metadata",
         json={"snapshot_id": site.id, "description": "active restore"},
     )
-    assert metadata.status_code == 409
+    assert metadata.status_code == 200 and metadata.json["code"] == 1203
     for action in ("add", "remove"):
         result = other.post(f"/api/v1/rcon/whitelist/{action}?player_name=Steve")
-        assert result.status_code == 409 and result.json["code"] == 1103
+        assert result.status_code == 200 and result.json["code"] == 1103
     assert other.get(BASE + "/list").status_code == 200
     assert other.get(BASE + "/history").status_code == 404
     assert other.get(BASE + "/status").status_code == 200
@@ -902,7 +903,7 @@ snapshot.task.get(timeout=5)
     )
     other = create_app().test_client()
     assert other.get(BASE + "/status").json["data"]["state"] == "recovery_required"
-    assert other.post("/api/v1/server/start").status_code == 409
+    assert other.post("/api/v1/server/start").json["code"] == 1103
     assert not (site.server / "World").exists()
     assert len(list((site.service.root / "directories").glob("*/World/level.dat"))) == 1
 
@@ -917,7 +918,11 @@ def test_real_rename_cross_mount_error_and_read_only_delete(site, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(Path, "unlink", denied)
         response = submit(site, "delete", snapshot_id=site.id)
-        assert response.status_code == 503 and "private" not in response.text
+        assert (
+            response.status_code == 200
+            and response.json["code"] == 1204
+            and "private" not in response.text
+        )
     assert site.path.is_file()
     with monkeypatch.context() as patch:
         patch.setattr(Path, "rename", cross_mount)
@@ -1023,8 +1028,7 @@ def test_overlapping_snapshot_submissions(site, monkeypatch):
     try:
         assert entered.wait(timeout=2)
         duplicate = other.post(BASE + "/create")
-        assert duplicate.status_code == 409
-        assert duplicate.json["code"] == 1103
+        assert duplicate.status_code == 200 and duplicate.json["code"] == 1103
         assert duplicate.json["message"] == "当前正在创建其他快照"
     finally:
         release.set()
@@ -1110,9 +1114,9 @@ def test_pending_name_survives_only_uncertain_writes(site, monkeypatch):
         raise rcon_service.RconWriteUncertainError("未知")
 
     monkeypatch.setattr(rcon_service, "create_snapshot", send)
-    for reply, status in (("busy", 202), ("reject", 502), ("unknown", 502)):
+    for reply, code in (("busy", 1103), ("reject", 1006), ("unknown", 1007)):
         result = site.client.post(BASE + "/create", json={"display_name": reply})
-        assert result.status_code == status
+        assert result.status_code == 200 and result.json["code"] == code
         with model.database(site.workspace) as db:
             rows = db.execute("SELECT display_name FROM snapshot_task")
             assert [r[0] for r in rows] == (["unknown"] if reply == "unknown" else [])
@@ -1142,7 +1146,7 @@ def test_snapshot_stream(site, monkeypatch):
     assert first.status_code == 202
     task_id = first.json["data"]["id"]
     busy = site.client.post(url)
-    assert busy.status_code == 409
+    assert busy.status_code == 200 and busy.json["code"] == 1103
     assert busy.json["message"] == "当前正在创建其他快照"
     start = (
         "[06:55:26] [Server thread/INFO] [Server Utilities]: "
@@ -1163,7 +1167,7 @@ def test_snapshot_stream(site, monkeypatch):
     for worker in [other, monitor]:
         with worker.synchronized() as progress:
             assert len(progress.starts) == 1 and progress.active
-    assert submit(site).status_code == 409
+    assert submit(site).json["code"] == 1103
     with pytest.raises(control.ControlConflict):
         site.service.control._check_snapshot()
     name = UUID(task_id).hex + ".zip"
@@ -1273,7 +1277,7 @@ def test_snapshot_migration_preserves_directories_and_cursor(site):
         row = db.execute("SELECT cursor,starts FROM snapshot_stream").fetchone()
         assert row[0] == "2026-12-18T07:30:00Z"
         assert len(json.loads(row[1])) == 1
-    assert submit(site, snapshot_id=op).status_code == 409
+    assert submit(site, snapshot_id=op).json["code"] == 1103
     check_world(root / "directories" / op, b"old")
 
 
@@ -1475,12 +1479,12 @@ def test_core_queue_rejects_overlap_and_releases_after_error(site, monkeypatch):
     try:
         assert entered.wait(timeout=2)
         assert kernel.window is Window.SUBMITTING
-        assert submit(site, "create").status_code == 409
-        assert submit(site).status_code == 409
+        assert submit(site, "create").json["code"] == 1103
+        assert submit(site).json["code"] == 1103
         assert kernel.window is Window.SUBMITTING
         assert kernel.dispatch(Signal("snapshot.list"))["count"] == 1
         resume.set()
-        assert first.get(timeout=3).status_code == 409
+        assert first.get(timeout=3).json["code"] == 1103
         assert kernel.window is Window.IDLE
         assert finish(site)["state"] == "succeeded"
         with gevent.Timeout(2):
