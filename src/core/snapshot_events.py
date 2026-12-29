@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 import portalocker
 
+from common import events
 from model import database
 from service.control_service import ControlConflict
 from service.rcon_service import RconServiceError, RconWriteUncertainError
@@ -76,7 +77,7 @@ class SnapshotHandler:
         elif match := _CREATED.fullmatch(line):
             self._event(position, match["name"], initial, match["thread"])
 
-    def _save(self, p, filename=None, metadata=None):
+    def _save(self, p, filename=None, metadata=None, completed=()):
         with database(self.workspace) as db:
             db.execute(
                 """INSERT OR REPLACE INTO snapshot_stream
@@ -84,6 +85,21 @@ class SnapshotHandler:
                 (self.server, p.cursor, json.dumps(p.starts), json.dumps(p.files)),
             )
 
+            for item in completed:
+                if not db.execute(
+                    "SELECT 1 FROM event WHERE resource_id=? "
+                    "AND type='gtnh.snapshot.created'",
+                    (item["id"],),
+                ).fetchone():
+                    events.publish(
+                        db,
+                        "gtnh.snapshot.created",
+                        item["id"],
+                        **{
+                            k: item[k]
+                            for k in ("filename", "size", "display_name", "source")
+                        },
+                    )
             if filename and metadata is not None:
                 db.execute(
                     "INSERT INTO snapshot_task "
@@ -152,7 +168,7 @@ class SnapshotHandler:
             else:
                 p.created(thread)
                 if not initial or (self.service.server / "backups" / filename).exists():
-                    p.files[filename] = stamp
+                    p.files[filename] = -stamp if initial else stamp
             self._save(p)
         if filename and not initial:
             self.reconcile()
@@ -168,15 +184,20 @@ class SnapshotHandler:
             pending = {
                 name: stamp
                 for name, stamp in p.files.items()
-                if name not in ready and stamp > cutoff
+                if name not in ready and abs(stamp) > cutoff
             }
             # 日志过期时仍在写入的 ZIP，下一轮必须再次校验。
             for name in writing:
                 pending.setdefault(name, 0)
             if starts != p.starts or pending != p.files:
+                completed = [
+                    self.service._snapshot_item(row)
+                    for row in rows
+                    if row["status"] == "ready" and p.files.get(row["filename"], 0) > 0
+                ]
                 p.starts = starts
                 p.files = pending
-                self._save(p)
+                self._save(p, completed=completed)
 
     @contextmanager
     def synchronized(self):

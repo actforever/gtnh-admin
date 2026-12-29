@@ -20,6 +20,10 @@ def init_database(workspace: Path):
     with database(workspace) as db:
         db.execute("BEGIN IMMEDIATE")
         events.initialize(db)
+        db.execute("""CREATE TABLE IF NOT EXISTS server_request (
+            id TEXT PRIMARY KEY, phase TEXT NOT NULL, submitted TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS server_exit (
+            id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)""")
         tables = {
             r["name"]
             for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -151,6 +155,17 @@ def init_database(workspace: Path):
                 "ALTER TABLE snapshot_restore ADD COLUMN restart_after "
                 "INTEGER NOT NULL DEFAULT 0"
             )
+
+        db.execute("""CREATE TRIGGER IF NOT EXISTS restore_event
+            AFTER UPDATE OF state ON snapshot_restore
+            WHEN NEW.state != OLD.state AND NEW.state IN
+              ('succeeded','failed','recovery_required','succeeded_start_failed')
+            BEGIN
+              INSERT INTO event(type,resource_id,payload)
+              VALUES (CASE WHEN NEW.state='succeeded' THEN 'gtnh.snapshot.restored'
+                           ELSE 'gtnh.snapshot.restore_failed' END,
+                      NEW.id,json_object('snapshot_id',NEW.snapshot_id,'state',NEW.state));
+            END""")
 
 
 def unsafe_restore(workspace: Path) -> bool:

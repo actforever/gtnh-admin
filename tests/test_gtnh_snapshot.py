@@ -1556,3 +1556,70 @@ def test_lost_created_and_missing_archive_expire_after_restart(site, monkeypatch
         restarted.guard()
     archive(path)
     restarted.guard()
+
+
+def test_event_cursor_history_live_and_restore(site):
+    url = "/api/v1/events"
+
+    def page(query=""):
+        response = site.client.get(url + query, headers={"X-Trace-ID": "event-test"})
+        assert response.status_code == 200 and response.cache_control.no_store
+        assert response.headers["X-Trace-ID"] == "event-test"
+        return response.json["data"]
+
+    for query in ("?limit=101", "?after=-1", "?token=x", "?after=0&after=1"):
+        assert site.client.get(url + query).status_code in (400, 422)
+    assert page()["latest"] == 0
+    monitor = site.service.monitor
+    for i in range(8):
+        archive(site.folder / f"history{i}.zip")
+    monitor._event("1", NAME, True)
+    monitor.reconcile()
+    assert page()["latest"] == 0
+    filename = "2026-12-19-00-00-00.zip"
+    archive(site.folder / filename)
+    site.service.list_snapshots()
+    monitor._event("2", filename)
+    monitor._event("3", filename)
+    assert page()["latest"] == 1
+    op = finish(site)["operation_id"]
+    assert not page()["events"]
+    first = page("?after=0&limit=1")
+    assert first["has_more"] and first["next_cursor"] == 1
+    assert first["events"][0]["payload"]["source"] == "auto"
+    event = page("?after=1")["events"][0]
+    assert event["type"] == "gtnh.snapshot.restored" and event["resource_id"] == op
+    with model.database(site.workspace) as db:
+        db.execute("DELETE FROM event")
+    assert page("?after=0")["reset"]
+    assert page()["latest"] == 2
+    assert page("?after=4")["reset"]
+
+
+def test_lifecycle_notification_correlation(site):
+    from datetime import datetime, timezone
+
+    from common import events
+
+    handler = site.client.application.extensions["core"].lifecycle
+    handler.parse(
+        "2025-01-01T00:00:00Z",
+        '[00:00:00] [Server thread/INFO]: Done (2s)! For help, type "help" or "?"',
+        True,
+    )
+    uid = handler.track("server.start", None)
+    handler.record(datetime.now(timezone.utc).isoformat(), "started")
+    stop = handler.track("server.stop", None)
+    stamp = datetime.now(timezone.utc).isoformat()
+    handler.observe((stamp, False))
+    handler.observe((stamp, False))
+    handler.observe(("2099-01-02T00:00:00Z", True))
+    with model.database(site.workspace) as db:
+        rows = events.read_after(db, 0)
+    assert [r["type"] for r in rows] == [
+        "gtnh.server.started",
+        "gtnh.server.stopped",
+        "gtnh.server.crashed",
+    ]
+    assert rows[0]["payload"]["operation_ids"] == [uid]
+    assert rows[1]["payload"]["operation_ids"] == [stop]

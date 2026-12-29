@@ -183,30 +183,44 @@ def scan(workspace, server, timeout):
             records,
         )
         # 仅对本轮就绪的文件消费一次命名记录，与索引更新在同一事务内。
-        for snapshot_id, filename, *_, status in records:
+        for snapshot_id, filename, _, size, _, status in records:
             if status != "ready":
                 continue
-            events.publish(db, "gtnh.snapshot.created", snapshot_id, filename=filename)
             pending = db.execute(
                 """DELETE FROM snapshot_task WHERE server_dir=? AND filename=?
-                   RETURNING display_name,description,tags""",
+                   RETURNING display_name,description,tags,state""",
                 (str(server), filename),
             ).fetchone()
             if pending:
                 db.execute(
                     """UPDATE snapshot SET display_name=?,description=?,tags=?
                        WHERE id=?""",
-                    (*pending, snapshot_id),
+                    (*tuple(pending)[:3], snapshot_id),
+                )
+                events.publish(
+                    db,
+                    "gtnh.snapshot.created",
+                    snapshot_id,
+                    source="manual",
+                    display_name=pending["display_name"],
+                    filename=filename,
+                    size=size,
+                    late=pending["state"] == "failed",
                 )
         failed = db.execute(
             """UPDATE snapshot_task SET state='failed'
                WHERE server_dir=? AND state='creating' AND submitted<=unixepoch()-?
-               RETURNING id, filename""",
+               RETURNING id, filename, display_name""",
             (str(server), timeout),
         ).fetchall()
         for row in failed:
             events.publish(
-                db, "gtnh.snapshot.failed", row["id"], filename=row["filename"]
+                db,
+                "gtnh.snapshot.failed",
+                row["id"],
+                filename=row["filename"],
+                source="manual",
+                display_name=row["display_name"],
             )
         rows = db.execute(
             """SELECT id, filename, size, mtime_ns, status, kind,

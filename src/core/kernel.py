@@ -15,7 +15,7 @@ from core.snapshot_events import SNAPSHOT_BUSY, SnapshotHandler, submission_lock
 from core.stdout import StdoutListener
 from model import database
 from service import rcon_service
-from service.control_service import ControlConflict, DockerGTNHControl
+from service.control_service import ControlConflict, ControlError, DockerGTNHControl
 from service.snapshot_service import GTNHSnapshotService, SnapshotNotConfigured
 from utils.log import log
 
@@ -68,7 +68,8 @@ class Kernel:
                         events.prune(db)
                     cleanup = monotonic() + 3600
                 self.dispatch(Signal("tick"))
-            except (ControlConflict, sqlite3.Error) as ex:
+                self.dispatch(Signal("server.observe"))
+            except (ControlError, sqlite3.Error) as ex:
                 log.warning("状态检查暂时不可用 %s", type(ex).__name__)
             gevent.sleep(5)
 
@@ -133,9 +134,12 @@ class Kernel:
         kind, args = signal.kind, signal.args
         monitor = self.snapshot.monitor
         match kind:
+            case "events.list":
+                with database(self.workspace) as db:
+                    return events.page(db, **args[0])
             case "stdout":
                 position, line, initial = args
-                self.lifecycle.parse(position, line)
+                self.lifecycle.parse(position, line, initial)
                 if monitor:
                     monitor.parse(position, line, initial)
             case "tick" | "caught_up":
@@ -149,6 +153,8 @@ class Kernel:
                 return self.snapshot.update_metadata(*args)
             case "snapshot.status":
                 return self.snapshot.status(**args[0])
+            case "server.observe":
+                self.lifecycle.observe(self.control.exit_info())
             case "server.logs":
                 return self.control.logs(**args[0])
             case (
@@ -160,7 +166,16 @@ class Kernel:
                 | "server.status"
                 | "server.info"
             ):
-                return getattr(self.control, kind.split(".")[1])()
+                result = getattr(self.control, kind.split(".")[1])()
+                if kind in (
+                    "server.start",
+                    "server.stop",
+                    "server.restart",
+                ) and result.get("accepted"):
+                    result["operation_id"] = self.lifecycle.track(
+                        kind, self.control.task
+                    )
+                return result
             case "rcon.list":
                 return rcon_service.get_online_players(self.config["rcon"])
             case "rcon.info":

@@ -306,6 +306,16 @@ class DockerGTNHControl(GTNHControl):
             raise ControlConflict()
         return container
 
+    def exit_info(self):
+        state = self._state()
+        if state.name not in ("exited", "dead"):
+            return None
+        attrs = state.container.attrs["State"]
+        return (
+            attrs.get("FinishedAt"),
+            bool(attrs.get("OOMKilled") or attrs.get("ExitCode")),
+        )
+
     def _state(self, client=None) -> ContainerState:
         if client is None:
             with self._client(timeout=self.engine_timeout) as session:

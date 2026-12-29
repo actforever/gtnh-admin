@@ -128,6 +128,7 @@ class ControlResponseSchema(ApiResponseSchema):
 
 
 class SubmissionSchema(Schema):
+    operation_id = fields.UUID()
     accepted = fields.Boolean(
         required=True, metadata={"description": "是否创建了新任务"}
     )

@@ -158,3 +158,7 @@ Take the first option that fully works:
 Never cut: validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs, anything the user asked for.
 
 (Yes, this file also applies to agents working on the ponytail repo itself. Especially to them.)
+
+## 事件通知
+
+GET /api/v1/events 仅在 GTNH 启用时可用，省略 after 只返回游标。禁止将历史 ZIP 扫描作为新备份推送。恢复终态与事件同事务。启停回执按 operation_id 和观测到的服务阶段关联。群聊目标、权限、订阅和重试仅由插件管理。

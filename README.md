@@ -312,3 +312,7 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 SQLite 位于 runtime/gtnh/data.db。World/、visualprospecting/ 与 runtime/gtnh/snapshot/ 必须支持同一挂载内重命名。升级前停止旧 worker 并保留完整副本。旧接口已移除，不提供操作历史或独立回滚。
 
 业务码 1201/503 表示未配置目录，1202/404 表示快照或任务不存在，1203/409 表示状态冲突，1204/503 表示存储不可用。控制器异常沿用 110x 业务码。
+
+## 事件通知
+
+使用 GET /api/v1/events 取得当前 stream_id 和 next_cursor，首次不返回历史消息。后续使用 GET /api/v1/events?after=123&limit=50，按事件 ID 递增读取，limit 允许 1–100，默认 50。返回 events、latest、next_cursor、has_more 和 reset。游标超过最新序号或早于保留范围时 reset 为 true。数据库重建或游标失效时从最新位置继续。事件保留 7 天，时间为 UTC。启停和重启被接受时返回 operation_id，可与阶段事件的 payload.operation_ids 匹配。事件包含快照名称等业务数据，接口没有鉴权，只允许可信内网访问。

@@ -399,7 +399,9 @@ def test_stop_reports_stopping_without_exposing_rcon(engine, monkeypatch):
     engine.started_at = "2026-12-18T07:40:00Z"
     result = engine.client.post(BASE + "/stop")
     assert result.status_code == 202
-    assert result.json["data"] == {
+    data = result.json["data"]
+    assert data.pop("operation_id")
+    assert data == {
         "accepted": True,
         "in_progress": True,
         "state": "stopping",

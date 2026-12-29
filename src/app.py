@@ -83,6 +83,7 @@ def create_app() -> Flask:
     if config["gtnh"]["enabled"]:
         app.config["GTNH"] = config["gtnh"]
         from api.control_api import bp as control_bp
+        from api.event_api import bp as event_bp
         from api.rcon_api import bp as rcon_bp
         from api.snapshot_api import bp as snapshot_bp
 
@@ -92,6 +93,7 @@ def create_app() -> Flask:
             @app.before_request
             def route_to_worker():
                 if request.blueprint in {
+                    event_bp.name,
                     control_bp.name,
                     rcon_bp.name,
                     snapshot_bp.name,
@@ -106,6 +108,7 @@ def create_app() -> Flask:
 
             if monkey.is_module_patched("socket"):
                 kernel.start()
+        api.register_blueprint(event_bp, url_prefix="/api/v1")
         api.register_blueprint(control_bp, url_prefix="/api/v1")
         api.register_blueprint(snapshot_bp, url_prefix="/api/v1")
         api.register_blueprint(rcon_bp, url_prefix="/api/v1")

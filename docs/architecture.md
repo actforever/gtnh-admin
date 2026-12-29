@@ -72,4 +72,10 @@ Kernel 将 API 操作、stdout、补读结束和定时检查送入 gevent 队列
 
 StdoutListener 跟随 GTNH 输出，stdout_cursor 记录时间戳及同时间戳内的行号。敏感操作在内核内直接补读。生命周期处理器按位置去重，在同一事务内更新 service_phase 和阶段事件。读取时忽略 Docker StartedAt 之前的标志。snapshot_stream 保存游标、按线程及日志时间记录的 starts 和按文件名记录时间的 files。开始日志没有 UUID，不消耗手动名额。Created 匹配同线程最早的开始记录，也兼容 Server thread 到 ServerUtilities backup 的交接。未匹配的开始日志和缺失文件分别从各自日志时间起按 create_timeout 过期，tick 和补读结束都会检查。过期前重新扫描，仍为 pending 的 ZIP 保留到后续检查。手动任务只按 UUID 文件名完成或按提交时间超时，迟到的有效文件沿用原 ID。升级迁移历史命名记录，已无对应任务的旧 waiting 计数不再占用手动名额。
 
-Created、定时检查和列表扫描都可触发 ZIP 校验。优先登记有效文件，超时失败的任务允许迟到的同名 UUID 文件完成。索引入库与完成事件共用事务。创建中任务每 5 秒检查，事件每小时清理一次，保留 7 天。SQLite 业务表是恢复依据，启动不重放事件。首次扫描可能产生已有 ZIP 的登记事件。
+Created、定时检查和列表扫描都可触发 ZIP 校验。优先登记有效文件，超时失败的任务允许迟到的同名 UUID 文件完成。手动任务与索引变更共用事务。创建中任务每 5 秒检查，事件每小时清理一次，保留 7 天。SQLite 业务表是恢复依据，启动不重放事件。历史扫描和直接复制文件只登记索引。手动任务在索引事务内发布完成事件，实时 Created 在待索引文件确认事务内按快照 ID 去重。首次补读按内核启动时间区分历史日志。
+
+### 通知与游标
+
+GET /api/v1/events 由网关转交内核。每个数据库有独立 stream_id，SQLite 事务内读取当前序号和事件页。恢复终态由 snapshot_restore 的更新触发器同步写入。自动快照缺少实时完成日志时仅登记，不推送。手动快照超时后允许同一 ID 再次发布完成事件，payload.late 为 true。
+
+新提交的启停、重启请求返回 operation_id。server_request 保存所等待的阶段和提交时间，同一阶段可确认多个请求。启动完成依赖 Done 日志，停服依赖定期观测 Engine 的 FinishedAt。短于采样间隔的退出可能漏报。非零退出或 OOM 且没有对应停服请求时报告 crashed。操作执行失败或 30 分钟仍无对应阶段时报告 unconfirmed。该机制只确认观测到的状态，无法区分同时执行的外部控制操作。

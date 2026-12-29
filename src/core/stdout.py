@@ -2,6 +2,7 @@
 
 import re
 import sqlite3
+from datetime import datetime, timezone
 from time import monotonic
 
 import gevent
@@ -19,6 +20,7 @@ class StdoutListener:
     def __init__(self, control, dispatch):
         self.control = control
         self.dispatch = dispatch
+        self.boot = datetime.now(timezone.utc)
         self.workspace = control.workspace
 
     def _cursor(self):
@@ -54,13 +56,22 @@ class StdoutListener:
             current = f"{stamp}#{ordinal:010d}"
             if current <= before:
                 continue
+            initial = not before and not follow
+            if initial:
+                try:
+                    initial = (
+                        datetime.fromisoformat(stamp).astimezone(timezone.utc)
+                        < self.boot
+                    )
+                except ValueError:
+                    pass
             self.dispatch(
                 Signal(
                     "stdout",
                     (
                         current,
                         _ANSI.sub("", line).strip(),
-                        not before and not follow,
+                        initial,
                     ),
                 )
             )
