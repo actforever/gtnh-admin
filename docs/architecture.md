@@ -70,6 +70,6 @@ utils/config.py 安全加载固定位置 config.yaml，环境变量优先，停�
 
 Kernel 将 API 操作、stdout、补读结束和定时检查送入 gevent 队列。内核循环只做准入和窗口切换。空闲时允许进入快照提交或恢复窗口。提交返回或异常即释放提交窗口，恢复窗口保持到后台任务退出。网络与文件操作由发起请求的 greenlet、后台任务和线程池执行。维护锁、文件身份校验和恢复日志继续保护跨进程冲突与崩溃恢复。
 
-StdoutListener 跟随 GTNH 输出，stdout_cursor 记录时间戳及同时间戳内的行号。敏感操作在内核内直接补读。生命周期处理器按位置去重，在同一事务内更新 service_phase 和阶段事件。读取时忽略 Docker StartedAt 之前的标志。snapshot_stream 仅保留日志游标、已观测运行数和待索引文件。升级迁移历史命名记录，已无对应任务的旧 waiting 计数不再占用手动名额。
+StdoutListener 跟随 GTNH 输出，stdout_cursor 记录时间戳及同时间戳内的行号。敏感操作在内核内直接补读。生命周期处理器按位置去重，在同一事务内更新 service_phase 和阶段事件。读取时忽略 Docker StartedAt 之前的标志。snapshot_stream 保存游标、按线程及日志时间记录的 starts 和按文件名记录时间的 files。开始日志没有 UUID，不消耗手动名额。Created 匹配同线程最早的开始记录，也兼容 Server thread 到 ServerUtilities backup 的交接。未匹配的开始日志和缺失文件分别从各自日志时间起按 create_timeout 过期，tick 和补读结束都会检查。过期前重新扫描，仍为 pending 的 ZIP 保留到后续检查。手动任务只按 UUID 文件名完成或按提交时间超时，迟到的有效文件沿用原 ID。升级迁移历史命名记录，已无对应任务的旧 waiting 计数不再占用手动名额。
 
 Created、定时检查和列表扫描都可触发 ZIP 校验。优先登记有效文件，超时失败的任务允许迟到的同名 UUID 文件完成。索引入库与完成事件共用事务。创建中任务每 5 秒检查，事件每小时清理一次，保留 7 天。SQLite 业务表是恢复依据，启动不重放事件。首次扫描可能产生已有 ZIP 的登记事件。

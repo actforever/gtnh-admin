@@ -137,6 +137,7 @@ def scan(workspace, server, timeout):
         records.append(
             (snapshot_id, path.name, identity, info.st_size, info.st_mtime_ns, status)
         )
+    writing = {name for _, name, _, _, _, status in records if status == "pending"}
     with database(workspace) as db:
         db.execute("BEGIN IMMEDIATE")
         tasks = {
@@ -207,7 +208,7 @@ def scan(workspace, server, timeout):
             events.publish(
                 db, "gtnh.snapshot.failed", row["id"], filename=row["filename"]
             )
-        return db.execute(
+        rows = db.execute(
             """SELECT id, filename, size, mtime_ns, status, kind,
                       display_name, description, tags
                FROM snapshot
@@ -221,6 +222,7 @@ def scan(workspace, server, timeout):
                ORDER BY mtime_ns DESC, filename DESC""",
             (str(server), str(server)),
         ).fetchall()
+        return rows, writing
 
 
 def snapshot_file(workspace, server, snapshot_id):

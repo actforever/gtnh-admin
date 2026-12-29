@@ -1,6 +1,7 @@
 """真实临时 ZIP、SQLite 和目录切换，控制器只使用模拟状态。"""
 
 import errno
+import json
 import os
 import sqlite3
 import stat
@@ -1083,7 +1084,7 @@ def test_named_creates_reconcile_without_logs_after_restart(site, monkeypatch):
     )
     monkeypatch.setattr(service.control, "iter_stdout", lambda since: iter(lines))
     with service.monitor.synchronized() as progress:
-        assert progress.files == [first.name]
+        assert list(progress.files) == [first.name]
     assert listing()[first.name]["status"] == "creating"
     archive(first)
     service.monitor.reconcile()
@@ -1165,7 +1166,7 @@ def test_snapshot_stream(site, monkeypatch):
     )
     for worker in [other, monitor]:
         with worker.synchronized() as progress:
-            assert progress.running == 1 and progress.active
+            assert len(progress.starts) == 1 and progress.active
     assert submit(site).status_code == 409
     with pytest.raises(control.ControlConflict):
         site.service.control._check_snapshot()
@@ -1263,6 +1264,7 @@ def test_snapshot_migration_preserves_directories_and_cursor(site):
             "ALTER TABLE snapshot_restore RENAME COLUMN snapshot_id TO backup_id"
         )
         db.execute("ALTER TABLE snapshot_restore RENAME TO backup_history")
+        db.execute("ALTER TABLE snapshot_stream RENAME COLUMN starts TO running")
         db.execute("ALTER TABLE snapshot_stream RENAME TO backup_stream")
         db.execute(
             "INSERT INTO backup_stream VALUES (?, '2026-12-18T07:30:00Z', 1, '[]')",
@@ -1272,8 +1274,9 @@ def test_snapshot_migration_preserves_directories_and_cursor(site):
     assert restarted.status(op)["snapshot_id"] == site.id
     assert op in directory_ids(site)
     with model.database(site.workspace) as db:
-        row = db.execute("SELECT cursor,running FROM snapshot_stream").fetchone()
-        assert tuple(row) == ("2026-12-18T07:30:00Z", 1)
+        row = db.execute("SELECT cursor,starts FROM snapshot_stream").fetchone()
+        assert row[0] == "2026-12-18T07:30:00Z"
+        assert len(json.loads(row[1])) == 1
     assert submit(site, snapshot_id=op).status_code == 409
     check_world(root / "directories" / op, b"old")
 
@@ -1357,7 +1360,7 @@ def test_follow_takeover_replay_and_delayed_archive(site, monkeypatch):
         assert calls == [False, True]
         # 长连接空闲时，另一个 worker 能补读同一批日志且不重复计数。
         with site.service.monitor.synchronized() as progress:
-            assert progress.running == 1 and progress.files == [filename]
+            assert len(progress.starts) == 1 and list(progress.files) == [filename]
         archive(site.folder / filename)
         ready.clear()
         owner.kill()
@@ -1365,8 +1368,8 @@ def test_follow_takeover_replay_and_delayed_archive(site, monkeypatch):
         assert closed == [True]
         assert calls.count(True) == 2
         with model.database(site.workspace) as db:
-            row = db.execute("SELECT running,files FROM snapshot_stream").fetchone()
-            assert tuple(row) == (1, "[]")
+            row = db.execute("SELECT starts,files FROM snapshot_stream").fetchone()
+            assert len(json.loads(row[0])) == 1 and json.loads(row[1]) == {}
     finally:
         owner.kill()
         if standby is not None:
@@ -1390,7 +1393,7 @@ def test_live_snapshot_retry_without_more_output(site):
             with model.database(site.workspace) as db:
                 if (
                     db.execute("SELECT files FROM snapshot_stream").fetchone()[0]
-                    == "[]"
+                    == "{}"
                 ):
                     break
             sleep(0.05)
@@ -1451,7 +1454,7 @@ def test_migrate_orphan_waiting_counter(site):
     with model.database(site.workspace) as db:
         db.execute("ALTER TABLE snapshot_stream ADD COLUMN waiting INTEGER DEFAULT 0")
         db.execute(
-            "INSERT INTO snapshot_stream VALUES (?, '1', 0, '[]', 1)",
+            "INSERT INTO snapshot_stream VALUES (?, '1', '[]', '{}', 1)",
             (str(site.server),),
         )
     model.init_database(site.workspace)
@@ -1490,3 +1493,70 @@ def test_core_queue_rejects_overlap_and_releases_after_error(site, monkeypatch):
     finally:
         resume.set()
         kernel.loop.kill()
+
+
+def test_lost_created_expires_without_releasing_concurrent_backup(site, monkeypatch):
+    from common import events
+    from core import snapshot_events
+    from service import rcon_service
+
+    monitor = site.service.monitor
+    monkeypatch.setattr(site.service.control, "status", lambda: {"ready": True})
+    monkeypatch.setattr(
+        rcon_service, "create_snapshot", lambda cfg, name: {"accepted": True}
+    )
+    uid = site.client.post(BASE + "/create").json["data"]["id"]
+    start = (
+        "[01:02:03] [{}/INFO] [Server Utilities]: "
+        "Suspended world saving in 2 dimensions for backup"
+    )
+    now = int(time.time())
+    monkeypatch.setattr(snapshot_events, "time", lambda: now)
+    monitor.parse("1", start.format("manual"), False)
+    now += 590
+    monitor.parse("2", start.format("auto"), False)
+    with model.database(site.workspace) as db:
+        db.execute("UPDATE snapshot_task SET submitted=unixepoch()-601")
+    now += 11
+    monitor.reconcile()
+    restarted = create_app().extensions["core"].snapshot.monitor
+    with pytest.raises(control.ControlConflict):
+        restarted.guard()
+    with restarted.synchronized() as progress:
+        assert not progress.creating and progress.starts == [["auto", now - 11]]
+    name = UUID(uid).hex + ".zip"
+    archive(site.folder / name)
+    restarted.parse(
+        "3",
+        "[01:12:04] [manual/INFO] [Server Utilities]: "
+        f"Created /g/backups/{name} from /g/World",
+        False,
+    )
+    with pytest.raises(control.ControlConflict):
+        restarted.guard()
+    now += 600
+    restarted.guard()
+    with model.database(site.workspace) as db:
+        assert [
+            e["type"] for e in events.read_after(db, 0) if e["resource_id"] == uid
+        ] == ["gtnh.snapshot.failed", "gtnh.snapshot.created"]
+
+
+def test_lost_created_and_missing_archive_expire_after_restart(site, monkeypatch):
+    from core import snapshot_events
+
+    monitor = site.service.monitor
+    now = int(time.time())
+    monkeypatch.setattr(snapshot_events, "time", lambda: now)
+    monitor._event("1", thread="A")
+    monitor._event("2", "missing.zip", thread="B")
+    with pytest.raises(control.ControlConflict):
+        monitor.guard()
+    now += 601
+    path = site.folder / "partial.zip"
+    path.write_bytes(b"partial")
+    restarted = create_app().extensions["core"].snapshot.monitor
+    with pytest.raises(control.ControlConflict):
+        restarted.guard()
+    archive(path)
+    restarted.guard()

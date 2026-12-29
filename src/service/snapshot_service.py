@@ -163,11 +163,14 @@ class GTNHSnapshotService:
             "status": row["status"],
         }
 
-    def sync_archives(self):
+    def scan_archives(self):
         self._configured()
         with _storage(), self._index_lock():
             require_directory(self.server)
-            rows = _file_io(scan, self.workspace, self.server, self.create_timeout)
+            return _file_io(scan, self.workspace, self.server, self.create_timeout)
+
+    def sync_archives(self):
+        rows, _ = self.scan_archives()
         return [self._snapshot_item(row) for row in rows]
 
     def list_snapshots(self):

@@ -5,6 +5,8 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
+from time import time
 from uuid import UUID, uuid4
 
 import portalocker
@@ -16,9 +18,12 @@ from service.snapshot_files import SnapshotError
 
 SNAPSHOT_BUSY = "当前正在创建其他快照"
 
-_PREFIX = r"^\[\d\d:\d\d:\d\d\] \[[^]]+/INFO\] \[Server Utilities\]: "
+_PREFIX = r"^\[\d\d:\d\d:\d\d\] \[(?P<thread>[^]]+)/INFO\] \[Server Utilities\]: "
 _START = re.compile(_PREFIX + r"Suspended world saving in \d+ dimensions for backup$")
-_CREATED = re.compile(_PREFIX + r"Created (.+)/backups/([^/\\:]+\.zip) from \1/World$")
+_CREATED = re.compile(
+    _PREFIX
+    + r"Created (?P<root>.+)/backups/(?P<name>[^/\\:]+\.zip) from (?P=root)/World$"
+)
 
 
 @contextmanager
@@ -41,20 +46,20 @@ def submission_lock(workspace):
 class Progress:
     cursor: str = ""
     creating: int = 0
-    running: int = 0
-    files: list = field(default_factory=list)
+    starts: list = field(default_factory=list)
+    files: dict = field(default_factory=dict)
 
     @property
     def active(self):
-        return bool(self.creating or self.running or self.files)
+        return bool(self.creating or self.starts or self.files)
 
-    def started(self):
-        self.running += 1
-
-    def created(self, filename):
-        if self.running:
-            self.running -= 1
-        self.files.append(filename)
+    def created(self, thread):
+        for i, (owner, _) in enumerate(self.starts):
+            if owner == thread or (
+                owner == "Server thread" and thread == "ServerUtilities backup"
+            ):
+                self.starts.pop(i)
+                break
 
 
 class SnapshotHandler:
@@ -66,17 +71,17 @@ class SnapshotHandler:
         self.listener = listener
 
     def parse(self, position, line, initial):
-        if _START.fullmatch(line):
-            self._event(position)
+        if match := _START.fullmatch(line):
+            self._event(position, thread=match["thread"])
         elif match := _CREATED.fullmatch(line):
-            self._event(position, match[2], initial)
+            self._event(position, match["name"], initial, match["thread"])
 
     def _save(self, p, filename=None, metadata=None):
         with database(self.workspace) as db:
             db.execute(
                 """INSERT OR REPLACE INTO snapshot_stream
-                (server_dir,cursor,running,files) VALUES (?,?,?,?)""",
-                (self.server, p.cursor, p.running, json.dumps(p.files)),
+                (server_dir,cursor,starts,files) VALUES (?,?,?,?)""",
+                (self.server, p.cursor, json.dumps(p.starts), json.dumps(p.files)),
             )
 
             if filename and metadata is not None:
@@ -122,7 +127,7 @@ class SnapshotHandler:
                     yield Progress(
                         row["cursor"],
                         creating,
-                        row["running"],
+                        json.loads(row["starts"]),
                         json.loads(row["files"]),
                     )
                 else:
@@ -130,36 +135,46 @@ class SnapshotHandler:
         except (SnapshotError, sqlite3.Error, OSError, portalocker.LockException) as ex:
             raise ControlConflict("快照状态暂时无法确认，请稍后再试") from ex
 
-    def _event(self, position, filename=None, initial=False):
+    def _event(self, position, filename=None, initial=False, thread=None):
         with self._locked() as p:
             # 兼容升级前仅含时间戳的游标，旧批次已处理该时间戳下的全部行。
             if position <= p.cursor or p.cursor == position.partition("#")[0]:
                 return
             p.cursor = position
+            try:
+                stamp = int(
+                    datetime.fromisoformat(position.partition("#")[0]).timestamp()
+                )
+            except ValueError:
+                stamp = int(time())
             if filename is None:
-                p.started()
+                p.starts.append([thread, stamp])
             else:
-                p.created(filename)
-                if (
-                    initial
-                    and not (self.service.server / "backups" / filename).exists()
-                ):
-                    p.files.pop()
+                p.created(thread)
+                if not initial or (self.service.server / "backups" / filename).exists():
+                    p.files[filename] = stamp
             self._save(p)
         if filename and not initial:
             self.reconcile()
 
     def reconcile(self):
         with self._locked() as p:
-            if not p.files and not p.creating:
+            cutoff = int(time()) - self.service.create_timeout
+            starts = [entry for entry in p.starts if entry[1] > cutoff]
+            if not p.files and not p.creating and starts == p.starts:
                 return
-            ready = {
-                item["filename"]
-                for item in self.service.sync_archives()
-                if item["status"] == "ready"
+            rows, writing = self.service.scan_archives()
+            ready = {item["filename"] for item in rows if item["status"] == "ready"}
+            pending = {
+                name: stamp
+                for name, stamp in p.files.items()
+                if name not in ready and stamp > cutoff
             }
-            pending = [name for name in p.files if name not in ready]
-            if pending != p.files:
+            # 日志过期时仍在写入的 ZIP，下一轮必须再次校验。
+            for name in writing:
+                pending.setdefault(name, 0)
+            if starts != p.starts or pending != p.files:
+                p.starts = starts
                 p.files = pending
                 self._save(p)
 

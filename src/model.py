@@ -1,5 +1,6 @@
 """GTNH 本地 SQLite 数据库。每次事务独立连接，不跨线程共享。"""
 
+import json
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -87,7 +88,22 @@ def init_database(workspace: Path):
             PRIMARY KEY (server_dir, filename))""")
         db.execute("""CREATE TABLE IF NOT EXISTS snapshot_stream (
             server_dir TEXT PRIMARY KEY, cursor TEXT NOT NULL,
-            running INTEGER NOT NULL, files TEXT NOT NULL)""")
+            starts TEXT NOT NULL, files TEXT NOT NULL)""")
+        if "running" in {
+            r["name"] for r in db.execute("PRAGMA table_info(snapshot_stream)")
+        }:
+            db.execute("ALTER TABLE snapshot_stream RENAME COLUMN running TO starts")
+            # 旧计数没有开始时间，升级时保留一个完整的保护窗口。
+            now = db.execute("SELECT unixepoch()").fetchone()[0]
+            for row in db.execute("SELECT * FROM snapshot_stream").fetchall():
+                db.execute(
+                    "UPDATE snapshot_stream SET starts=?, files=? WHERE server_dir=?",
+                    (
+                        json.dumps([[None, now]] * int(row["starts"])),
+                        json.dumps(dict.fromkeys(json.loads(row["files"]), now)),
+                        row["server_dir"],
+                    ),
+                )
         if "display_name" not in snapshot_columns:
             db.execute("ALTER TABLE snapshot ADD COLUMN display_name TEXT")
         if "description" not in snapshot_columns:

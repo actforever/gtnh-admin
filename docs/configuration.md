@@ -51,7 +51,7 @@ RCON 是 GTNH 管理的必备能力，连接配置位于 gtnh.rcon。接口路�
 | --- | --- | --- |
 | gtnh.snapshot.server_dir | GTNH_SNAPSHOT_SERVER_DIR | 空字符串，配置后须为后端本机绝对目录，如 /app/runtime/server |
 | gtnh.snapshot.max_concurrent | GTNH_SNAPSHOT_MAX_CONCURRENT | 手动提交时允许的并发创建总数，正整数，默认 1，仅计入手动任务 |
-| gtnh.snapshot.create_timeout | GTNH_SNAPSHOT_CREATE_TIMEOUT | 手动备份确认期限，正整数秒，默认 600 |
+| gtnh.snapshot.create_timeout | GTNH_SNAPSHOT_CREATE_TIMEOUT | 手动任务确认期限和每条未配对备份日志的保护期限，正整数秒，默认 600 |
 | gtnh.snapshot.max_pre_restore | GTNH_SNAPSHOT_MAX_PRE_RESTORE | 每个游戏目录保留的操作前存档数，正整数，默认 5。修改后重启所有 worker |
 
 兼容旧 gtnh.backup 配置节和 GTNH_BACKUP_* 环境变量。原 max_rollback_points 改为 max_pre_restore。请勿同时声明新旧 YAML 节或重复指定保留数。同一字段以新环境变量优先，其次旧环境变量，最后读取 YAML。
