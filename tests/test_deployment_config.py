@@ -9,33 +9,30 @@ import yaml
 
 from health_check import probe
 
-GUNICORN_CONFIG = Path(__file__).resolve().parents[1] / "deploy" / "gunicorn.conf.py"
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_compose_builds_from_root_and_shares_gtnh_directory():
-    root = GUNICORN_CONFIG.parents[1]
+    root = ROOT
     compose = root / "compose.example.yml"
     services = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]
-    api, kernel = services["api"], services["kernel"]
-    assert api["depends_on"] == ["kernel"]
+    assert set(services) == {"kernel"}
+    kernel = services["kernel"]
+    assert kernel["image"] == "gtnh-admin:local"
     assert "APP_KERNEL_HOST" not in kernel["environment"]
-    assert api["environment"]["APP_HOST"] == "0.0.0.0"
-    assert api["image"] == kernel["image"] == "gtnh-admin:local"
-    assert "volumes" not in api and "ports" not in kernel
-    assert api["environment"]["APP_KERNEL_HOST"] == "kernel"
-    assert not any(k.startswith("GTNH_") for k in api["environment"])
-    assert kernel["command"] == ["sh", "/app/deploy/run_kernel.sh"]
-    assert "deploy/run_kernel.sh" in (root / "Dockerfile").read_text(encoding="utf8")
+    assert kernel["environment"]["APP_HOST"] == "0.0.0.0"
+    assert kernel["environment"]["APP_DOCS_ENABLED"] is True
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf8")
+    assert 'CMD ["sh", "/app/deploy/run_kernel.sh"]' in dockerfile
     assert "!deploy/run_kernel.sh" in (root / ".dockerignore").read_text()
-    assert "-m kernel" in (root / "deploy/run_kernel.sh").read_text(encoding="utf8")
-    assert (root / "src/kernel.py").is_file()
-    build = api["build"]
+    assert "src/app.py" in (root / "deploy/run_kernel.sh").read_text(encoding="utf8")
+    build = kernel["build"]
     context = (compose.parent / build["context"]).resolve()
     assert context == root
     assert context / build["dockerfile"] == root / "Dockerfile"
     assert (root / "Dockerfile").is_file()
     assert "group_add" not in kernel and not kernel.get("privileged")
-    assert api["ports"] == ["0.0.0.0:8000:8000"]
+    assert kernel["ports"] == ["0.0.0.0:8000:8000"]
     mounts = {v["target"]: v for v in kernel["volumes"]}
     for mount in mounts.values():
         assert mount["type"] == "bind" and not mount["bind"]["create_host_path"]
@@ -50,35 +47,38 @@ def test_compose_builds_from_root_and_shares_gtnh_directory():
     assert f"{game['source']}:/gtnh" in volumes
 
 
-def test_gunicorn_uses_bounded_gevent_workers_without_preloading(monkeypatch):
-    monkeypatch.setenv("APP_KERNEL_HOST", "kernel")
-    patch_all = Mock()
-    monkeypatch.setattr("gevent.monkey.patch_all", patch_all)
-    settings = runpy.run_path(str(GUNICORN_CONFIG))
-    assert settings["worker_class"] == "gevent"
-    assert settings["workers"] == 2
-    assert settings["worker_connections"] == 64
-    assert settings["preload_app"] is False
-    patch_all.assert_not_called()
-    monkeypatch.delenv("APP_KERNEL_HOST")
-    assert runpy.run_path(str(GUNICORN_CONFIG))["workers"] == 1
+def test_serve_stops_when_kernel_task_exits(app):
+    import gevent
+
+    from app import serve
+
+    core = app.extensions["core"]
+    app.config["APP_PORT"] = 0
+    core.loop = gevent.spawn(lambda: None)
+    core.listener_task = gevent.spawn(gevent.sleep, 10)
+    core.timer_task = gevent.spawn(gevent.sleep, 10)
+    with gevent.Timeout(3), pytest.raises(RuntimeError, match="意外退出"):
+        serve(app)
+    assert core.listener_task.dead and core.timer_task.dead
 
 
 @pytest.mark.parametrize(
-    ("host", "bind", "probe_host"),
+    ("host", "probe_host"),
     [
-        ("0.0.0.0", "0.0.0.0:9123", "127.0.0.1"),
-        ("127.0.0.2", "127.0.0.2:9123", "127.0.0.2"),
-        ("::", "[::]:9123", "::1"),
-        ("::1", "[::1]:9123", "::1"),
-        ("localhost", "localhost:9123", "localhost"),
+        ("0.0.0.0", "127.0.0.1"),
+        ("127.0.0.2", "127.0.0.2"),
+        ("::", "::1"),
+        ("::1", "::1"),
+        ("localhost", "localhost"),
     ],
 )
-def test_gunicorn_and_probe_follow_environment(monkeypatch, host, bind, probe_host):
+def test_app_and_probe_follow_environment(monkeypatch, host, probe_host):
     monkeypatch.setenv("APP_HOST", host)
     monkeypatch.setenv("APP_PORT", "9123")
-    settings = runpy.run_path(str(GUNICORN_CONFIG))
-    assert settings["bind"] == bind
+    from app import create_app
+
+    settings = create_app().config
+    assert (settings["APP_HOST"], settings["APP_PORT"]) == (host, 9123)
 
     connection = Mock()
     connection.getresponse.return_value.status = 200
@@ -90,30 +90,17 @@ def test_gunicorn_and_probe_follow_environment(monkeypatch, host, bind, probe_ho
     connection.close.assert_called_once_with()
 
 
-def test_gunicorn_routes_by_socket_on_same_port(monkeypatch):
+def test_docs_routes_by_listener_marker(monkeypatch):
     from app import create_app
 
     monkeypatch.setenv("APP_DOCS_HOST", "127.0.0.2")
     client = create_app().test_client()
-    for host, docs in [("127.0.0.1", False), ("127.0.0.2", True)]:
-        sock = Mock()
-        sock.getsockname.return_value = (host, 8000)
+    for docs in (False, True):
         for path in ("/docs", "/api/v1/openapi.json", "/api/v1/health"):
-            result = client.get(path, environ_overrides={"gunicorn.socket": sock})
+            result = client.get(path, environ_overrides={"gtnh-admin.docs": docs})
             assert result.status_code == (
                 200 if docs == (path != "/api/v1/health") else 404
             )
-
-
-def test_gunicorn_docs_binding(monkeypatch):
-    monkeypatch.setenv("APP_DOCS_HOST", "::1")
-    monkeypatch.setenv("APP_DOCS_PORT", "8001")
-    assert runpy.run_path(str(GUNICORN_CONFIG))["bind"] == [
-        "127.0.0.1:8000",
-        "[::1]:8001",
-    ]
-    monkeypatch.setenv("APP_DOCS_ENABLED", "false")
-    assert runpy.run_path(str(GUNICORN_CONFIG))["bind"] == "127.0.0.1:8000"
 
 
 def test_werkzeug_entry_uses_app_config_and_keeps_gevent(monkeypatch, tmp_path):
@@ -122,13 +109,12 @@ def test_werkzeug_entry_uses_app_config_and_keeps_gevent(monkeypatch, tmp_path):
     monkeypatch.setenv("APP_NAME", "werkzeug-test")
     monkeypatch.setenv("APP_HOST", "127.0.0.2")
     monkeypatch.setenv("APP_PORT", "9123")
-    monkeypatch.setenv("APP_KERNEL_HOST", "kernel")
     patch_all = Mock()
     run_simple = Mock()
     monkeypatch.setattr("gevent.monkey.patch_all", patch_all)
     monkeypatch.setattr("werkzeug.serving.run_simple", run_simple)
 
-    entry = GUNICORN_CONFIG.parent / "run_werkzeug.py"
+    entry = ROOT / "deploy" / "run_werkzeug.py"
     runpy.run_path(str(entry), run_name="__main__")
 
     patch_all.assert_called_once_with()
@@ -184,42 +170,12 @@ def test_disabled_health_module_does_not_run_docker_probe(
     connection_factory.assert_not_called()
 
 
-def test_gateway_uses_kernel_without_local_services(monkeypatch, config_file):
-    from api import gateway
-    from app import create_app
-
-    monkeypatch.setenv("APP_KERNEL_HOST", "kernel")
-    monkeypatch.setenv("GTNH_RCON_PASSWORD", "")
-    app = create_app()
-    assert "core" not in app.extensions
-    assert not (config_file.parent / "runtime" / "gtnh").exists()
-    client = app.test_client()
-    conn = Mock()
-    conn.getresponse.return_value.status = 202
-    conn.getresponse.return_value.read.return_value = b'{"code":0}'
-    factory = Mock(return_value=conn)
-    monkeypatch.setattr(gateway, "HTTPConnection", factory)
-    assert client.get("/api/v1/health").status_code == 200
-    assert client.get("/api/v1/server/start").status_code == 405
-    factory.assert_not_called()
-    path = "/api/v1/snapshot/create"
-    result = client.post(path, json={"tags": ["x"]}, headers={"X-Trace-ID": "test"})
-    assert result.status_code == 202
-    assert result.headers["X-Trace-ID"] == "test"
-    factory.assert_called_once_with("kernel", 8000, timeout=25)
-    assert conn.request.call_args.kwargs["headers"]["X-Trace-ID"] == "test"
-    assert json.loads(conn.request.call_args.kwargs["body"]) == {"tags": ["x"]}
-    conn.request.reset_mock()
-    conn.getresponse.side_effect = TimeoutError()
-    assert client.post(path).status_code == 502
-    conn.request.assert_called_once()
-
-
-def test_old_gateway_setting_cannot_start_embedded_kernel(monkeypatch):
+@pytest.mark.parametrize("key", ["APP_KERNEL_HOST", "APP_WORKER_HOST"])
+def test_removed_gateway_setting(monkeypatch, key):
     from utils.config import ConfigError, load_config
 
-    monkeypatch.setenv("APP_WORKER_HOST", "worker")
-    with pytest.raises(ConfigError, match="APP_KERNEL_HOST"):
+    monkeypatch.setenv(key, "kernel")
+    with pytest.raises(ConfigError, match=key):
         load_config()
 
 
@@ -231,20 +187,9 @@ def test_core_config(monkeypatch):
     monkeypatch.setenv("GTNH_SNAPSHOT_CREATE_TIMEOUT", "0")
     with pytest.raises(ConfigError):
         load_config()
-    monkeypatch.delenv("GTNH_SNAPSHOT_CREATE_TIMEOUT")
-    monkeypatch.setenv("APP_KERNEL_HOST", "kernel:8000/path")
-    with pytest.raises(ConfigError):
-        load_config()
 
 
-def test_gateway_to_core_over_loopback(app, monkeypatch):
-    from http.client import HTTPConnection
-    from threading import Thread
-
-    from werkzeug.serving import make_server
-
-    from api import gateway
-    from app import create_app
+def test_request_reaches_local_kernel(app, monkeypatch):
     from utils.trace_context import get_trace_id
 
     received = []
@@ -254,24 +199,10 @@ def test_gateway_to_core_over_loopback(app, monkeypatch):
         return ["ok"]
 
     monkeypatch.setattr(app.extensions["core"].control, "logs", logs)
-    monkeypatch.setenv("APP_KERNEL_HOST", "127.0.0.1")
-    client = create_app().test_client()
-    with make_server("127.0.0.1", 0, app) as server:
-        server.timeout = 3
-        monkeypatch.setattr(
-            gateway,
-            "HTTPConnection",
-            lambda host, port, timeout: HTTPConnection(
-                host, server.server_port, timeout=3
-            ),
-        )
-        server_thread = Thread(target=server.handle_request, daemon=True)
-        server_thread.start()
-        result = client.get(
-            "/api/v1/server/logs?lines=2&skip=1",
-            headers={"X-Trace-ID": "gateway-test"},
-        )
-        server_thread.join(timeout=4)
+    result = app.test_client().get(
+        "/api/v1/server/logs?lines=2&skip=1",
+        headers={"X-Trace-ID": "kernel-test"},
+    )
     assert result.status_code == 200
     assert result.json["data"]["lines"] == ["ok"]
-    assert received == [({"lines": 2, "skip": 1}, "gateway-test")]
+    assert received == [({"lines": 2, "skip": 1}, "kernel-test")]

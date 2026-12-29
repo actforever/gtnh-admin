@@ -1,8 +1,6 @@
 **
 !Dockerfile
 !deploy/
-!deploy/gunicorn.conf.py
-!deploy/run_gunicorn.sh
 !deploy/run_kernel.sh
 !pyproject.toml
 !uv.lock

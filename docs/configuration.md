@@ -15,7 +15,6 @@ if (-not (Test-Path -LiteralPath config.yaml)) {
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
 | app.name | APP_NAME | 必填，非空应用名称 |
-| app.kernel_host | APP_KERNEL_HOST | 可选，设置后只转发 GTNH 接口到指定主机的 8000 端口。网关跳过本地 GTNH 业务配置，内核必须留空（省略此项）并配置 RCON 和驱动。 |
 | app.host | APP_HOST | 必填，HTTP 监听地址，不含空白 |
 | app.port | APP_PORT | 必填，1–65535 的整数 |
 | app.docs.enabled | APP_DOCS_ENABLED | true；Swagger UI 在 /docs，OpenAPI 在 /api/v1/openapi.json |
@@ -30,7 +29,7 @@ YAML 开关只接受布尔值；开关环境变量只接受大小写不敏感的
 
 文档开启且监听地址与主服务不同时，主服务不再提供文档。独立监听仅提供 /docs 和 /api/v1/openapi.json，Swagger UI 禁用 Try it out。文档关闭时不额外监听。共用端口需要两个可分别绑定的地址，例如 127.0.0.1 与 127.0.0.2。主服务监听 0.0.0.0 时请为独立文档选择其他端口，避免绑定冲突。
 
-镜像设置 APP_HOST=0.0.0.0；本地入口、Gunicorn 和健康探针使用相同配置。健康模块关闭时部署须加 --no-healthcheck，独立探针会明确失败。
+镜像设置 APP_HOST=0.0.0.0；本地入口、gevent 服务和健康探针使用相同配置。健康模块关闭时部署须加 --no-healthcheck，独立探针会明确失败。
 
 ## GTNH RCON 接口
 
@@ -152,7 +151,7 @@ restart 配置是 [Docker Engine 的自动重启策略](https://docs.docker.com/
 - container_name 移到 driver.config.container.container_name，并配置 image 和持久化挂载。
 - 删除旧 GTNH_CONTROL_ENGINE_URL/CONTAINER_NAME/CERT_DIR/DRIVER 环境变量。
 - 升级时从 container 中删除 entrypoint、command、labels、pids_limit、tty、stdin_open、read_only 和 init，即使值为 null 或空映射也要删除。启用 GTNH 时这些旧键会触发未知字段错误。对应环境变量不再读取。
-- 直接使用配置的 container_name 管理同名容器，不再校验归属标签；旧 operation.lock、owner、owner.lock、operation.json 不再读取，残留无需清理。升级后重启 api 和 kernel。
+- 直接使用配置的 container_name 管理同名容器，不再校验归属标签；旧 operation.lock、owner、owner.lock、operation.json 不再读取，残留无需清理。升级后重启 kernel。
 
 ## 运行目录与日志
 

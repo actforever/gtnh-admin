@@ -219,7 +219,7 @@ def test_rcon_failures_are_translated_and_connection_closed(
     assert len(fake_rcon.instances) == 1
 
 
-def test_unrecognized_response_returns_gateway_error(configured_client, fake_rcon):
+def test_unrecognized_response_returns_business_error(configured_client, fake_rcon):
     fake_rcon.response = "private unsupported server response"
     response = configured_client.get(PLAYERS_URL)
     assert response.status_code == 200
@@ -250,7 +250,7 @@ def test_players_openapi_describes_public_payload_and_failures(client):
     assert set(data["properties"]) == {"online_count", "max_players", "players"}
     assert set(data["required"]) == {"online_count", "max_players", "players"}
     assert resolve(data["properties"]["players"])["type"] == "array"
-    for status in ("200", "502"):
+    for status in ("200", "422"):
         response = resolve(operation["responses"][status])
         assert "X-Trace-ID" in response["headers"]
 
@@ -687,7 +687,7 @@ def test_rcon_openapi_lists_info_and_whitelist_queries(client):
         assert player_parameter["required"]
         assert player_parameter["schema"]["type"] == "string"
         assert "422" in operation["responses"]
-        assert "502" in operation["responses"]
+        assert "502" not in operation["responses"]
 
 
 @pytest.mark.parametrize("action", ["add", "remove"])

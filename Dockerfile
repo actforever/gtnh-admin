@@ -20,11 +20,11 @@ RUN sed -i 's/\\u001b/\\\\u001b/g' \
     /app/.venv/lib/python3.13/site-packages/mctools/encoding.py
 
 COPY config.example.yaml ./config.yaml
-COPY deploy/gunicorn.conf.py deploy/run_gunicorn.sh deploy/run_kernel.sh ./deploy/
+COPY deploy/run_kernel.sh ./deploy/
 COPY src ./src
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python", "-m", "health_check.probe"]
 
-CMD ["sh", "/app/deploy/run_gunicorn.sh"]
+CMD ["sh", "/app/deploy/run_kernel.sh"]

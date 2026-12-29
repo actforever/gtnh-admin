@@ -2,7 +2,7 @@
 
 ## 范围与技术栈
 
-- gtnh-admin 是独立 HTTP 后端，采用 Python 3.13、uv、Flask、Flask-Smorest、Marshmallow，使用 Gunicorn/gevent 的 greenlet 协作处理阻塞网络 I/O，不引入 asyncio。
+- gtnh-admin 是独立 HTTP 后端，采用 Python 3.13、uv、Flask、Flask-Smorest、Marshmallow，使用 gevent 的 greenlet 协作处理阻塞网络 I/O，不引入 asyncio。
 - 新功能按需增加到 `src/` 下的独立模块。MCP 和 AstrBot 协议适配属于其他项目。
 - 已实现健康检查、共享响应工具及 GTNH 模块内的 RCON 连接检测、在线玩家查询、白名单查询和增删；GTNH 已支持 Docker 生命周期控制、快照管理和存档恢复。手动 /save 和性能监控尚未实现。
 - 不引入未使用的数据库、Redis 依赖或业务抽象。架构、命令、配置改变时同步更新 README、本文及相关文档。
@@ -27,27 +27,27 @@ def submit_tool_result(arguments): ...
 ```
 
 - 公共响应位于 `common/http/schemas.py` 和 `common/http/api_response.py`，正文统一包含 `code`、`message`、`data`，不包含 `trace_id`。具体响应可继承 `ApiResponseSchema` 细化 `data`。
-- 通用业务响应码集中定义为 `api_response.py` 中的 `CODE_*` 常量，调用时复用常量；新增模块业务码也应使用具名常量。HTTP 状态使用标准库 `HTTPStatus`，已处理的业务异常使用 HTTP 200 和非零业务码。请求校验、路由、网关和未处理异常保留 HTTP 4xx/5xx。
+- 通用业务响应码集中定义为 `api_response.py` 中的 `CODE_*` 常量，调用时复用常量；新增模块业务码也应使用具名常量。HTTP 状态使用标准库 `HTTPStatus`，已处理的业务异常使用 HTTP 200 和非零业务码。请求校验、路由和未处理异常保留 HTTP 4xx/5xx。
 - 追踪标识统一使用 `X-Trace-ID` 请求/响应头：合法上游值原样复用，缺失或无效时生成 UUID。仅接受 1 至 128 个 ASCII 字符，首字符为字母或数字，其余可含字母、数字、点、下划线、连字符；每请求单独缓存，不可用于鉴权或幂等。新增下游客户端须显式传递 `get_trace_id()`，OpenAPI 同步说明请求头和响应头。
 - 返回 Flask Response 时，Flask-Smorest 不再执行 Schema 序列化；确保运行时输出与声明相符。
 - 业务日志统一使用 `from utils.log import log`，默认控制台输出，`LOG_DIR` 非空才启用文件；应用工厂初始化日志，Flask 异常日志共享 trace ID。不重复捕获并记录同一未处理异常，不记录密钥或敏感请求体。日志配置改变时同步更新 `docs/configuration.md`、`docs/logging.md` 和 `.env.example`。
-- 应用配置由 `utils/config.py` 按环境变量 > 根目录 `config.yaml` 合并后校验，变量名使用大写下划线（`APP_*`、`GTNH_*`、`GTNH_RCON_*`、`HEALTH_CHECK_*`）。文件路径不能依赖当前工作目录。真实 `config.yaml` 由 Git 忽略；仓库维护带注释的 `config.example.yaml`，Docker 只复制示例为容器默认配置。Flask、本地启动、Gunicorn 和健康探针共用配置。新增字段同步覆盖规则、校验、文档和测试，测试不得依赖开发机真实配置。
+- 应用配置由 `utils/config.py` 按环境变量 > 根目录 `config.yaml` 合并后校验，变量名使用大写下划线（`APP_*`、`GTNH_*`、`GTNH_RCON_*`、`HEALTH_CHECK_*`）。文件路径不能依赖当前工作目录。真实 `config.yaml` 由 Git 忽略；仓库维护带注释的 `config.example.yaml`，Docker 只复制示例为容器默认配置。Flask、本地启动、gevent 服务和健康探针共用配置。新增字段同步覆盖规则、校验、文档和测试，测试不得依赖开发机真实配置。
 - 通用事件存储归 `common/events.py`，工具归 `utils`。
-- 脚本、部署资源、文档分别归根目录 `scripts/`、`deploy/`、`docs/`；Dockerfile 和 `compose.example.yml` 位于项目根目录。部署时将模板复制为 Git 忽略的 `compose.yml`，测试直接读取模板。Gunicorn 配置和两种启动脚本位于 `deploy/`。
+- 脚本、部署资源、文档分别归根目录 `scripts/`、`deploy/`、`docs/`；Dockerfile 和 `compose.example.yml` 位于项目根目录。部署时将模板复制为 Git 忽略的 `compose.yml`，测试直接读取模板。启动脚本位于 `deploy/`。
 
 ## 内核
 
-- src 下平铺 api、core、service，HTTP 前缀为 /api/v1。Compose 的 api 设置 APP_KERNEL_HOST=kernel，只转发已注册的 GTNH 路由并传递追踪头。只有 kernel 挂载 runtime、游戏目录和 Docker 套接字并校验 RCON 密码。sh deploy/run_kernel.sh 启动单实例 gevent 内核。开发时不设置 APP_KERNEL_HOST 可内嵌内核。
+- src 下平铺 api、core、service，HTTP 前缀为 /api/v1。Compose 只启动 kernel，控制器直接向同一进程中的 Kernel 提交 Signal。禁止多个内核同时管理同一存档。
 
 ## 开发与验证
 
 - 使用 Windows 本地 uv，不使用 WSL。
 - 安装：`uv sync --locked --group dev`。
 - 本地启动：`uv run python src/app.py`，在导入 Flask 与网络依赖前执行 gevent monkey patch，然后运行 `gevent.pywsgi.WSGIServer`。另提供 `uv run python deploy/run_werkzeug.py` 用于 Werkzeug 开发服务，同样先 patch 再导入，关闭调试器与自动重载。
-- macOS/Linux 先 `uv sync --locked`，再 `sh deploy/run_gunicorn.sh`；镜像复用该入口及 `deploy/gunicorn.conf.py`，`worker_class="gevent"`、网关 `workers=2`、内嵌内核 `workers=1`、`worker_connections=64`、`preload_app=False`；由 worker 在加载应用前 patch，不使用 `--preload` 或覆盖为 sync worker。
+- macOS/Linux 先 uv sync --locked，再 sh deploy/run_kernel.sh。镜像复用该入口。gevent WSGIServer 每个监听器最多处理 64 个连接。
 - 验证：`uv run pytest`、`uv run ruff check .`、`uv run ruff format --check .`。
 - 针对行为变化添加必要验证；破坏性操作必须有失败和集成测试。
-- gevent 并发测试在 Windows 本地隔离子进程中执行，使用回环假 RCON 与真实 gevent HTTP 请求，避免 monkey patch 污染 pytest 主进程；Linux Gunicorn、Docker 和真实 GTNH 仍由用户验收。
+- gevent 并发测试在 Windows 本地隔离子进程中执行，使用回环假 RCON 与真实 gevent HTTP 请求，避免 monkey patch 污染 pytest 主进程；Linux 服务、Docker 和真实 GTNH 仍由用户验收。
 - 容器使用 Docker Hub 官方 Python 基础镜像，通过 pip 安装固定版本 uv，不引用 GHCR 镜像。
 - Linux/NAS 代理通过预定义 build args 传入，不写入 Dockerfile 的 ENV。
 - 根目录 `compose.yml` 默认发布到 `0.0.0.0:8000`，挂载 `./runtime` 到 `/app/runtime`、游戏根目录到 `/gtnh` 及宿主机 Docker 套接字。配置文件挂载与 `group_add` 默认注释。`GTNH_SNAPSHOT_SERVER_DIR=/gtnh`，kernel 与游戏容器须共用同一游戏目录。恢复前须按部署文档将游戏目录与工作区放在同一挂载内。HTTP 无鉴权，部署时须限制访问，不使用本地 Engine 时移除套接字挂载。
@@ -124,7 +124,7 @@ Co-authored-by: Codex <codex@openai.com>
 - info 仅返回控制器 healthy 与 elapsed_ms，异常说明放顶层 message，不暴露 url、驱动类型、Engine/宿主机信息、凭据或证书；URL 配置仍只允许 Unix socket 或 HTTPS 双向 TLS。
 - 支持停止 restarting 容器。stop 不传 timeout，沿用 StopTimeout 或 Engine 默认宽限期，禁止无限等待。后台任务受 gtnh.server.timeout 限制，超时不取消 Engine 操作。复用 created/exited，不按退出码或 OOM 拦截。实际启停前校验停止信号及 AutoRemove，常规启停禁止删除容器或卷。普通 start/stop 后不追加查询。单独停止遇到 404 按已停止处理。重启过程中目标消失、停止失败或超时均中止，不换用其他实例。创建遇到 409 时只重新查询一次准确名称，确认同名实例已出现才复用。其他 409 按冲突处理。失败记录安全日志，不自动重试。
 - kernel 退出不自动恢复任务；后续请求重新判断状态。名称生成锁随进程退出释放，文件可保留。升级须重启 kernel，旧文件残留无需清理。
-- 本地用真实 SDK 加模拟 HTTP 验证缺失时创建、启停复用、失败和并发；覆盖重复请求独立提交、旧操作锁忽略、容器名跨进程复用与配置优先级。真实 Linux/Gunicorn/Engine/GTNH 验收由用户完成，见 docs/deployment.md。
+- 本地用真实 SDK 加模拟 HTTP 验证缺失时创建、启停复用、失败和并发；覆盖重复请求独立提交、旧操作锁忽略、容器名跨进程复用与配置优先级。真实 Linux/Engine/GTNH 验收由用户完成，见 docs/deployment.md。
 
 # Ponytail, lazy senior dev mode
 

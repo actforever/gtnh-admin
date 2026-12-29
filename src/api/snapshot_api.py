@@ -83,7 +83,7 @@ def _response(schema, http=HTTPStatus.OK):
                 description="未提交新任务，请检查业务码",
                 headers=TRACE_ID_HEADERS,
             )(view)
-        for status in (400, 422, 502):
+        for status in (400, 422):
             view = bp.alt_response(
                 status, schema=ApiResponseSchema, headers=TRACE_ID_HEADERS
             )(view)

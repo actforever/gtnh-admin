@@ -1,4 +1,4 @@
-"""隔离进程验证 gevent/socket 并发模型，不代表 Linux Gunicorn 验收。"""
+"""隔离进程验证 gevent/socket 并发模型。"""
 
 import json
 import os

@@ -4,7 +4,7 @@ src/app.py 提供 Flask 应用工厂。Python 3.13 / uv，Flask-Smorest 与 Mars
 
 应用工厂先加载并校验配置、创建根 runtime，再检查 health_check.enabled 和 gtnh.enabled。GTNH 生命周期控制、快照和 RCON 接口统一跟随 gtnh.enabled。关闭部分不导入、初始化或注册相关路由/hooks/OpenAPI，也不校验其业务字段。GTNH 本地工作区为 runtime/gtnh，无更深的 gtnh_control 子目录。
 
-本地入口先 gevent monkey patch 再导入 Flask 与网络库，使用 gevent.pywsgi.WSGIServer。另有 deploy/run_werkzeug.py 开发入口，同样先 patch，再以 threaded=True 运行 Werkzeug，关闭自动重载与调试器。生产与镜像共用 deploy/run_gunicorn.sh 和 deploy/gunicorn.conf.py，使用 Gunicorn gevent worker（网关 2 个 worker、内嵌内核时 1 个，每个 64 个连接、preload_app=False）。业务函数保留同步写法，网络等待让出 greenlet；不混用 asyncio。
+src/app.py 在导入 Flask 和网络库前执行 gevent monkey patch，使用 gevent.pywsgi.WSGIServer。生产与镜像共用 deploy/run_kernel.sh。每个监听器最多处理 64 个并发连接。业务函数保留同步写法，网络等待让出 greenlet。deploy/run_werkzeug.py 仅用于开发。
 
 ## HTTP 与追踪
 
@@ -12,7 +12,7 @@ JSON envelope 只有 code、message、data，业务码常量位于 common/http/a
 
 X-Trace-ID 只出现在请求/响应头和请求日志中，合法上游值原样透传，缺省或无效时生成新值。它不是身份或幂等凭据。RCON 协议不支持 HTTP 头，不发送 X-Trace-ID；后台启停日志仅记录简洁动作结果与安全业务错误，当前不自动继承请求日志上下文。
 
-接口为动作式路径，读 GET、写 POST。全部业务路径位于 /api/v1，健康检查为 /api/v1/health；Swagger UI 为 /docs，OpenAPI 为 /api/v1/openapi.json，app.docs.enabled 同时控制两者。独立文档地址复用同一个 Flask 应用，本地入口额外启动 gevent 监听器，Gunicorn 使用多地址绑定。按本地监听标记或套接字区分文档与业务请求，忽略客户端 Host 头。HTTP 当前公开，后续统一增加鉴权。
+接口为动作式路径，读 GET、写 POST。全部业务路径位于 /api/v1，健康检查为 /api/v1/health；Swagger UI 为 /docs，OpenAPI 为 /api/v1/openapi.json，app.docs.enabled 同时控制两者。独立文档地址复用同一个 Flask 应用，额外启动 gevent 监听器。按本地监听标记区分文档与业务请求，忽略客户端 Host 头。HTTP 当前公开，后续统一增加鉴权。
 
 ## GTNH RCON
 
@@ -66,7 +66,7 @@ utils/config.py 安全加载固定位置 config.yaml，环境变量优先，停�
 
 ## 内核与事件
 
-部署时 api 通过固定路由向 kernel:8000 发起一次 HTTP 请求。kernel 使用相同 Schema 校验输入并构造 Signal。不存在接受任意信号名称或驱动参数的公共接口。未设置 app.kernel_host 时，应用在本地组装同一内核。
+HTTP 控制器校验参数后构造 Signal，直接提交给当前进程的 Kernel。信号循环、日志监听、定时调度和 HTTP 服务各自运行在 greenlet 中。任一关键任务意外退出时进程终止，Compose 按重启策略恢复。
 
 Kernel 将 API 操作、stdout、补读结束和定时检查送入 gevent 队列。内核循环只做准入和窗口切换。空闲时允许进入快照提交或恢复窗口。提交返回或异常即释放提交窗口，恢复窗口保持到后台任务退出。网络与文件操作由发起请求的 greenlet、后台任务和线程池执行。维护锁、文件身份校验和恢复日志继续保护跨进程冲突与崩溃恢复。
 
@@ -76,6 +76,6 @@ Created、定时检查和列表扫描都可触发 ZIP 校验。优先登记有�
 
 ### 通知与游标
 
-GET /api/v1/events 由网关转交内核。每个数据库有独立 stream_id，SQLite 事务内读取当前序号和事件页。恢复终态由 snapshot_restore 的更新触发器同步写入。自动快照缺少实时完成日志时仅登记，不推送。手动快照超时后允许同一 ID 再次发布完成事件，payload.late 为 true。
+GET /api/v1/events 通过本地内核读取事件。每个数据库有独立 stream_id，SQLite 事务内读取当前序号和事件页。恢复终态由 snapshot_restore 的更新触发器同步写入。自动快照缺少实时完成日志时仅登记，不推送。手动快照超时后允许同一 ID 再次发布完成事件，payload.late 为 true。
 
 新提交的启停、重启请求返回 operation_id。server_request 保存所等待的阶段和提交时间，同一阶段可确认多个请求。启动完成依赖 Done 日志，停服依赖定期观测 Engine 的 FinishedAt。短于采样间隔的退出可能漏报。非零退出或 OOM 且没有对应停服请求时报告 crashed。操作执行失败或 30 分钟仍无对应阶段时报告 unconfirmed。该机制只确认观测到的状态，无法区分同时执行的外部控制操作。

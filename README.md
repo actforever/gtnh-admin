@@ -1,6 +1,6 @@
 # gtnh-admin
 
-gtnh-admin 通过 HTTP 管理 GTNH 服务器、RCON、快照和存档恢复。Compose 部署将 HTTP 网关与游戏管理内核分开，客户端统一使用 `/api/v1/*`。
+gtnh-admin 通过 HTTP 管理 GTNH 服务器、RCON、快照和存档恢复。一个 gevent 进程同时运行 HTTP 服务与游戏管理内核，客户端统一使用 `/api/v1/*`。
 
 项目采用 Python 3.13、uv、Flask、Flask-Smorest 和 Marshmallow，通过 gevent 的 greenlet 协作处理 RCON 网络等待。MCP 协议适配和 AstrBot 插件属于独立客户端项目，不放入本后端。
 
@@ -37,12 +37,11 @@ gtnh-admin/
 │   │   ├── schemas.py            # Marshmallow 请求/响应模型
 │   │   ├── service.py            # Service：业务逻辑与业务异常
 │   │   └── model.py              # Model：数据库实体；当前无实体
-│   ├── api/                     # HTTP 参数、响应和网关
+│   ├── api/                     # HTTP 参数校验、信号提交和响应
 │   ├── core/                    # Kernel、Signal、日志监听和状态转换
 │   ├── service/                 # Docker、RCON、文件校验及恢复
 │   ├── model.py                 # SQLite 事务与迁移
 │   ├── schemas.py               # HTTP 契约
-│   ├── kernel.py                # 独立内核入口
 │   ├── common/
 │   │   ├── http/
 │   │   │   ├── schemas.py        # ApiResponseSchema
@@ -56,9 +55,7 @@ gtnh-admin/
 │   │   └── logger.py             # 带 trace ID 的日志格式
 ├── scripts/                     # Python / JS / sh / PowerShell 脚本
 ├── deploy/                      # 部署配置与启动入口
-│   ├── gunicorn.conf.py          # Gunicorn/gevent 配置
 │   ├── run_kernel.sh             # gevent 内核入口
-│   ├── run_gunicorn.sh           # Gunicorn 启动脚本
 │   └── run_werkzeug.py           # Werkzeug 开发服务入口
 ├── Dockerfile                   # 后端镜像
 ├── compose.example.yml          # Compose 部署模板，默认挂载宿主机 Docker 套接字
@@ -87,7 +84,7 @@ uv run python src/app.py
 uv run python deploy/run_werkzeug.py
 ```
 
-该入口同样先执行 gevent patch，以支持现有 RCON 超时和后台任务；使用 `threaded=True`，默认关闭调试器与自动重载。Werkzeug 仅用于本地开发，生产仍使用 Gunicorn。
+Werkzeug 仅用于本地开发。该入口先执行 gevent patch，关闭调试器和自动重载。
 
 应用名称和监听地址按环境变量 > 根目录 `config.yaml` 的优先级读取，字段 `app.name`、`app.host`、`app.port` 分别对应 `APP_NAME`、`APP_HOST`、`APP_PORT`，修改后重启生效。本地开发服务初始监听 `127.0.0.1:8000`。访问 `GET http://127.0.0.1:8000/api/v1/health`：
 
@@ -125,9 +122,9 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-## 使用 Gunicorn 启动（macOS / Linux）
+## 直接启动（macOS / Linux）
 
-以下命令均在项目根目录执行。Gunicorn 已声明为项目依赖，由 uv 安装到虚拟环境，无需通过 Homebrew 或全局 pip 安装：
+在项目根目录安装依赖，首次启动前填写 config.yaml 中的游戏配置和 RCON 密码。
 
 ```sh
 uv sync --locked
@@ -135,24 +132,24 @@ if [ ! -e config.yaml ]; then
   cp config.example.yaml config.yaml
 fi
 
-sh deploy/run_gunicorn.sh
+sh deploy/run_kernel.sh
 ```
 
-脚本会定位项目根目录、设置 `PYTHONPATH`，使用 `deploy/gunicorn.conf.py` 并通过 `uv run --locked --no-sync gunicorn` 启动；因此先执行 `uv sync --locked` 安装依赖。`app:create_app()` 表示导入 `src/app.py` 并调用应用工厂；gevent worker 在加载应用前完成 monkey patch。
+启动脚本使用项目虚拟环境运行 `src/app.py`。HTTP 请求、日志监听和定时调度共享一个内核，每个 HTTP 监听器最多处理 64 个并发连接。
 
-配置文件指定 网关 2 个 gevent worker，内嵌内核时 1 个、每个最多 64 个连接，并关闭预加载。不要添加 `--preload` 或覆盖为 sync worker。监听地址和端口仍按环境变量 > `config.yaml` 读取，默认 `127.0.0.1:8000`；需要监听所有 IPv4 接口时，可在上述启动命令前设置：
+本地默认监听 `127.0.0.1:8000`，需要监听所有 IPv4 接口时可在启动前设置以下变量。
 
 ```sh
 export APP_HOST=0.0.0.0
 export APP_PORT=8000
 ```
 
-启动后访问 `/api/v1/health` 和 `/docs` 验证服务，对应模块或文档开关须开启。前台运行时按 Ctrl+C 停止。Windows 本地使用上面的 `uv run python src/app.py`；生产容器按下节启动，镜像复用 `deploy/run_gunicorn.sh`，无需手动进入容器运行。
+启动后访问 `/api/v1/health` 和 `/docs` 验证服务，对应模块或文档开关须开启。前台运行时按 Ctrl+C 停止。Windows 本地使用上面的 `uv run python src/app.py`；生产容器按下节启动，镜像复用 `deploy/run_kernel.sh`，无需手动进入容器运行。
 
 ## 统一响应与模块约定
 
 - 业务 API 的 JSON 响应使用 `code`、`message`、`data`；`data` 是对象或 `null`，成功业务码为 `0`。
-- 客户端应先检查 HTTP 是否为 2xx，再判断 `code`。已处理的业务错误统一返回 HTTP 200 和非零业务码（100x、110x、120x）。请求格式或参数校验失败、路由错误、网关连接失败与未处理异常仍使用 4xx 或 5xx。旧客户端若只看 HTTP 状态，升级前须改为检查业务码。
+- 客户端应先检查 HTTP 是否为 2xx，再判断 `code`。已处理的业务错误统一返回 HTTP 200 和非零业务码（100x、110x、120x）。请求格式或参数校验失败、路由错误、未处理异常仍使用 4xx 或 5xx。旧客户端若只看 HTTP 状态，升级前须改为检查业务码。
 - `common/http/schemas.py` 提供 `ApiResponseSchema`。模块可继承该模型，为 `data` 声明更具体的响应结构。
 - `common/http/api_response.py` 提供 `ok`、`fail`、`error`、`unauthenticated`、`page`，集中定义通用业务码常量：`CODE_SUCCESS = 0`、`CODE_BAD_REQUEST = 400`、`CODE_UNAUTHENTICATED = 401`。HTTP 状态码使用标准库 `HTTPStatus`，与业务码分别传递；已处理的业务结果使用 HTTP 200 或 202。
 - 追踪标识仅通过 `X-Trace-ID` 请求头和响应头传递，不放入响应正文。有效入站 ID 原样复用，缺失或无效时生成 UUID；日志使用同一 ID。未来调用下游服务时显式传入此请求头，详见 [日志与追踪约定](docs/logging.md)。
@@ -161,9 +158,9 @@ export APP_PORT=8000
 
 ## 容器部署
 
-`api` 在 8000 端口提供 API、文档和本地健康检查。它通过 `APP_KERNEL_HOST=kernel` 转交固定的 GTNH 路由并传递 X-Trace-ID。只有 `kernel` 持有 Docker 套接字、RCON 密码、游戏目录和 SQLite 工作区。网关转发失败不会重试，写请求需先核对实际状态。
+Compose 只启动 `kernel` 服务，由它直接提供 HTTP API、文档和健康检查，并访问 Docker 套接字、游戏目录和 SQLite 工作区。
 
-运行单个内核实例。单进程开发可直接运行 `uv run python src/app.py`，不设置 APP_KERNEL_HOST。请勿将已部署的旧项目和新项目同时连接到同一存档。升级前停止旧服务并备份整个 runtime，沿用游戏目录和既有容器名称。
+旧版双容器升级前，请先停止旧项目并备份整个 runtime。按[部署说明](docs/deployment.md)迁移本地 Compose 配置和网络别名，避免多个实例同时操作同一存档。
 
 首次部署时在项目根目录执行 `cp compose.example.yml compose.yml`，再编辑 `compose.yml`。Git 忽略本地配置。旧版升级前请先备份已有的 `compose.yml`。
 
@@ -184,7 +181,7 @@ curl -fsS http://127.0.0.1:8000/api/v1/health
 
 需要代理构建时，使用 `docker compose build --build-arg HTTP_PROXY --build-arg HTTPS_PROXY` 传入当前环境中的代理，再执行 `docker compose up -d --no-build`。
 
-镜像使用 Python 3.13、锁定的生产依赖及 Gunicorn/gevent，默认以 root（UID 0）运行，默认监听容器的 `0.0.0.0:8000`。生产配置为 网关 2 个 gevent worker，内嵌内核时 1 个、每个 worker 连接上限 64，关闭应用预加载；保留镜像的 Gunicorn 启动方式。通过 `APP_NAME`、`APP_HOST`、`APP_PORT` 覆盖应用配置，Gunicorn 和健康探针读取同一配置；更改端口时同步调整 `-p` 映射。部署说明见 `docs/deployment.md`。本地初始化不执行 Docker 或 WSL；镜像构建及容器启动需在 Linux/NAS 验证。关闭健康检查模块时，Docker 启动必须加 `--no-healthcheck`；独立探针会明确报错，不会把停用状态当作健康。
+镜像使用 Python 3.13 和锁定的生产依赖，默认以 root（UID 0）运行。修改 APP_PORT 后同步修改容器端口映射。关闭健康检查模块时也应禁用 Docker 健康探针。
 
 
 ## 日志
@@ -240,7 +237,7 @@ status 的 data 包含 state、running、ready、checked_at。state 使用 start
 
 GTNH 启用后，gevent 后台监听器持续跟随带时间戳的标准输出，无需配置快照目录。请保留 Server thread 和 Server Shutdown Thread 的 INFO 日志。当前进程输出 Done (...)! For help 后进入 started，输出 Stopping server 后进入 stopping，进程退出后才进入 stopped。此期间重复启停不会再提交任务。详情见[监听架构](docs/architecture.md#标准输出与事件)。
 
-runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，由内核维护。启动、停止和重启共享 maintenance.lock，恢复独占。旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启 api 和 kernel；Docker 部署须持久挂载可写 /app/runtime。
+runtime/gtnh/ 使用 container_name 保存自动生成的名称，container_name.lock 仅保护首次名称生成和持久化，由内核维护。启动、停止和重启共享 maintenance.lock，恢复独占。旧 operation.lock、operation.json、owner、owner.lock 均不再使用，残留不影响运行。升级后重启 kernel；Docker 部署须持久挂载可写 /app/runtime。
 
 stop 使用容器或 Docker Engine 的默认停止宽限期，到期仍未退出则由 Engine 终止进程，stop 成功后保留容器、挂载目录和卷。后端任务超时不会取消 Engine 已收到的请求，也不自动重试。世界与配置仍须通过 volumes 持久化，镜像入口应能处理停止信号并及时保存，详见 [部署说明](docs/deployment.md)。
 

@@ -107,17 +107,12 @@ def _rcon_response(schema, http=HTTPStatus.OK):
 
     def decorate(view):
         view = bp.response(http, schema, headers=TRACE_ID_HEADERS)(view)
-        for status, description in (
-            (HTTPStatus.BAD_GATEWAY, "内核连接失败"),
-            (HTTPStatus.UNPROCESSABLE_ENTITY, "参数校验失败"),
-        ):
-            view = bp.alt_response(
-                status,
-                schema=ApiResponseSchema,
-                description=description,
-                headers=TRACE_ID_HEADERS,
-            )(view)
-        return view
+        return bp.alt_response(
+            HTTPStatus.UNPROCESSABLE_ENTITY,
+            schema=ApiResponseSchema,
+            description="参数校验失败",
+            headers=TRACE_ID_HEADERS,
+        )(view)
 
     return decorate
 

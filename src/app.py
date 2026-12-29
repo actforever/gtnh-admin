@@ -1,6 +1,6 @@
-"""Flask 应用工厂及 gevent 本地启动入口。"""
+"""Flask 应用工厂及单进程 gevent 启动入口。"""
 
-# 本地入口须先 patch 再导入 Flask 和网络依赖；普通导入交由 Gunicorn worker 处理。
+# 须先 patch 再导入 Flask 和网络依赖。
 # ruff: noqa: E402
 if __name__ == "__main__":
     from gevent import monkey
@@ -8,7 +8,6 @@ if __name__ == "__main__":
     monkey.patch_all()
 
 from contextlib import contextmanager
-from socket import getaddrinfo
 
 from flask import Flask, abort, request
 from flask_smorest import Api
@@ -46,19 +45,11 @@ def create_app() -> Flask:
     app.config["DOCS_ADDRESS"] = address
     if address:
         app.config["OPENAPI_SWAGGER_UI_CONFIG"]["supportedSubmitMethods"] = []
-        host, port = address
-        same_port = port == settings["port"]
-        hosts = {item[4][0] for item in getaddrinfo(host, port)} if same_port else set()
 
         @app.before_request
         def isolate_docs():
-            # 只信任监听器提供的标记或实际套接字，不能按客户端 Host 头分流。
-            sock = request.environ.get("gunicorn.socket")
-            if sock is not None:
-                local_host, local_port = sock.getsockname()[:2]
-                is_docs = local_port == port and (not same_port or local_host in hosts)
-            else:
-                is_docs = request.environ.get("gtnh-admin.docs", False)
+            # 只信任监听器标记，不按客户端 Host 头分流。
+            is_docs = request.environ.get("gtnh-admin.docs", False)
             if is_docs != (request.blueprint == "api-docs"):
                 abort(404)
 
@@ -82,32 +73,18 @@ def create_app() -> Flask:
         api.register_blueprint(health_check_bp, url_prefix="/api/v1")
     if config["gtnh"]["enabled"]:
         app.config["GTNH"] = config["gtnh"]
+        from gevent import monkey
+
         from api.control_api import bp as control_bp
         from api.event_api import bp as event_bp
         from api.rcon_api import bp as rcon_bp
         from api.snapshot_api import bp as snapshot_bp
+        from core.kernel import Kernel
 
-        if settings.get("kernel_host"):
-            from api.gateway import forward
-
-            @app.before_request
-            def route_to_kernel():
-                if request.blueprint in {
-                    event_bp.name,
-                    control_bp.name,
-                    rcon_bp.name,
-                    snapshot_bp.name,
-                }:
-                    return forward(settings["kernel_host"])
-        else:
-            from core.kernel import Kernel
-
-            kernel = Kernel(config["gtnh"], runtime / "gtnh")
-            app.extensions["core"] = kernel
-            from gevent import monkey
-
-            if monkey.is_module_patched("socket"):
-                kernel.start()
+        kernel = Kernel(config["gtnh"], runtime / "gtnh")
+        app.extensions["core"] = kernel
+        if monkey.is_module_patched("socket"):
+            kernel.start()
         api.register_blueprint(event_bp, url_prefix="/api/v1")
         api.register_blueprint(control_bp, url_prefix="/api/v1")
         api.register_blueprint(snapshot_bp, url_prefix="/api/v1")
@@ -155,10 +132,28 @@ def serve_local_docs(app):
         server.stop()
 
 
-if __name__ == "__main__":
+def serve(app):
+    import gevent
     from gevent.pywsgi import WSGIServer
 
-    app = create_app()
     server = WSGIServer((app.config["APP_HOST"], app.config["APP_PORT"]), app, spawn=64)
-    with serve_local_docs(app):
-        server.serve_forever()
+    core = app.extensions.get("core")
+    if core is None:
+        with serve_local_docs(app):
+            server.serve_forever()
+        return
+
+    tasks = [core.loop, core.listener_task, core.timer_task]
+    try:
+        with serve_local_docs(app):
+            tasks.append(gevent.spawn(server.serve_forever))
+            # 任一关键任务退出都应终止进程，交由部署环境重启。
+            gevent.wait(tasks, count=1)[0].get()
+            raise RuntimeError("服务或内核任务意外退出")
+    finally:
+        server.stop()
+        gevent.killall(tasks)
+
+
+if __name__ == "__main__":
+    serve(create_app())

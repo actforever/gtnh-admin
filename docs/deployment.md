@@ -2,7 +2,7 @@
 
 ## 直接启动
 
-在项目根目录执行 `uv sync --locked` 安装依赖，准备好 `config.yaml` 后，在 macOS/Linux 使用 `sh deploy/run_gunicorn.sh`。脚本定位项目根目录，加载 `deploy/gunicorn.conf.py`；启动时不重新同步依赖，更新依赖后须先重新执行 `uv sync --locked`。
+在项目根目录执行 `uv sync --locked` 安装依赖，准备好 `config.yaml` 后，在 macOS/Linux 使用 `sh deploy/run_kernel.sh`。脚本使用项目虚拟环境运行 src/app.py。
 
 本地可用 `uv run python deploy/run_werkzeug.py` 启动 Werkzeug，Windows 同样适用。该入口先执行 gevent patch，保持网络等待与后台任务可用，关闭调试器和自动重载；[Werkzeug 开发服务器](https://werkzeug.palletsprojects.com/en/stable/serving/) 不用于生产。
 
@@ -10,17 +10,17 @@
 
 ## Compose 部署
 
-同一镜像启动 api 与 kernel。仅 api 向宿主机发布 8000 端口，kernel 在 Compose 网络内使用 8000 端口。只运行一个 kernel，勿向外发布其端口。api 配置 APP_KERNEL_HOST=kernel，kernel 不设置此项。游戏目录、运行目录、引擎挂载与 RCON 配置均放在 kernel。健康探针分别检查各容器自身，网关健康不保证内核可用。禁用模块时在两个服务中同步设置开关。
+只启动一个 kernel 服务。它直接提供 API、文档与健康检查，使用同一个内核访问游戏目录、运行目录、Docker 套接字及 RCON。
 
-从旧版升级时，先在原目录执行 docker compose down，再修改 compose.yml。将 backend、worker 服务分别改名为 api、kernel，同步修改 depends_on、启动脚本 deploy/run_kernel.sh 和 APP_KERNEL_HOST=kernel。旧变量 APP_WORKER_HOST 和 YAML 配置 app.worker_host 已停用，后者改为 app.kernel_host。默认发布 0.0.0.0:8000，接口无鉴权，请限制可访问的来源。
+从双容器升级时，确认没有进行中的创建或恢复任务，在**替换旧配置前**运行 `docker compose down`，备份 compose.yml、.env 和 runtime。以新模板为基础，迁移原内核的挂载、GTNH 配置和原 API 的端口、文档配置及网络别名。移除 APP_KERNEL_HOST、APP_WORKER_HOST 及对应的 YAML 配置 app.kernel_host、app.worker_host。
 
-迁移前先停止旧 Compose 项目并备份游戏目录和 runtime。新项目名称会改变默认网络与服务名，已部署的客户端应核对后端地址。不要让两个项目同时操作游戏。单机独立模式可直接使用 sh deploy/run_kernel.sh，另起网关时给网关设置 APP_KERNEL_HOST，内核必须在该主机 8000 端口监听。
+若 AstrBot 通过 http://gtnh-admin:8000 访问，请将 kernel 接入原共享网络并保留 gtnh-admin 别名。不要让两个实例同时操作同一存档。
 
 升级时同步更新本地 compose.yml 中的 GTNH_CONTROL_* 为 GTNH_SERVER_*，并将自定义 config.yaml 中的 gtnh.control 改为 gtnh.server。
 
 在项目根目录执行。只部署 gtnh-admin 后端，GTNH 镜像、游戏目录及 RCON 服务需另行准备。
 
-首次部署时执行 `cp compose.example.yml compose.yml`，再编辑本地配置。仓库只跟踪 [Compose 模板](../compose.example.yml)。从旧版升级前先将现有 `compose.yml` 备份到仓库外，更新后恢复本地配置并对照模板检查差异。
+首次部署时执行 `cp compose.example.yml compose.yml`，再编辑本地配置。仓库只跟踪 [Compose 模板](../compose.example.yml)。
 
 将 `compose.yml` 中 `GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES` 和 kernel `/gtnh` 挂载的 `source` 都改为同一宿主机绝对路径，例如 `/home/hank/GTNH`。该目录须已存在，包含游戏存档及备份。后端通过 `GTNH_SNAPSHOT_SERVER_DIR=/gtnh` 访问它。
 
@@ -35,7 +35,7 @@ test -d ./runtime || mkdir -m 0750 ./runtime
 docker compose config -q
 docker compose up -d --build
 docker compose ps
-docker compose logs --tail=50 api kernel
+docker compose logs --tail=50 kernel
 curl -fsS http://127.0.0.1:8000/api/v1/health
 ```
 
@@ -56,7 +56,7 @@ docker run -d --name gtnh-admin --restart unless-stopped -p 127.0.0.1:8000:8000 
   --mount type=bind,src="$PWD/runtime",dst=/app/runtime gtnh-admin:local
 ```
 
-需要代理时，先导出 `HTTP_PROXY` 和 `HTTPS_PROXY`，再运行 `docker build --build-arg HTTP_PROXY --build-arg HTTPS_PROXY -t gtnh-admin:local .`。镜像复制 `deploy/` 中的 Gunicorn 配置与启动脚本，通过 `sh /app/deploy/run_gunicorn.sh` 启动。
+需要代理时，先导出 `HTTP_PROXY` 和 `HTTPS_PROXY`，再运行 `docker build --build-arg HTTP_PROXY --build-arg HTTPS_PROXY -t gtnh-admin:local .`。镜像通过 `sh /app/deploy/run_kernel.sh` 启动。
 
 在宿主机访问 `http://127.0.0.1:8000/api/v1/health`，预期 HTTP 200，业务码 `0`，`data.status` 为 `ok`。接口文档默认开启，交互式页面位于 `/docs`，原始 OpenAPI 位于 `/api/v1/openapi.json`；设置 `app.docs.enabled: false` 或 `APP_DOCS_ENABLED=false` 并重启后关闭两者，不影响业务接口和健康探针。
 
@@ -69,7 +69,7 @@ docker run -d --name gtnh-admin --restart unless-stopped \
   -p 127.0.0.1:9000:9000 gtnh-admin:local
 ```
 
-Gunicorn 和健康探针都通过同一个加载器读取 `APP_HOST`、`APP_PORT`，不再固定端口。修改容器端口后必须同步调整 `-p` 右侧的容器端口；Dockerfile 的 `EXPOSE 8000` 仅描述默认端口。若更改主机地址，请保持它能接收所需的容器外连接。
+gevent 服务和健康探针都通过同一个加载器读取 `APP_HOST`、`APP_PORT`，不再固定端口。修改容器端口后必须同步调整 `-p` 右侧的容器端口；Dockerfile 的 `EXPOSE 8000` 仅描述默认端口。若更改主机地址，请保持它能接收所需的容器外连接。
 
 也可用 Docker 的 `--env-file` 读取自行准备的环境文件，变量见 `.env.example`；应用本身不自动读取 `.env`。文件配置可用只读挂载覆盖 `/app/config.yaml`，环境变量仍优先。日志配置和挂载见 [配置说明](configuration.md) 与 [日志说明](logging.md)。
 
@@ -86,15 +86,15 @@ gtnh.enabled 和 health_check.enabled 控制两个业务模块，对应 GTNH_ENA
 
 旧 /api/v1/gtnh/* 和 RCON status 已移除，名字允许 1–16 位英文字母、数字或下划线。POST /api/v1/snapshot/create 仅触发手动备份。当前未实现存档 /save 和性能监控。
 
-## Gunicorn/gevent 并发验收
+## gevent 并发验收
 
-保留镜像 Gunicorn 入口：网关 2 个 gevent worker，内嵌内核时 1 个，每个最多 64 个连接，preload_app=False；不使用 sync worker 或 --preload。本地入口同样使用 gevent，Windows 不运行 Gunicorn/Docker。
+使用镜像默认启动命令。每个 gevent HTTP 监听器最多处理 64 个并发连接，日志监听、调度器和请求处理在同一进程运行。
 
 在 Linux/NAS 隔离环境验证慢 RCON、慢 Engine 停止期间，健康检查与其他只读请求仍能响应；X-Trace-ID 不串用。让连接或读取超过总时限，核对 RCON 1004/200、写入后 1007/200，不自动重试。
 
 ## 独立文档地址
 
-设置 APP_DOCS_HOST 和 APP_DOCS_PORT 后重启 api。独立监听时，主端口访问 /docs 应返回 404，文档端口访问 /docs 和 /api/v1/openapi.json 应返回 200，访问 /api/v1/health 应返回 404。健康探针继续使用主端口。容器内如需映射文档端口，可设置 APP_DOCS_HOST=0.0.0.0、APP_DOCS_PORT=8001 并使用 `-p 127.0.0.1:8001:8001` 限制到宿主机本地。
+设置 APP_DOCS_HOST 和 APP_DOCS_PORT 后重启 kernel。独立监听时，主端口访问 /docs 应返回 404，文档端口访问 /docs 和 /api/v1/openapi.json 应返回 200，访问 /api/v1/health 应返回 404。健康探针继续使用主端口。容器内如需映射文档端口，可设置 APP_DOCS_HOST=0.0.0.0、APP_DOCS_PORT=8001 并使用 `-p 127.0.0.1:8001:8001` 限制到宿主机本地。
 
 ## Docker 生命周期
 
@@ -211,8 +211,8 @@ kernel 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 
 ### 服务阶段排查
 
-所有 GTNH 部署均需允许读取带时间戳的 stdout，并保留服务端 INFO 日志。升级后首次监听会补读已有日志。如果本次启动的 Done 标志已经被轮换清除，运行中的服务可能保持 starting，直到下一次正常启动。不要把 ready 用作卡服检测。升级时同时重启 api 和 kernel。
+所有 GTNH 部署均需允许读取带时间戳的 stdout，并保留服务端 INFO 日志。升级后首次监听会补读已有日志。如果本次启动的 Done 标志已经被轮换清除，运行中的服务可能保持 starting，直到下一次正常启动。不要把 ready 用作卡服检测。升级时同时重启 kernel。
 
 ### 快照事件排查
 
-检查 snapshot_task 的目录、文件名、提交时间和状态。迁移旧版未完成任务时从升级时开始计时。旧 running 计数与待索引文件从迁移时起保留一个 create_timeout 窗口。新日志从各自日志时间计时。若停服或恢复仍受阻，请检查 snapshot_stream.starts、files 以及游戏日志和实际文件。超时不能证明游戏已停止写入，期限应大于正常备份最长耗时，尤其要考虑大存档和慢盘。没有完成日志且未发现写入迹象时，到期会解除该条日志的保护。不要在备份期间手工清空状态。收到网关失败回执后请先核对任务和文件，再决定是否重试。
+检查 snapshot_task 的目录、文件名、提交时间和状态。迁移旧版未完成任务时从升级时开始计时。旧 running 计数与待索引文件从迁移时起保留一个 create_timeout 窗口。新日志从各自日志时间计时。若停服或恢复仍受阻，请检查 snapshot_stream.starts、files 以及游戏日志和实际文件。超时不能证明游戏已停止写入，期限应大于正常备份最长耗时，尤其要考虑大存档和慢盘。没有完成日志且未发现写入迹象时，到期会解除该条日志的保护。不要在备份期间手工清空状态。请求超时或连接中断后请先核对任务和文件，再决定是否重试。
