@@ -51,7 +51,7 @@ services:
         target: /app/runtime
         bind:
           create_host_path: false
-      # 与 GTNH 容器共用游戏根目录。存档恢复需改用同一挂载，见 docs/deployment.md。
+      # 与 GTNH 容器共用游戏根目录。恢复时需可写 .gtnh-admin/，见 docs/deployment.md。
       - type: bind
         source: /path/to/gtnh
         target: /gtnh

@@ -166,7 +166,7 @@ Compose 只启动 `kernel` 服务，由它直接提供 HTTP API、文档和健�
 
 > **部署前请限制访问。** Compose 默认发布 `0.0.0.0:8000` 并挂载宿主机 Docker 套接字，HTTP 接口尚未鉴权。仅本机使用时将端口映射改为 `127.0.0.1:8000:8000`。仅测试 HTTP 时请移除套接字挂载，关闭 GTNH 不会取消挂载。
 
-将 Compose 中两处生效的 `/path/to/gtnh` 替换为同一个宿主机游戏根目录。kernel 通过 `/gtnh` 访问快照。**需要恢复存档时**，先按[快照部署说明](docs/deployment.md#快照部署与故障处理)改用同一挂载。
+将 Compose 中两处生效的 `/path/to/gtnh` 替换为同一个宿主机游戏根目录。kernel 通过 `/gtnh` 访问快照。恢复会在游戏根目录创建 `.gtnh-admin/`，请保持该目录可写并从备份范围排除，详见[快照部署说明](docs/deployment.md#快照部署与故障处理)。
 
 在 Linux/NAS 项目根目录的 `.env` 或宿主机环境中设置 `GTNH_RCON_PASSWORD`。仅试运行 HTTP 服务时参见[部署说明](docs/deployment.md#compose-部署)。
 
@@ -307,7 +307,7 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 
 每次成功切换会将原存档保存为目录快照，ID 等于本次 operation_id。可用同一个 restore 接口再次恢复。gtnh.snapshot.max_pre_restore 默认保留最近 5 份目录快照，ZIP 的保留由模组管理。文件身份变化后会分配新 ID，原有展示名称和描述不会继承。
 
-SQLite 位于 runtime/gtnh/data.db。World/、visualprospecting/ 与 runtime/gtnh/snapshot/ 必须支持同一挂载内重命名。升级前停止旧 kernel 并保留完整副本。旧接口已移除，不提供操作历史或独立回滚。
+SQLite 位于 runtime/gtnh/data.db。World/、visualprospecting/ 与游戏根目录下的 .gtnh-admin/ 必须支持同一挂载内重命名。升级前停止旧 kernel 并保留完整副本。旧接口已移除，不提供操作历史或独立回滚。
 
 业务码 1201/200 表示未配置目录，1202/200 表示快照或任务不存在，1203/200 表示状态冲突，1204/200 表示存储不可用。服务业务码中，1101 表示引擎不可用，1102 表示目标不存在，1103 表示操作冲突，1104 表示超时，1105 表示结果未确认。
 

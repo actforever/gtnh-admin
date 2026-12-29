@@ -424,9 +424,10 @@ def test_restore_then_directory_restore_preserves_both_worlds(site):
     assert not (site.server / "config").exists()
     assert site.path.exists()
     assert submit(site, previous_restore_id=op).status_code == 422
-    directories = site.workspace / "snapshot/directories"
+    directories = site.server / ".gtnh-admin/directories"
     check_world(directories / op, b"old")
-    assert not (site.server / ".gtnh-admin").exists()
+    assert not (site.workspace / "snapshot").exists()
+    assert (site.workspace / "data.db").is_file()
     assert (
         create_app().test_client().get(BASE + "/status").json["data"]["operation_id"]
         == op
@@ -1278,7 +1279,7 @@ def test_snapshot_migration_preserves_directories_and_cursor(site):
         assert row[0] == "2026-12-18T07:30:00Z"
         assert len(json.loads(row[1])) == 1
     assert submit(site, snapshot_id=op).json["code"] == 1103
-    check_world(root / "directories" / op, b"old")
+    check_world(site.workspace / "snapshot/directories" / op, b"old")
 
 
 def test_conflicting_storage_does_not_replace_directories(site):
@@ -1627,3 +1628,66 @@ def test_lifecycle_notification_correlation(site):
     ]
     assert rows[0]["payload"]["operation_ids"] == [uid]
     assert rows[1]["payload"]["operation_ids"] == [stop]
+
+
+def test_legacy_point_restore_and_delete_across_layouts(site):
+    first = finish(site)["operation_id"]
+    legacy = site.workspace / "snapshot"
+    site.service.root.rename(legacy)
+    assert first in directory_ids(site)
+    result = finish(site, snapshot_id=first)
+    assert result["state"] == "succeeded"
+    check_world(site.server, b"old")
+    check_world(legacy / "directories" / first, b"old")
+    check_world(
+        site.server / ".gtnh-admin/directories" / result["operation_id"], b"new"
+    )
+    assert submit(site, "delete", snapshot_id=first).json["code"] == 0
+    assert not (legacy / "directories" / first).exists()
+    assert directory_ids(site) == {result["operation_id"]}
+
+
+def test_nested_mount_rejected_before_stop(site, monkeypatch):
+    from service import snapshot_points
+
+    monkeypatch.setattr(
+        site.service.control, "maintenance_service_state", lambda: "started"
+    )
+    monkeypatch.setattr(
+        site.service.control,
+        "stop_for_maintenance",
+        lambda: pytest.fail("unexpected stop"),
+    )
+    monkeypatch.setattr(snapshot_points, "sys", SimpleNamespace(platform="linux"))
+    original = Path.read_bytes
+    # mountinfo 使用 Linux 分隔符，包括在 Windows 上模拟的子挂载。
+    target = os.fsencode(site.service.root.resolve()) + b"/directories"
+
+    def mountinfo(path):
+        if path == Path("/proc/self/mountinfo"):
+            return b"22 21 0:1 / " + target.replace(b" ", rb"\040") + b" rw"
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", mountinfo)
+    result = finish(site)
+    assert result["state"] == "failed" and "挂载" in result["error"]
+    check_world(site.server, b"old")
+
+
+def test_duplicate_checkpoint_locations_refuse_delete(site):
+    op = finish(site)["operation_id"]
+    duplicate = site.workspace / "snapshot/directories" / op
+    duplicate.mkdir(parents=True)
+    assert op not in directory_ids(site)
+    assert submit(site, "delete", snapshot_id=op).json["code"] == 1202
+    assert duplicate.is_dir()
+    check_world(site.service.root / "directories" / op, b"old")
+
+
+def test_legacy_point_rotation(site):
+    old = finish(site)["operation_id"]
+    site.service.root.rename(site.workspace / "snapshot")
+    site.service.max_pre_restore = 1
+    new = finish(site)["operation_id"]
+    assert directory_ids(site) == {new}
+    assert not (site.workspace / "snapshot/directories" / old).exists()

@@ -24,7 +24,7 @@
 
 将 `compose.yml` 中 `GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES` 和 kernel `/gtnh` 挂载的 `source` 都改为同一宿主机绝对路径，例如 `/home/hank/GTNH`。该目录须已存在，包含游戏存档及备份。后端通过 `GTNH_SNAPSHOT_SERVER_DIR=/gtnh` 访问它。
 
-**默认的独立挂载不支持跨挂载恢复存档。** 需要恢复时，按[快照部署说明](#快照部署与故障处理)改用共享父目录挂载。
+模板支持分别挂载游戏目录与 runtime。请保持游戏根目录可写，并将 .gtnh-admin/ 排除在游戏备份范围外。
 
 > **部署前请限制访问。** Compose 默认发布 `0.0.0.0:8000` 并挂载宿主机 Docker 套接字，HTTP 接口尚未鉴权。仅本机使用时将端口映射改为 `127.0.0.1:8000:8000`。仅测试 HTTP 时请移除套接字挂载，关闭 GTNH 不会取消挂载。
 
@@ -179,14 +179,18 @@ kernel 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 
 配置游戏目录后，服务在维护锁内将 runtime/gtnh/backup 重命名为 snapshot，再将其中的 rollback 重命名为 directories。若有未确认的存档切换，先按旧路径核对，处理后再重启。新旧目录冲突时不得覆盖。不要混用新旧 kernel。调低 max_pre_restore 会清理超额目录快照，长期保存的存档请提前离线归档。
 
-**让 gtnh-admin 在同一个挂载内看到游戏目录和恢复工作区。** 先停服并保留独立备份。按下表准备数据，移除后端单独的 `/gtnh` 挂载，将 `/srv/gtnh-admin/runtime` 挂到 `/app/runtime`。在 Compose 的 `environment` 中将 `GTNH_SNAPSHOT_SERVER_DIR` 改为 `/app/runtime/server`，将 `GTNH_SERVER_DRIVER_CONFIG_CONTAINER_VOLUMES` 改为 `'["/srv/gtnh-admin/runtime/server:/gtnh"]'`。游戏容器的工作目录仍为 `/gtnh`。
+新还原点与解压暂存目录都在 `GTNH_SNAPSHOT_SERVER_DIR` 下。沿用已有的游戏路径和 runtime 挂载，无需迁移数据库或修改游戏容器的工作目录。
 
-| 宿主机目录 | gtnh-admin 中可见路径 | 用途 |
-| --- | --- | --- |
-| /srv/gtnh-admin/runtime/server | /app/runtime/server | 游戏根目录，包含 World、visualprospecting、backups |
-| /srv/gtnh-admin/runtime/gtnh | /app/runtime/gtnh | data.db、维护锁和 snapshot/ 工作区 |
+| 默认容器路径 | 用途 |
+| --- | --- |
+| /gtnh/.gtnh-admin/staging/任务 UUID | 切换前解压 ZIP 或复制目录快照 |
+| /gtnh/.gtnh-admin/directories/任务 UUID | 保存恢复前的 World 和 visualprospecting |
+| /app/runtime/gtnh | SQLite、维护锁和运行状态 |
+| /app/runtime/gtnh/snapshot/directories/任务 UUID | 旧还原点，仍支持查询、恢复、删除和轮换 |
 
-游戏只需访问 server 子目录。后端和游戏用户均需能读写新旧存档，检查 UID、共享组和默认 ACL。恢复不会从 ZIP 继承文件属主。后端内将两处分别 bind mount 即便设备号相同也可能报 EXDEV，程序会中止并尝试回退。远程 Engine 连接本身不授予文件访问能力。
+不要手工复制旧还原点到新目录，目录校验依赖原始设备号和 inode。若两处存在同一 ID，请先离线核对。升级前备份 runtime 和整个游戏目录，包含隐藏目录。
+
+保持 World、visualprospecting 和 .gtnh-admin 在游戏根目录的同一挂载内，不要为这些子目录或其内容设置单独挂载或链接。Linux 会在停服前检查嵌套挂载。确认游戏盘有足够空间，管理进程可写游戏根目录，游戏用户可读写恢复后的数据。请检查 ServerUtilities 和外部备份工具的备份范围，避免把 .gtnh-admin 作为游戏备份内容重复归档。
 
 - 触发 ServerUtilities 备份要求控制 status 的 ready=true，并在 control 独占维护窗口内提交 RCON 命令。等待列表中的目标 ZIP 变为 ready 后再停服。手动创建依赖 ServerUtilities 的 `backup start <id>`。核对 ZIP 文件名为 32 位十六进制 UUID 加 `.zip`，Created 日志包含相同文件名。完成日志缺失时可通过文件校验登记。若 `delete_custom_name_backups=false`，这类 ZIP 可能不参与模组滚动清理，请核对磁盘空间和保留策略。
 - restore 接受 state=stopped 或 started。服务的状态必须为终态，starting/stopping/restarting 返回 HTTP 200 和业务码 1203。任务记录 restart_after，运行时先完成备份校验和解压，再停止、切换并重新启动。整个任务持有独占维护锁。
@@ -196,7 +200,7 @@ kernel 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 - 首次验收在隔离服触发备份，等列表返回 ready。分别验证 stopped 和 started 状态下的 restore：运行态应自动停止、切换并重新启动，server status 全程显示 restoring，外部启停返回 HTTP 200 和业务码 1103。恢复后检查两个目录、实际进服和写入权限，再从目录快照恢复并核对 directories/ 内保存的进度。对独立副本验证删除和轮换，切勿用唯一备份做删除测试。
 - 恢复成功后，operation_id 对应恢复前的目录快照。再次恢复时先把所选目录快照复制到 staging 后再切换，请预留一份完整存档的临时空间并核验复制后游戏用户的读写权限。每次成功及重启加载较小的保留上限时会淘汰超额快照。清理异常会记录日志，需离线核对残留目录。
 - `start-*.pending` 表示某次启动未确认。先停止相关 kernel，核实控制端没有待完成的启动请求、服务确已停止且无其他写入者，再人工移走对应标记。不要仅凭一次 stopped 判断未确认请求已结束。
-- preparing 或 extracting 中断后，下一次持独占锁核对时任务标记 failed。切换中断或自动回退未完成时为 `recovery_required`，禁止启动、重启和再次切换。停止 kernel，保留 data.db 及其日志文件、游戏目录和整个 snapshot/ 的副本，再离线核对 `snapshot_restore` 表中该任务的 id、snapshot_id、step。前两步依次移出 World 与 visualprospecting 至 directories/<任务 ID>，后两步从 staging/<任务 ID>（若为旧版中断，需核对旧目录布局） 移入同名目录。进程可能在重命名和记账之间退出，以实际内容为准。先把新数据另存，成对还原原存档并验证一致性。确认安全后仅将该任务的 state 更新为 failed、step 归零并记录处理原因，再重启 kernel。无法确认时保持停服，勿直接删除数据库或覆盖目录。
+- preparing 或 extracting 中断后，下一次持独占锁核对时任务标记 failed。切换中断或自动回退未完成时为 `recovery_required`，禁止启动、重启和再次切换。停止 kernel，保留 data.db 及其日志文件、包含 .gtnh-admin/ 的完整游戏目录和旧 runtime/gtnh/snapshot/ 的副本，再离线核对 `snapshot_restore` 表中该任务的 id、snapshot_id、step。前两步依次移出 World 与 visualprospecting 至 directories/<任务 ID>，后两步从 staging/<任务 ID>（若为旧版中断，需核对旧目录布局） 移入同名目录。进程可能在重命名和记账之间退出，以实际内容为准。先把新数据另存，成对还原原存档并验证一致性。确认安全后仅将该任务的 state 更新为 failed、step 归零并记录处理原因，再重启 kernel。无法确认时保持停服，勿直接删除数据库或覆盖目录。
 
 ## 隔离验收
 

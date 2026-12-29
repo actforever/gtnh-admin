@@ -57,7 +57,7 @@ RCON 是 GTNH 管理的必备能力，连接配置位于 gtnh.rcon。接口路�
 
 目录下应有 `backups/`、`World/` 和 `visualprospecting/`。留空时手动创建和文件接口返回 1201/200。GTNH 文件接口与触发 ServerUtilities 的快照创建接口均随 gtnh.enabled。
 
-启用文件管理时，GTNH 在 runtime/gtnh/data.db 初始化 SQLite，工作目录固定为 runtime/gtnh/snapshot。需确保存档与工作目录可以相互重命名。不要将工作目录放入快照或世界目录。安装示例及中断处理见[部署说明](deployment.md#快照部署与故障处理)。
+启用文件管理时，GTNH 在 runtime/gtnh/data.db 初始化 SQLite，恢复工作区固定为游戏根目录下的 .gtnh-admin/，与 World、visualprospecting 同一挂载。旧 runtime/gtnh/snapshot/directories/ 下的还原点继续原地使用。安装示例及中断处理见[部署说明](deployment.md#快照部署与故障处理)。
 
 ## 生命周期驱动
 

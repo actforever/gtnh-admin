@@ -50,7 +50,7 @@ def submit_tool_result(arguments): ...
 - gevent 并发测试在 Windows 本地隔离子进程中执行，使用回环假 RCON 与真实 gevent HTTP 请求，避免 monkey patch 污染 pytest 主进程；Linux 服务、Docker 和真实 GTNH 仍由用户验收。
 - 容器使用 Docker Hub 官方 Python 基础镜像，通过 pip 安装固定版本 uv，不引用 GHCR 镜像。
 - Linux/NAS 代理通过预定义 build args 传入，不写入 Dockerfile 的 ENV。
-- 根目录 `compose.yml` 默认发布到 `0.0.0.0:8000`，挂载 `./runtime` 到 `/app/runtime`、游戏根目录到 `/gtnh` 及宿主机 Docker 套接字。配置文件挂载与 `group_add` 默认注释。`GTNH_SNAPSHOT_SERVER_DIR=/gtnh`，kernel 与游戏容器须共用同一游戏目录。恢复前须按部署文档将游戏目录与工作区放在同一挂载内。HTTP 无鉴权，部署时须限制访问，不使用本地 Engine 时移除套接字挂载。
+- 根目录 `compose.yml` 默认发布到 `0.0.0.0:8000`，挂载 `./runtime` 到 `/app/runtime`、游戏根目录到 `/gtnh` 及宿主机 Docker 套接字。配置文件挂载与 `group_add` 默认注释。`GTNH_SNAPSHOT_SERVER_DIR=/gtnh`，kernel 与游戏容器须共用同一游戏目录。游戏目录与 runtime 可独立挂载，恢复工作区位于游戏根目录下。HTTP 无鉴权，部署时须限制访问，不使用本地 Engine 时移除套接字挂载。
 - 本地不调用 Docker（包括 config）。镜像构建和 Linux/NAS/GTNH 验收由用户在部署环境完成；准确记录未验证内容。
 - `health_check.enabled=false` 时健康接口为 404，Docker 部署必须禁用镜像探针（`--no-healthcheck`）；独立探针检测到模块关闭后明确失败且不发送 HTTP，不伪装健康。
 - 不提交虚拟环境、密钥、环境文件、缓存、日志或 IDE 状态。按当前用户要求，HTTP 接口暂不鉴权，未来统一实现；不设置独立 GTNH API token，不提供通用 shell、任意 RCON 命令或任意路径接口。
@@ -97,7 +97,7 @@ Co-authored-by: Codex <codex@openai.com>
 - GTNHControl.iter_stdout(since, follow=True) 持续读取标准输出。stdout.py 的 StdoutListener 通过 listener.lock 选主，在 gevent greenlet 内监听。统一使用 core.Signal，Kernel 协调提交与恢复，SQLite 保存状态和 7 天业务事件，不做事件溯源。stdout_cursor 记录续读位置，snapshot_stream 按 server_dir 保存日志游标、带线程和时间的 starts 及按文件名记录时间的 files。未配对日志独立按 create_timeout 过期，校验仍为 pending 的 ZIP 延续保护，禁止以任务超时抵扣其他活动。手动提交前预留名额，仅手动 creating 任务计入 gtnh.snapshot.max_concurrent（默认 1），文件 ready 或 create_timeout（默认 600 秒）失败后释放。冲突操作须先补读并检查。
 - SQLite 位于 runtime/gtnh/data.db。snapshot 表保存 ZIP 和目录索引，snapshot_restore 保留恢复状态和目录校验信息，snapshot_stream 保存日志游标及占用。升级时事务迁移旧表，冲突时拒绝覆盖。模组 ZIP 存在 backups/，文件名只读。display_name、description 和 tags 绑定 snapshot_id。metadata 只修改传入字段，tags 整组替换、按顺序去重。source 只读，目录为 checkpoint，时间戳 ZIP 为 auto，其他 ZIP 为 manual，文件身份变化后不得继承旧元数据。写操作只认 UUID，拒绝链接、穿越、写入中或无效的 ZIP。扫描和解压交给 gevent 线程池。
 - restore 记录 restart_after，持有独占 maintenance.lock 到任务结束。服务 started 时先校验和解压，再直接停止到 stopped、切换，最后启动并等待 started；服务 stopped 时结束后保持停止。外部生命周期接口无法插入该窗口，server status 返回 restoring。
-- 禁止原地覆盖、跨挂载复制删除。只切换 World/ 与 visualprospecting/。runtime/gtnh/snapshot/{staging,directories}/<任务 UUID> 保留解压数据与目录快照，须与存档共用可重命名的挂载。恢复目录快照须传 snapshot_id，复制该操作前存档至 staging，每次成功恢复均产生独立目录快照。按 gtnh.snapshot.max_pre_restore（默认 5）清理超额快照。
+- 禁止原地覆盖、跨挂载复制删除。只切换 World/ 与 visualprospecting/。游戏根目录下的 .gtnh-admin/{staging,directories}/<任务 UUID> 保留解压数据与目录快照，须与存档共用可重命名的挂载。恢复目录快照须传 snapshot_id，复制该操作前存档至 staging，每次成功恢复均产生独立目录快照。按 gtnh.snapshot.max_pre_restore（默认 5）清理超额快照。
 - 切换成功但重新启动失败记录 succeeded_start_failed，世界不得回退，服务保持停止。maintenance.lock 由启动、停止和重启从派发前共享持有到任务结束，restore 与手动快照独占。SQLite 记录目录切换和停服/启动进度，失败逆序还原，切换中断或补偿失败须阻止启动并人工核对。
 - 修改快照行为须使用临时目录和 ZIP 验证失败、并发、进程退出、两类快照的恢复，真实挂载和 GTNH 由用户验收。
 

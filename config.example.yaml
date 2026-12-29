@@ -27,7 +27,7 @@ gtnh:
     timeout: 5
   snapshot:
     # GTNH_SNAPSHOT_SERVER_DIR：后端可见的 GTNH 根目录绝对路径，留空停用手动创建和文件操作。
-    # 恢复需要与 runtime/gtnh/snapshot 共享同一可重命名的挂载。
+    # 恢复使用游戏目录下的 .gtnh-admin/，请勿单独挂载该子目录。
     server_dir: ""
     # GTNH_SNAPSHOT_MAX_PRE_RESTORE：每个游戏目录保留最近多少个操作前存档。
     max_pre_restore: 5

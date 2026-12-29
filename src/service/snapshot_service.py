@@ -32,6 +32,7 @@ from service.snapshot_points import (
     check_tree,
     copy_snapshot,
     delete_snapshot,
+    reject_mounts,
     snapshot_key,
     snapshot_path,
 )
@@ -97,8 +98,9 @@ class GTNHSnapshotService:
         self.monitor = None
         self.create_timeout = 600
         self.workspace = workspace
-        self.root = workspace / "snapshot"
         self.server = Path(server_dir) if server_dir else None
+        self.root = self.server / ".gtnh-admin" if self.server else None
+        self.legacy_root = workspace / "snapshot"
         self.task = None
         self.max_pre_restore = max_pre_restore
         model.init_database(workspace)
@@ -116,17 +118,25 @@ class GTNHSnapshotService:
             pass  # 其他 worker 正在执行，不抢占任务。
 
     def _migrate_storage(self):
-        if os.path.lexists(self.root):
-            require_directory(self.root)
-        for old, new in (
-            (self.workspace / "backup", self.root),
-            (self.root / "rollback", self.root / "directories"),
-        ):
-            if os.path.lexists(old):
-                require_directory(old)
-                if os.path.lexists(new):
+        legacy = self.legacy_root
+        backup = self.workspace / "backup"
+        if os.path.lexists(backup):
+            require_directory(backup)
+            if os.path.lexists(legacy) or os.path.lexists(self.root):
+                raise SnapshotStorageError("新旧快照目录同时存在，请人工核对")
+            backup.rename(legacy)
+        if os.path.lexists(legacy):
+            require_directory(legacy)
+            rollback = legacy / "rollback"
+            if os.path.lexists(rollback):
+                require_directory(rollback)
+                if os.path.lexists(legacy / "directories"):
                     raise SnapshotStorageError("新旧快照目录同时存在，请人工核对")
-                old.rename(new)
+                rollback.rename(legacy / "directories")
+
+    def _point_path(self, operation_id):
+        require_directory(self.server)
+        return snapshot_path(self.root, self.legacy_root, operation_id)
 
     def _configured(self):
         if self.server is None:
@@ -267,7 +277,7 @@ class GTNHSnapshotService:
         if point:
             if not self._snapshot_available(point):
                 raise SnapshotNotFound("快照不存在")
-            path = snapshot_path(self.root, snapshot_id)
+            path = self._point_path(snapshot_id)
             if self.server.resolve().is_relative_to(path.resolve()):
                 raise SnapshotConflict("游戏目录位于快照内")
             return path, point["snapshot_key"]
@@ -295,9 +305,7 @@ class GTNHSnapshotService:
         if not row or row["expired"] or not row["snapshot_key"]:
             return False
         try:
-            return (
-                snapshot_key(snapshot_path(self.root, row["id"])) == row["snapshot_key"]
-            )
+            return snapshot_key(self._point_path(row["id"])) == row["snapshot_key"]
         except (OSError, SnapshotError):
             return False
 
@@ -315,7 +323,7 @@ class GTNHSnapshotService:
             ).fetchall()
             for row in legacy:
                 try:
-                    key = snapshot_key(snapshot_path(self.root, row["id"]))
+                    key = snapshot_key(self._point_path(row["id"]))
                 except (SnapshotError, OSError):
                     continue
                 db.execute(
@@ -334,7 +342,7 @@ class GTNHSnapshotService:
         for row in rows:
             if self._snapshot_available(row):
                 self._index_point(
-                    row["id"], snapshot_path(self.root, row["id"]), row["snapshot_key"]
+                    row["id"], self._point_path(row["id"]), row["snapshot_key"]
                 )
 
     def _index_point(self, op, path, key):
@@ -355,7 +363,7 @@ class GTNHSnapshotService:
             ).fetchall()
         for row in rows:
             try:
-                path = snapshot_path(self.root, row["id"])
+                path = self._point_path(row["id"])
                 if self.server.resolve().is_relative_to(path.resolve()):
                     raise SnapshotConflict("游戏目录位于目录快照内")
                 if os.path.lexists(path):
@@ -472,25 +480,26 @@ class GTNHSnapshotService:
 
     def _run(self, lock, op, snapshot_id, key, restart_after):
         moved = []
-        created_staging = False
+        created_staging = created_saved = False
         staging = self.root / "staging" / op
         saved = self.root / "directories" / op
         try:
-            for path in (self.root, staging.parent, saved.parent):
-                path.mkdir(exist_ok=True)
-                require_directory(path)
             require_directory(self.server)
-            for name in ROOTS:
-                path = self.server / name
+            live = [self.server / name for name in ROOTS]
+            for path in live:
                 require_directory(path)
-                if path.stat().st_dev != self.root.stat().st_dev:
-                    raise SnapshotStorageError("存档与工作区须位于同一文件系统")
+            self.root.mkdir(exist_ok=True)
+            require_directory(self.root)
+            reject_mounts(self.root, *live)
+            for parent in (staging.parent, saved.parent):
+                parent.mkdir(exist_ok=True)
+                require_directory(parent)
+                if parent.is_mount() or parent.stat().st_dev != self.root.stat().st_dev:
+                    raise SnapshotStorageError("存档与恢复工作区需要位于同一挂载")
             staging.mkdir()
             created_staging = True
             if key is not None:
-                _file_io(
-                    copy_snapshot, snapshot_path(self.root, snapshot_id), key, staging
-                )
+                _file_io(copy_snapshot, self._point_path(snapshot_id), key, staging)
             else:
                 model.record_step(self.workspace, op, "extracting")
                 path, identity = snapshot_file(self.workspace, self.server, snapshot_id)
@@ -499,6 +508,7 @@ class GTNHSnapshotService:
             for name in ROOTS:
                 require_directory(staging / name)
             saved.mkdir()
+            created_saved = True
             if restart_after:
                 model.record_step(self.workspace, op, "stopping_service")
                 self.control.stop_for_maintenance()
@@ -562,7 +572,7 @@ class GTNHSnapshotService:
             lock.release()
             if created_staging and not moved:
                 _file_io(shutil.rmtree, staging, True)
-            if not moved:
+            if created_saved and not moved:
                 with suppress(OSError):
                     saved.rmdir()
 
