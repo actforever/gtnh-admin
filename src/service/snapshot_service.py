@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import gevent
 import portalocker
+from gevent.event import Event
 
 import model
 from service.control_service import GTNHControl
@@ -97,6 +98,9 @@ class GTNHSnapshotService:
         self.control = control
         self.monitor = None
         self.create_timeout = 600
+        self.startup_timeout = 600
+        self.start_waiter = None
+        self.start_requested = Event()
         self.workspace = workspace
         self.server = Path(server_dir) if server_dir else None
         self.root = self.server / ".gtnh-admin" if self.server else None
@@ -357,7 +361,8 @@ class GTNHSnapshotService:
                    AND expired=1 AND snapshot_key IS NOT NULL
                    AND state IN (
                      'succeeded', 'rolled_back',
-                     'succeeded_start_failed', 'rolled_back_start_failed'
+                     'succeeded_start_failed', 'succeeded_start_timeout',
+                     'rolled_back_start_failed'
                    )""",
                 (str(self.server),),
             ).fetchall()
@@ -542,7 +547,7 @@ class GTNHSnapshotService:
         else:
             if restart_after:
                 try:
-                    self.control.start_for_maintenance()
+                    startup_id = self.control.start_for_maintenance()
                 except Exception as ex:
                     failed_state = "succeeded_start_failed"
                     model.record_step(
@@ -558,12 +563,10 @@ class GTNHSnapshotService:
                         type(ex).__name__,
                     )
                 else:
-                    model.record_step(
-                        self.workspace,
-                        op,
-                        "succeeded",
-                        4,
-                    )
+                    if startup_id is None:
+                        model.record_step(self.workspace, op, "succeeded", 4)
+                    else:
+                        self._wait_for_start(op, startup_id)
             log.info("存档切换完成 %s", op)
             with suppress(OSError):
                 staging.rmdir()
@@ -575,6 +578,74 @@ class GTNHSnapshotService:
             if created_saved and not moved:
                 with suppress(OSError):
                     saved.rmdir()
+
+    def _wait_for_start(self, op, startup_id):
+        done = Event()
+        self.start_waiter = (op, done)
+        try:
+            with model.database(self.workspace) as db:
+                db.execute(
+                    "UPDATE snapshot_restore SET startup_id=? WHERE id=?",
+                    (startup_id, op),
+                )
+            # 登记和 Done 日志可能交错，登记后主动核对一次已提交的阶段。
+            self.start_requested.set()
+            if not done.wait(timeout=self.startup_timeout):
+                with model.database(self.workspace) as db:
+                    db.execute(
+                        """UPDATE snapshot_restore SET state='succeeded_start_timeout',
+                        error='存档已恢复，等待服务就绪超时'
+                        WHERE id=? AND state='starting_service'""",
+                        (op,),
+                    )
+        finally:
+            self.start_waiter = None
+
+    def pending_start(self):
+        with model.database(self.workspace) as db:
+            return db.execute(
+                """SELECT id,startup_id,state FROM snapshot_restore
+                WHERE server_dir=? AND startup_id IS NOT NULL
+                AND state IN ('starting_service','succeeded_start_timeout')""",
+                (str(self.server),),
+            ).fetchall()
+
+    def observe_start(self, pending, startup_id, phase):
+        # 先读取待确认任务，再检查 Docker，防止旧观测影响新任务。
+        for row in pending:
+            if phase in ("restarting", "removing"):
+                continue
+            if startup_id == row["startup_id"]:
+                if phase != "started":
+                    continue
+                state, error = "succeeded", None
+            elif row["state"] == "succeeded_start_timeout" and startup_id:
+                # 已是另一次启动，停止跟踪，保留原超时结论。
+                with model.database(self.workspace) as db:
+                    db.execute(
+                        """UPDATE snapshot_restore SET startup_id=NULL
+                        WHERE id=? AND startup_id=?""",
+                        (row["id"], row["startup_id"]),
+                    )
+                continue
+            else:
+                state, error = (
+                    "succeeded_start_failed",
+                    "存档已恢复，本次服务启动已终止",
+                )
+            with model.database(self.workspace) as db:
+                changed = db.execute(
+                    """UPDATE snapshot_restore SET startup_id=NULL,
+                    state=?,error=? WHERE id=? AND startup_id=?
+                    AND state IN ('starting_service','succeeded_start_timeout')""",
+                    (state, error, row["id"], row["startup_id"]),
+                )
+            if (
+                changed.rowcount
+                and self.start_waiter
+                and self.start_waiter[0] == row["id"]
+            ):
+                self.start_waiter[1].set()
 
     def _compensate(self, op, moved, error):
         log.error("存档任务 %s 失败 %s", op, type(error).__name__)

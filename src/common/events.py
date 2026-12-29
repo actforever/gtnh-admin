@@ -1,7 +1,32 @@
 """按递增游标读取的业务事件。调用方在状态变更的事务中发布。"""
 
 import json
+from contextlib import contextmanager
 from uuid import uuid4
+
+
+class Subscriptions:
+    """内核内按主题唤醒订阅者。仅转发已提交的事件，历史读取仍走 event 表。"""
+
+    def __init__(self):
+        self.listeners = {}
+
+    def subscribe(self, topics, wake):
+        for topic in topics:
+            self.listeners.setdefault(topic, []).append(wake)
+
+    @contextmanager
+    def transaction(self, connection):
+        wakeups = set()
+        with connection as db:
+
+            def emit(topic, resource_id, **payload):
+                publish(db, topic, resource_id, **payload)
+                wakeups.update(self.listeners.get(topic, ()))
+
+            yield db, emit
+        for wake in wakeups:
+            wake()
 
 
 def initialize(db):

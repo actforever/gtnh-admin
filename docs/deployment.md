@@ -194,7 +194,8 @@ kernel 退出不会自动恢复任务；新请求以 Docker 实况重新判断�
 
 - 触发 ServerUtilities 备份要求控制 status 的 ready=true，并在 control 独占维护窗口内提交 RCON 命令。等待列表中的目标 ZIP 变为 ready 后再停服。手动创建依赖 ServerUtilities 的 `backup start <id>`。核对 ZIP 文件名为 32 位十六进制 UUID 加 `.zip`，Created 日志包含相同文件名。完成日志缺失时可通过文件校验登记。若 `delete_custom_name_backups=false`，这类 ZIP 可能不参与模组滚动清理，请核对磁盘空间和保留策略。
 - restore 接受 state=stopped 或 started。服务的状态必须为终态，starting/stopping/restarting 返回 HTTP 200 和业务码 1203。任务记录 restart_after，运行时先完成备份校验和解压，再停止、切换并重新启动。整个任务持有独占维护锁。
-- 切换成功后重新启动失败时，任务进入 succeeded_start_failed。存档已经切换，服务保持 stopped，使用 snapshot/list 查询恢复前的目录快照。
+- 在线恢复完成存档切换后，内核等待游戏就绪，默认 600 秒，可通过 GTNH_SERVER_STARTUP_TIMEOUT 调整。超时进入 succeeded_start_timeout，释放维护锁，容器继续运行。先查看 server/status 与启动日志，无需重复恢复。相同容器、相同启动时间的就绪确认可将结果更新为 succeeded。
+- 容器启动失败或启动期间退出时，任务进入 succeeded_start_failed。存档已经切换，使用 snapshot/list 查询恢复前的目录快照。
 - 仅内核挂载 runtime。需验证 SQLite 事务、文件锁和重命名语义。网络共享盘需单独验收。备份期间避免外部脚本替换文件，恢复期间禁用其他启动入口。维护锁只能约束共用它的进程。
 - GTNH 2.8.4 使用 ServerUtilities 2.2.2。核对模组配置的备份路径、额外探矿文件和 `only_snapshot_claimed_chunks=false`。仅备份认领区块时，ZIP 校验通过也不能保证世界完整。先用非生产 ZIP 检查内部确有 World/level.dat 和 visualprospecting/ 下的文件，其他目录不恢复。
 - 首次验收在隔离服触发备份，等列表返回 ready。分别验证 stopped 和 started 状态下的 restore：运行态应自动停止、切换并重新启动，server status 全程显示 restoring，外部启停返回 HTTP 200 和业务码 1103。恢复后检查两个目录、实际进服和写入权限，再从目录快照恢复并核对 directories/ 内保存的进度。对独立副本验证删除和轮换，切勿用唯一备份做删除测试。

@@ -303,7 +303,7 @@ HTTP 参数校验使用标准 422 响应。JSON 仍为 code/message/data，trace
 
 1. “开始创建快照”（202，`accepted=true`）表示新任务已提交，文件完成后才会在列表中显示 ready。提交请求重叠或达到并发上限时返回“当前正在创建其他快照”（HTTP 200，业务码 1103）。游戏服务报告已有备份时也返回同一业务码，并保留 `accepted=false`。默认同时允许 1 个创建任务，可用 gtnh.snapshot.max_concurrent 调整，仅统计手动任务。成功提交时 data.id 返回完整 UUID。列表包含 creating 和 failed，未就绪任务大小以 0 表示。内核每 5 秒检查创建中的任务，超过 gtnh.snapshot.create_timeout（默认 600 秒）且仍无有效文件则失败并释放手动名额，迟到的有效 ZIP 可恢复为 ready。缺少完成日志时，从开始日志时间起保护停服、恢复和删除，最长一个 create_timeout 窗口。仍检测到写入中的 ZIP 时继续保护。
 2. 恢复时传入列表中的完整 id。服务须为 started 或 stopped。在线恢复会自动停服、切换并重启。恢复期间 server status 返回 restoring。需要改变服务状态的操作、资源清理、快照创建、删除、修改元数据、再次恢复及白名单增删均返回 HTTP 200 和业务码 1103 或 1203。快照列表和任务状态仍可查询。
-3. 轮询 snapshot/status?operation_id=UUID。成功为 succeeded。启动失败时 succeeded_start_failed 表示存档已切换。failed 时查看 error，recovery_required 须先[人工核对目录](docs/deployment.md#快照部署与故障处理)。
+3. 轮询 snapshot/status?operation_id=UUID。成功为 succeeded。等待游戏就绪超时为 succeeded_start_timeout，同一次启动后续就绪可更新为 succeeded。启动失败时 succeeded_start_failed 表示存档已切换。failed 时查看 error，recovery_required 须先[人工核对目录](docs/deployment.md#快照部署与故障处理)。
 
 每次成功切换会将原存档保存为目录快照，ID 等于本次 operation_id。可用同一个 restore 接口再次恢复。gtnh.snapshot.max_pre_restore 默认保留最近 5 份目录快照，ZIP 的保留由模组管理。文件身份变化后会分配新 ID，原有展示名称和描述不会继承。
 

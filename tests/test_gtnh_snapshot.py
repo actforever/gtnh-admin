@@ -455,7 +455,7 @@ def test_online_restore_preserves_running_service(site, monkeypatch):
         driver, "_state", lambda self: control.ContainerState(container)
     )
     monkeypatch.setattr(driver, "validate", lambda self: self._state())
-    monkeypatch.setattr(driver, "_running_phase", lambda self, state: "started")
+    monkeypatch.setattr(driver, "running_phase", lambda self, state: "started")
     monkeypatch.delattr(site.service.control, "maintenance_service_state")
     calls = []
 
@@ -522,6 +522,96 @@ def test_restore_rejects_transient_service_state(site, monkeypatch, state):
     check_world(site.server, b"old")
 
 
+@pytest.mark.parametrize(
+    "mode", ["ready", "late", "restart", "exit", "late_exit", "replay"]
+)
+def test_restore_lifecycle(site, monkeypatch, mode):
+    from core.signal import Signal
+
+    kernel = site.client.application.extensions["core"]
+    driver = site.service.control
+    states = iter(["started", "stopped"])
+    monkeypatch.setattr(driver, "maintenance_service_state", lambda: next(states))
+    monkeypatch.setattr(driver, "stop_for_maintenance", lambda: None)
+    monkeypatch.setattr(driver, "_run_start", lambda: {"status": "succeeded"})
+    attrs = {"StartedAt": "2026-12-29T09:50:03Z"}
+    container = SimpleNamespace(id="abc", status="running", attrs={"State": attrs})
+    monkeypatch.setattr(driver, "_state", lambda: control.ContainerState(container))
+    assert site.service.startup_timeout == 600
+    late = mode in ("late", "restart", "late_exit")
+    site.service.startup_timeout = 0.02 if late else 5
+    op = submit(site).json["data"]["operation_id"]
+    with gevent.Timeout(3):
+        while not site.service.pending_start():
+            gevent.sleep(0.005)
+
+    def status():
+        return site.client.get(
+            BASE + "/status", query_string={"operation_id": op}
+        ).json["data"]["state"]
+
+    if late:
+        site.service.task.get(timeout=3)
+        assert status() == "succeeded_start_timeout"
+        model.init_database(site.workspace)
+    if mode == "restart":
+        attrs["StartedAt"] = "2026-12-29T09:52:15Z"
+    timer = None
+    if mode == "ready":
+        timer = gevent.spawn(kernel._schedule)
+        gevent.sleep(0.05)
+        assert not site.service.task.ready()
+    if timer is None:
+        kernel.dispatch(Signal("server.observe"))
+        assert not kernel.start_check.is_set()
+    if mode in ("exit", "late_exit"):
+        container.status = "exited"
+    else:
+        kernel.dispatch(
+            Signal(
+                "stdout",
+                (
+                    "2026-12-29T09:52:30Z#0000000001",
+                    "[17:52:30] [Server thread/INFO]: Done (147.0s)! "
+                    'For help, type "help" or "?"',
+                    mode == "replay",
+                ),
+            )
+        )
+        if timer is None:
+            assert kernel.start_check.is_set()
+    if timer is not None:
+        try:
+            # 在下一次 5 秒兜底检查前，必须由就绪事件唤醒。
+            site.service.task.get(timeout=2)
+        finally:
+            timer.kill()
+    for _ in range(2):
+        kernel.dispatch(Signal("server.observe"))
+    site.service.task.get(timeout=2)
+    assert status() == {
+        "restart": "succeeded_start_timeout",
+        "exit": "succeeded_start_failed",
+        "late_exit": "succeeded_start_failed",
+    }.get(mode, "succeeded")
+    assert not site.service.pending_start()
+    check_world(site.server, b"new")
+    with model.database(site.workspace) as db:
+        rows = db.execute(
+            "SELECT payload FROM event WHERE resource_id=? ORDER BY id", (op,)
+        ).fetchall()
+    assert len(rows) == (2 if mode in ("late", "late_exit") else 1)
+    assert bool(json.loads(rows[-1][0])["late_start"]) == (mode == "late")
+
+
+def test_restore_startup_timeout_config(config_file, monkeypatch):
+    monkeypatch.setenv("GTNH_SERVER_STARTUP_TIMEOUT", "321")
+    assert load_config()["gtnh"]["server"]["startup_timeout"] == 321
+    monkeypatch.setenv("GTNH_SERVER_STARTUP_TIMEOUT", "0")
+    with pytest.raises(ConfigError):
+        load_config()
+
+
 def test_online_restore_start_failure_keeps_switched_world(site, monkeypatch):
     states = iter(["started", "stopped"])
     monkeypatch.setattr(
@@ -530,7 +620,7 @@ def test_online_restore_start_failure_keeps_switched_world(site, monkeypatch):
     monkeypatch.setattr(site.service.control, "stop_for_maintenance", lambda: None)
 
     def fail_start():
-        raise service.ControlConflict("start failed")
+        raise control.ControlConflict("start failed")
 
     monkeypatch.setattr(site.service.control, "start_for_maintenance", fail_start)
     result = finish(site)
@@ -1599,6 +1689,53 @@ def test_event_cursor_history_live_and_restore(site):
     assert page("?after=0")["reset"]
     assert page()["latest"] == 2
     assert page("?after=4")["reset"]
+
+
+def test_commit_wakes_matching_subscribers_once(site):
+    kernel = site.client.application.extensions["core"]
+    calls = []
+
+    def wake():
+        with model.database(site.workspace) as db:
+            calls.append(
+                db.execute(
+                    "SELECT count(*) FROM event WHERE type='test.topic'"
+                ).fetchone()[0]
+            )
+
+    kernel.subscriptions.subscribe(("test.topic",), wake)
+    with pytest.raises(RuntimeError):
+        with kernel.subscriptions.transaction(model.database(site.workspace)) as (
+            _,
+            emit,
+        ):
+            emit("test.topic", "rolled-back")
+            raise RuntimeError()
+    assert not calls
+    with kernel.subscriptions.transaction(model.database(site.workspace)) as (_, emit):
+        emit("test.topic", "one")
+        emit("test.topic", "two")
+        assert not calls
+    assert calls == [2]
+    assert not kernel.start_check.is_set()
+
+
+def test_idle_ticks_do_not_query_restore_or_snapshot_tasks(site, monkeypatch):
+    from core.signal import Signal
+
+    kernel = site.client.application.extensions["core"]
+    monkeypatch.setattr(kernel.control, "_state", lambda: control.ContainerState())
+    kernel.dispatch(Signal("server.observe"))
+    kernel.dispatch(Signal("tick"))
+
+    def unexpected():
+        pytest.fail("空闲时不应查询任务")
+
+    monkeypatch.setattr(site.service, "pending_start", unexpected)
+    monkeypatch.setattr(site.service.monitor, "reconcile", unexpected)
+    for _ in range(3):
+        kernel.dispatch(Signal("tick"))
+        kernel.dispatch(Signal("server.observe"))
 
 
 def test_lifecycle_notification_correlation(site):

@@ -5,7 +5,6 @@ import sqlite3
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from common import events
 from model import database
 
 _MARKER = re.compile(
@@ -16,8 +15,9 @@ _DONE = re.compile(r'Done \(\d+(?:\.\d+)?s\)! For help, type "help" or "\?"')
 
 
 class LifecycleHandler:
-    def __init__(self, workspace):
+    def __init__(self, workspace, subscriptions):
         self.workspace = workspace
+        self.subscriptions = subscriptions
         self.boot = datetime.now(timezone.utc)
 
     def track(self, kind, task):
@@ -32,19 +32,19 @@ class LifecycleHandler:
         def finish(job):
             if job.successful() and (job.value or {}).get("status") == "succeeded":
                 return
-            with database(self.workspace) as db:
+            with self.subscriptions.transaction(database(self.workspace)) as (db, emit):
                 if db.execute("DELETE FROM server_request WHERE id=?", (uid,)).rowcount:
-                    events.publish(db, "gtnh.server.unconfirmed", uid)
+                    emit("gtnh.server.unconfirmed", uid)
 
         if task is not None:
             task.link(finish)
         return uid
 
     def observe(self, exit_info):
-        with database(self.workspace) as db:
+        with self.subscriptions.transaction(database(self.workspace)) as (db, emit):
             for row in db.execute("""DELETE FROM server_request
                 WHERE unixepoch(submitted)<unixepoch()-1800 RETURNING id""").fetchall():
-                events.publish(db, "gtnh.server.unconfirmed", row["id"])
+                emit("gtnh.server.unconfirmed", row["id"])
             if not exit_info or not exit_info[0]:
                 return
             stamp, abnormal = exit_info
@@ -58,9 +58,9 @@ class LifecycleHandler:
                 changed.rowcount
                 and datetime.fromisoformat(stamp).astimezone(timezone.utc) >= self.boot
             ):
-                self._publish(db, "crashed" if abnormal else "stopped", stamp)
+                self._publish(db, emit, "crashed" if abnormal else "stopped", stamp)
 
-    def _publish(self, db, phase, position):
+    def _publish(self, db, emit, phase, position):
         ids = []
         if phase in ("started", "stopped", "crashed"):
             stamp = (
@@ -79,7 +79,7 @@ class LifecycleHandler:
             ]
             if phase == "crashed" and ids:
                 phase = "stopped"
-        events.publish(db, "gtnh.server." + phase, position, operation_ids=ids)
+        emit("gtnh.server." + phase, position, operation_ids=ids)
 
     def parse(self, position, line, initial=False):
         match = _MARKER.fullmatch(line)
@@ -90,12 +90,12 @@ class LifecycleHandler:
             self.record(position, "stopping", initial)
         elif thread == "Server thread":
             if _DONE.fullmatch(message):
-                self.record(position, "started", initial)
+                return self.record(position, "started", initial)
             elif message.startswith("Starting minecraft server version "):
                 self.record(position, "starting", initial)
 
     def record(self, position, phase, initial=False):
-        with database(self.workspace) as db:
+        with self.subscriptions.transaction(database(self.workspace)) as (db, emit):
             changed = db.execute(
                 """INSERT INTO service_phase VALUES (1, ?, ?)
                    ON CONFLICT(id) DO UPDATE SET
@@ -104,7 +104,8 @@ class LifecycleHandler:
                 (position, phase),
             )
             if changed.rowcount and not initial:
-                self._publish(db, phase, position)
+                self._publish(db, emit, phase, position)
+        return bool(changed.rowcount)
 
 
 def running_phase(workspace, started_at):

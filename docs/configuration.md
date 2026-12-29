@@ -65,6 +65,7 @@ gtnh.enabled 是 GTNH 模块唯一开关：启用时校验驱动与 RCON 配置�
 
 | 配置 | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
+| gtnh.server.startup_timeout | GTNH_SERVER_STARTUP_TIMEOUT | 600，在线恢复启动容器后等待游戏就绪的秒数，正整数 |
 | gtnh.server.timeout | GTNH_SERVER_TIMEOUT | 120，整次后台任务总秒数，重启两步共用，不是 Docker 停止宽限期 |
 | gtnh.server.driver.type | GTNH_SERVER_DRIVER_TYPE | docker |
 | gtnh.server.driver.config.engine.url | GTNH_SERVER_DRIVER_CONFIG_ENGINE_URL | unix:///var/run/docker.sock |

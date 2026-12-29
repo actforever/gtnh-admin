@@ -115,8 +115,8 @@ class GTNHControl(ABC):
         """在调用方持有存档独占锁时停止并等待服务进入 stopped。"""
 
     @abstractmethod
-    def start_for_maintenance(self) -> None:
-        """在调用方持有存档独占锁时启动并等待服务进入 started。"""
+    def start_for_maintenance(self) -> str | None:
+        """在独占锁内启动，返回待确认的启动标识，已就绪时返回 None。"""
 
     @abstractmethod
     def maintenance_service_state(self) -> str:
@@ -306,15 +306,20 @@ class DockerGTNHControl(GTNHControl):
             raise ControlConflict()
         return container
 
-    def exit_info(self):
+    @staticmethod
+    def _startup_id(state):
+        return f"{state.container.id}:{state.container.attrs['State']['StartedAt']}"
+
+    def observe(self):
         state = self._state()
-        if state.name not in ("exited", "dead"):
-            return None
-        attrs = state.container.attrs["State"]
-        return (
-            attrs.get("FinishedAt"),
-            bool(attrs.get("OOMKilled") or attrs.get("ExitCode")),
-        )
+        exit_info = None
+        if state.name in ("exited", "dead"):
+            attrs = state.container.attrs["State"]
+            exit_info = (
+                attrs.get("FinishedAt"),
+                bool(attrs.get("OOMKilled") or attrs.get("ExitCode")),
+            )
+        return exit_info, self._startup_id(state) if state.running else None, state
 
     def _state(self, client=None) -> ContainerState:
         if client is None:
@@ -366,7 +371,7 @@ class DockerGTNHControl(GTNHControl):
             "message": message,
         }
 
-    def _running_phase(self, state):
+    def running_phase(self, state):
         return running_phase(
             self.workspace, state.container.attrs["State"].get("StartedAt")
         )
@@ -388,7 +393,7 @@ class DockerGTNHControl(GTNHControl):
             }
         state = self._state()
         if state.running:
-            phase = self._running_phase(state)
+            phase = self.running_phase(state)
             ready = phase == "started"
             message = {
                 "started": "服务已经启动",
@@ -430,7 +435,7 @@ class DockerGTNHControl(GTNHControl):
     def start(self):
         state = self.validate()
         if state.running:
-            phase = self._running_phase(state)
+            phase = self.running_phase(state)
             if phase == "stopping":
                 return self._submission(
                     state,
@@ -474,7 +479,7 @@ class DockerGTNHControl(GTNHControl):
     def stop(self):
         state = self._state()
         if state.running or state.name == "restarting":
-            phase = self._running_phase(state) if state.running else "restarting"
+            phase = self.running_phase(state) if state.running else "restarting"
             if phase == "stopping":
                 return self._submission(
                     state,
@@ -522,7 +527,7 @@ class DockerGTNHControl(GTNHControl):
                 state_override="stopped",
             )
         if state.running:
-            phase = self._running_phase(state)
+            phase = self.running_phase(state)
             if phase == "stopping":
                 return self._submission(
                     state,
@@ -578,22 +583,17 @@ class DockerGTNHControl(GTNHControl):
         result = self._run_start()
         if result["status"] != "succeeded":
             raise ControlConflict("服务启动未完成")
-        try:
-            with Timeout(self.control_timeout, ControlTimeout()):
-                while True:
-                    state = self._state()
-                    if state.running and self._running_phase(state) == "started":
-                        return
-                    if state.name in ("paused", "dead"):
-                        raise ControlConflict("服务状态异常，启动失败")
-                    gevent.sleep(0.5)
-        except Timeout as ex:
-            raise ControlTimeout() from ex
+        state = self._state()
+        if not state.running:
+            raise ControlConflict("服务状态异常，启动失败")
+        if self.running_phase(state) != "started":
+            return self._startup_id(state)
+        return None
 
     def maintenance_service_state(self):
         state = self._state()
         if state.running:
-            return self._running_phase(state)
+            return self.running_phase(state)
         if state.name == "removing":
             return "stopping"
         if state.name == "restarting":

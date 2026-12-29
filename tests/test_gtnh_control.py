@@ -1763,7 +1763,7 @@ def test_direct_maintenance_lifecycle_helpers(engine, monkeypatch):
 
     monkeypatch.setattr(engine.control, "_run_start", lambda: {"status": "succeeded"})
     monkeypatch.setattr(engine.control, "_state", lambda: running)
-    monkeypatch.setattr(engine.control, "_running_phase", lambda state: "started")
+    monkeypatch.setattr(engine.control, "running_phase", lambda state: "started")
     engine.control.start_for_maintenance()
 
 

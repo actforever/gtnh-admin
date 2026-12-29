@@ -156,15 +156,20 @@ def init_database(workspace: Path):
                 "INTEGER NOT NULL DEFAULT 0"
             )
 
-        db.execute("""CREATE TRIGGER IF NOT EXISTS restore_event
+        if "startup_id" not in operation_columns:
+            db.execute("ALTER TABLE snapshot_restore ADD COLUMN startup_id TEXT")
+        db.execute("DROP TRIGGER IF EXISTS restore_event")
+        db.execute("""CREATE TRIGGER restore_event
             AFTER UPDATE OF state ON snapshot_restore
             WHEN NEW.state != OLD.state AND NEW.state IN
-              ('succeeded','failed','recovery_required','succeeded_start_failed')
+              ('succeeded','failed','recovery_required','succeeded_start_failed','succeeded_start_timeout')
             BEGIN
               INSERT INTO event(type,resource_id,payload)
               VALUES (CASE WHEN NEW.state='succeeded' THEN 'gtnh.snapshot.restored'
                            ELSE 'gtnh.snapshot.restore_failed' END,
-                      NEW.id,json_object('snapshot_id',NEW.snapshot_id,'state',NEW.state));
+                      NEW.id,json_object('snapshot_id',NEW.snapshot_id,'state',NEW.state,
+                        'late_start',OLD.state='succeeded_start_timeout'
+                        AND NEW.state='succeeded'));
             END""")
 
 
@@ -212,8 +217,9 @@ def mark_interrupted(workspace: Path):
         """)
         db.execute("""
             UPDATE snapshot_restore SET
-                state='succeeded_start_failed',
-                error='存档切换完成，但服务启动中断'
+                state=CASE WHEN startup_id IS NULL THEN 'succeeded_start_failed'
+                    ELSE 'succeeded_start_timeout' END,
+                error='存档已恢复，服务启动中断，未确认就绪'
             WHERE state='starting_service'
         """)
 

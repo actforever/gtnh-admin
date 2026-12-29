@@ -38,6 +38,8 @@ gtnh:
   server:
     # GTNH_SERVER_TIMEOUT：后台启停操作的超时等待时间
     timeout: 120
+    # GTNH_SERVER_STARTUP_TIMEOUT：在线恢复后等待游戏就绪的秒数
+    startup_timeout: 600
     driver:
       # GTNH_SERVER_DRIVER_TYPE：生命周期驱动。
       type: docker

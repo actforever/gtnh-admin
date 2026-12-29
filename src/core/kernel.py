@@ -41,8 +41,16 @@ class Kernel:
         self.snapshot = GTNHSnapshotService(
             self.control, settings["server_dir"], workspace, settings["max_pre_restore"]
         )
+        self.snapshot.startup_timeout = server.get("startup_timeout", 600)
         self.snapshot.create_timeout = settings["create_timeout"]
-        self.lifecycle = LifecycleHandler(workspace)
+        self.subscriptions = events.Subscriptions()
+        self.lifecycle = LifecycleHandler(workspace, self.subscriptions)
+        self.start_check = self.snapshot.start_requested
+        self.subscriptions.subscribe(
+            ("gtnh.server.started", "gtnh.server.stopped", "gtnh.server.crashed"),
+            self.start_check.set,
+        )
+        self.last_container = None
         self.listener = StdoutListener(self.control, self.dispatch)
         if self.snapshot.server:
             self.snapshot.monitor = SnapshotHandler(
@@ -60,18 +68,53 @@ class Kernel:
         self.timer_task = gevent.spawn(self._schedule)
 
     def _schedule(self):
-        cleanup = 0
+        cleanup = tick = 0
         while True:
-            try:
-                if monotonic() >= cleanup:
+            now = monotonic()
+            if now >= cleanup:
+                try:
                     with database(self.workspace) as db:
                         events.prune(db)
-                    cleanup = monotonic() + 3600
-                self.dispatch(Signal("tick"))
+                except sqlite3.Error as ex:
+                    log.warning("事件清理暂时不可用 %s", type(ex).__name__)
+                cleanup = now + 3600
+            periodic = now >= tick
+            try:
                 self.dispatch(Signal("server.observe"))
             except (ControlError, sqlite3.Error) as ex:
+                # 核对失败时保留补偿机会，避免故障期间立即重试。
+                self.last_container = None
                 log.warning("状态检查暂时不可用 %s", type(ex).__name__)
-            gevent.sleep(5)
+            if periodic:
+                try:
+                    self.dispatch(Signal("tick"))
+                except (ControlError, sqlite3.Error) as ex:
+                    log.warning("快照检查暂时不可用 %s", type(ex).__name__)
+                tick = monotonic() + 5
+            self.start_check.wait(timeout=max(0, tick - monotonic()))
+
+    def _observe_server(self):
+        requested = self.start_check.is_set()
+        self.start_check.clear()
+        exit_info, startup_id, state = self.control.observe()
+        # Docker I/O 期间可能刚登记了新恢复，不能把旧观测应用到新任务。
+        stale = self.start_check.is_set()
+        self.lifecycle.observe(exit_info)
+        identity = (startup_id, state.name)
+        if stale:
+            return
+        if requested or self.start_check.is_set() or identity != self.last_container:
+            self.start_check.clear()
+            pending = self.snapshot.pending_start()
+            if pending:
+                phase = (
+                    self.control.running_phase(state) if state.running else state.name
+                )
+                self.snapshot.observe_start(pending, startup_id, phase)
+                if phase == "unavailable":
+                    self.last_container = None
+                    return
+        self.last_container = identity
 
     def _run(self):
         while True:
@@ -139,11 +182,14 @@ class Kernel:
                     return events.page(db, **args[0])
             case "stdout":
                 position, line, initial = args
-                self.lifecycle.parse(position, line, initial)
+                started = self.lifecycle.parse(position, line, initial)
+                if initial and started:
+                    # 初次补读只修复本地阶段，不向外部订阅者重放历史通知。
+                    self.start_check.set()
                 if monitor:
                     monitor.parse(position, line, initial)
             case "tick" | "caught_up":
-                if monitor:
+                if monitor and (kind == "caught_up" or monitor.needs_reconcile):
                     monitor.reconcile()
             case "snapshot.list":
                 return self.snapshot.list_snapshots()
@@ -154,7 +200,7 @@ class Kernel:
             case "snapshot.status":
                 return self.snapshot.status(**args[0])
             case "server.observe":
-                self.lifecycle.observe(self.control.exit_info())
+                self._observe_server()
             case "server.logs":
                 return self.control.logs(**args[0])
             case (

@@ -304,6 +304,7 @@ class SnapshotStatusSchema(Schema):
                 "stopping_service",
                 "starting_service",
                 "succeeded_start_failed",
+                "succeeded_start_timeout",
                 "failed",
                 "recovery_required",
             ]

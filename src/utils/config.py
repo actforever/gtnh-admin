@@ -303,6 +303,9 @@ class _ServerSchema(Schema):
     timeout = fields.Integer(
         load_default=120, strict=True, validate=validate.Range(min=1)
     )
+    startup_timeout = fields.Integer(
+        load_default=600, strict=True, validate=validate.Range(min=1)
+    )
 
 
 def _server_dir(value):
@@ -384,7 +387,12 @@ def _override(settings, fields_, prefix, *, integers=(), structured=()):
 def _load_server(settings):
     if not isinstance(settings, dict):
         raise ConfigError("gtnh.server 必须为映射")
-    _override(settings, ("timeout",), "GTNH_SERVER", integers=("timeout",))
+    _override(
+        settings,
+        ("timeout", "startup_timeout"),
+        "GTNH_SERVER",
+        integers=("timeout", "startup_timeout"),
+    )
     driver = _mapping(settings, "driver", "gtnh.server.driver")
     _override(driver, ("type",), "GTNH_SERVER_DRIVER")
     options = _mapping(driver, "config", "gtnh.server.driver.config")

@@ -70,6 +70,8 @@ class SnapshotHandler:
         self.workspace = service.workspace
         self.server = str(service.server)
         self.listener = listener
+        # 启动时先恢复数据库中的未完成任务，空闲后只由新日志或提交重新激活。
+        self.needs_reconcile = True
 
     def parse(self, position, line, initial):
         if match := _START.fullmatch(line):
@@ -119,6 +121,8 @@ class SnapshotHandler:
                     "DELETE FROM snapshot_task WHERE server_dir=? AND filename=?",
                     (self.server, filename),
                 )
+
+        self.needs_reconcile = True
 
     @contextmanager
     def _locked(self):
@@ -178,6 +182,7 @@ class SnapshotHandler:
             cutoff = int(time()) - self.service.create_timeout
             starts = [entry for entry in p.starts if entry[1] > cutoff]
             if not p.files and not p.creating and starts == p.starts:
+                self.needs_reconcile = bool(starts)
                 return
             rows, writing = self.service.scan_archives()
             ready = {item["filename"] for item in rows if item["status"] == "ready"}
